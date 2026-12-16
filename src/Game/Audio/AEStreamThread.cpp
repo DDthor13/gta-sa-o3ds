@@ -13,6 +13,29 @@
 #include "threads_3ds.h"
 extern "C" HANDLE PortCreateThreadCore2(SIZE_T stack, LPTHREAD_START_ROUTINE start, LPVOID parameter, DWORD flags,
                                         LPDWORD id, int priority, int which);
+#ifdef __3DS__
+extern "C" void PortAudioStreamReadEnter(void);
+extern "C" void PortAudioStreamReadLeave(void);
+
+namespace {
+class PortAudioStreamReadScope
+{
+    bool m_active;
+
+public:
+    PortAudioStreamReadScope() : m_active(true) { PortAudioStreamReadEnter(); }
+    void Release()
+    {
+        if (m_active)
+        {
+            m_active = false;
+            PortAudioStreamReadLeave();
+        }
+    }
+    ~PortAudioStreamReadScope() { Release(); }
+};
+}
+#endif
 #endif
 
 #include "AEUserRadioTrackManager.h"
@@ -22,6 +45,10 @@ extern "C" HANDLE PortCreateThreadCore2(SIZE_T stack, LPTHREAD_START_ROUTINE sta
 
 // The numbers left bare in this file (#4452): the thread's 5 ms service period and its 100 ms sleep a loop
 
+#if defined(PLATFORM_3DS) || defined(PLATFORM_LINUX)
+// Reusable pre-decode staging buffer allocated once to avoid heap churn on track switches.
+static char *s_streamStaging = NULL;
+#endif
 #ifdef PLATFORM_3DS
 static LightEvent s_streamPausedEvent;
 static LightEvent s_streamResumeEvent;
@@ -94,6 +121,8 @@ CAEStreamThread::~CAEStreamThread()
     __atomic_store_n(&s_streamWakeSemaphore, (HANDLE)NULL, __ATOMIC_RELEASE);
 #endif
 #if defined(PLATFORM_3DS) || defined(PLATFORM_LINUX)
+    free(s_streamStaging);
+    s_streamStaging = NULL;
     if (m_wakeSemaphore)
     {
         CloseHandle(m_wakeSemaphore);
@@ -121,6 +150,8 @@ bool CAEStreamThread::Initialise(CAEStreamingChannel *pStreamingChannel)
 #if defined(PLATFORM_3DS) || defined(PLATFORM_LINUX)
     m_requestGen = 0;
     m_wakeSemaphore = CreateSemaphoreA(NULL, 0, 1, NULL);
+    if (!s_streamStaging)
+        s_streamStaging = (char *)malloc(STREAM_SLOT_SIZE * STREAM_NUM_SLOTS);
 #endif
 #ifdef PLATFORM_3DS
     if (!s_streamEventsReady)
@@ -211,6 +242,8 @@ void CAEStreamThread::WaitForExit()
     __atomic_store_n(&s_streamWakeSemaphore, (HANDLE)NULL, __ATOMIC_RELEASE);
 #endif
 #if defined(PLATFORM_3DS) || defined(PLATFORM_LINUX)
+    free(s_streamStaging);
+    s_streamStaging = NULL;
     if (m_wakeSemaphore)
     {
         CloseHandle(m_wakeSemaphore);
@@ -413,6 +446,9 @@ void CAEStreamThread::Service()
     LeaveCriticalSection(&m_mutex);
 
     // Phase 2: open decoders and pre-decode initial ring buffer off m_mutex.
+#if defined(PLATFORM_3DS) && defined(__3DS__)
+    PortAudioStreamReadScope audioReadScope;
+#endif
     if (NextTrackID != -1)
     {
         if (bUserNextTrack)
@@ -430,6 +466,7 @@ void CAEStreamThread::Service()
     CAEStreamingDecoder *activeTrack = NULL;
     CAEStreamingDecoder *queuedNext = NULL;
     char *staging = NULL;
+    bool stagingOwned = false;
     unsigned long predecodedBytes = 0;
     long streamPlayTimeMs = 0;
     bool silenced = false;
@@ -469,7 +506,13 @@ void CAEStreamThread::Service()
             if (!cancelled)
             {
                 const unsigned long stagingSize = STREAM_SLOT_SIZE * STREAM_NUM_SLOTS;
-                staging = (char *)malloc(stagingSize);
+                if (s_streamStaging)
+                    staging = s_streamStaging;
+                else
+                {
+                    staging = (char *)malloc(stagingSize);
+                    stagingOwned = staging != NULL;
+                }
                 if (staging)
                 {
                     long got = activeTrack->FillBuffer(staging, stagingSize);
@@ -515,6 +558,10 @@ void CAEStreamThread::Service()
         }
     }
 
+#if defined(PLATFORM_3DS) && defined(__3DS__)
+    audioReadScope.Release();
+#endif
+
     // Phase 3: verify request generation and publish prepared stream under m_mutex.
     EnterCriticalSection(&m_mutex);
     if (cancelled || gen != m_requestGen || m_bShouldStop || !LoadStreamActive(&m_bActive))
@@ -535,7 +582,8 @@ void CAEStreamThread::Service()
         delete nextTrack;
         delete activeTrack;
         delete queuedNext;
-        free(staging);
+        if (stagingOwned)
+            free(staging);
         return;
     }
 
@@ -599,7 +647,8 @@ void CAEStreamThread::Service()
     }
 
     LeaveCriticalSection(&m_mutex);
-    free(staging);
+    if (stagingOwned)
+        free(staging);
 #else
     if (m_bShouldStop)
     {

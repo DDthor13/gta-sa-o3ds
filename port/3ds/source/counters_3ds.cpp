@@ -105,7 +105,7 @@ const unsigned long long SLOW_FRAME_TICKS = SYSCLOCK_ARM11 / 2;
 // A longer step between frames is a teleport
 const float MAX_FRAME_STEP = 30.0f;
 // Matches GX_COMMAND_BUFFER_BYTES in render_3ds.cpp for command buffer capacity.
-const unsigned long long GX_BUFFER_BYTES = C3D_DEFAULT_CMDBUF_SIZE * 8;
+const unsigned long long GX_BUFFER_BYTES = C3D_DEFAULT_CMDBUF_SIZE * 4;
 // Application VRAM, 6 MiB
 const unsigned long long VRAM_BYTES = 0x600000;
 
@@ -406,14 +406,22 @@ unsigned intervals;
 unsigned long long pendingDiagnostics;
 // All post-frame overhead carried into the next frame, including batch writes.
 unsigned long long pendingCarried;
-// Written by the stream reader thread
-volatile unsigned streamReads;
-volatile unsigned streamKiB;
-volatile unsigned streamUs;
-// Written by any thread that logs
-volatile unsigned logLines;
-volatile unsigned logUs;
-volatile unsigned logMaxUs;
+// Written by the stream reader thread on its own cache line.
+struct StreamReadCounters {
+    volatile unsigned reads;
+    volatile unsigned kib;
+    volatile unsigned us;
+} __attribute__((aligned(32)));
+
+// Written by any thread that logs on its own cache line.
+struct LogCounters {
+    volatile unsigned lines;
+    volatile unsigned us;
+    volatile unsigned maxUs;
+} __attribute__((aligned(32)));
+
+StreamReadCounters streamCounters;
+LogCounters logCounters;
 // Session-wide pool and streaming totals tracked for the pools diagnostic line.
 // - bitset tracks removed resources not yet reloaded
 const unsigned REMOVED_BITS = 32768;
@@ -2026,11 +2034,11 @@ void Snap(const char *label)
 {
     Totals stream;
     memset(&stream, 0, sizeof(stream));
-    stream.streamReads = __sync_lock_test_and_set(&streamReads, 0);
-    stream.streamKiB = __sync_lock_test_and_set(&streamKiB, 0);
-    stream.streamUs = __sync_lock_test_and_set(&streamUs, 0);
-    stream.logLines = __sync_lock_test_and_set(&logLines, 0);
-    stream.logUs = __sync_lock_test_and_set(&logUs, 0);
+    stream.streamReads = __sync_lock_test_and_set(&streamCounters.reads, 0);
+    stream.streamKiB = __sync_lock_test_and_set(&streamCounters.kib, 0);
+    stream.streamUs = __sync_lock_test_and_set(&streamCounters.us, 0);
+    stream.logLines = __sync_lock_test_and_set(&logCounters.lines, 0);
+    stream.logUs = __sync_lock_test_and_set(&logCounters.us, 0);
     TakeGpuParts(stream);
     Add(screen, stream);
     Add(logged, stream);
@@ -2063,12 +2071,12 @@ void EndInterval(unsigned long long now)
 {
     Totals stream;
     memset(&stream, 0, sizeof(stream));
-    stream.streamReads = __sync_lock_test_and_set(&streamReads, 0);
-    stream.streamKiB = __sync_lock_test_and_set(&streamKiB, 0);
-    stream.streamUs = __sync_lock_test_and_set(&streamUs, 0);
-    stream.logLines = __sync_lock_test_and_set(&logLines, 0);
-    stream.logUs = __sync_lock_test_and_set(&logUs, 0);
-    stream.logMaxUs = __atomic_exchange_n(&logMaxUs, 0u, __ATOMIC_ACQ_REL);
+    stream.streamReads = __sync_lock_test_and_set(&streamCounters.reads, 0);
+    stream.streamKiB = __sync_lock_test_and_set(&streamCounters.kib, 0);
+    stream.streamUs = __sync_lock_test_and_set(&streamCounters.us, 0);
+    stream.logLines = __sync_lock_test_and_set(&logCounters.lines, 0);
+    stream.logUs = __sync_lock_test_and_set(&logCounters.us, 0);
+    stream.logMaxUs = __atomic_exchange_n(&logCounters.maxUs, 0u, __ATOMIC_ACQ_REL);
     TakeGpuParts(stream);
     Add(screen, stream);
     Add(logged, stream);
@@ -2725,22 +2733,22 @@ void PortCountersGrassKept(unsigned kept, unsigned built, unsigned nearCut, unsi
 
 void PortCountersStream(size_t bytes, unsigned long long start)
 {
-    __sync_fetch_and_add(&streamReads, 1u);
-    __sync_fetch_and_add(&streamKiB, (unsigned)(bytes / 1024));
-    __sync_fetch_and_add(&streamUs, (unsigned)TicksToUs(svcGetSystemTick() - start));
+    __sync_fetch_and_add(&streamCounters.reads, 1u);
+    __sync_fetch_and_add(&streamCounters.kib, (unsigned)(bytes / 1024));
+    __sync_fetch_and_add(&streamCounters.us, (unsigned)TicksToUs(svcGetSystemTick() - start));
 }
 
 void PortCountersLog(unsigned long long start)
 {
     unsigned us = (unsigned)TicksToUs(svcGetSystemTick() - start);
-    __sync_fetch_and_add(&logLines, 1u);
-    __sync_fetch_and_add(&logUs, us);
+    __sync_fetch_and_add(&logCounters.lines, 1u);
+    __sync_fetch_and_add(&logCounters.us, us);
     unsigned previous;
     do {
-        previous = __atomic_load_n(&logMaxUs, __ATOMIC_RELAXED);
+        previous = __atomic_load_n(&logCounters.maxUs, __ATOMIC_RELAXED);
         if (previous >= us)
             break;
-    } while (!__sync_bool_compare_and_swap(&logMaxUs, previous, us));
+    } while (!__sync_bool_compare_and_swap(&logCounters.maxUs, previous, us));
 }
 
 // Record one thrown episode during the current frame.
@@ -3132,8 +3140,8 @@ void PortCountersFrameEnd()
     EndInterval(now);
     // Formatting and logging: next frame's cost
     pendingCarried = svcGetSystemTick() - now;
-    // EndInterval zeroed logUs: only this batch since
-    unsigned long long batch = (unsigned long long)logUs * SYSCLOCK_ARM11 / 1000000ULL;
+    // EndInterval zeroed logCounters.us: only this batch since
+    unsigned long long batch = (unsigned long long)logCounters.us * SYSCLOCK_ARM11 / 1000000ULL;
     pendingDiagnostics = pendingCarried > batch ? pendingCarried - batch : 0;
 }
 

@@ -60,7 +60,11 @@ static RwUInt8 KeysShifted[256] = {
 #define RS_DEFAULT_MAX_FPS 30  // real name unknown
 
 // the resource arena RsRwInitialize asks RwEngineInit for: 4 MB
+#ifdef PLATFORM_3DS
+#define RS_RESOURCE_ARENA_SIZE 0x100000
+#else
 #define RS_RESOURCE_ARENA_SIZE 0x400000  // real name unknown
+#endif
 
 // a line of the preset views file, and the numbers a view's line starts with (position, elevation, azimuth and the
 // near and far clip planes; a description may follow)

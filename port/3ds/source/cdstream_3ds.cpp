@@ -18,6 +18,10 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#ifdef __3DS__
+extern "C" bool PortAudioStreamReading(void);
+#endif
+
 char gCdImageNames[MAX_CDIMAGES][64];
 
 namespace {
@@ -39,6 +43,12 @@ struct DelegateEntry {
 const int MAX_STREAM_CHANNELS = 5;
 const int MAX_OPEN_IMAGES = 5;
 const int MAX_DELEGATES = 4;
+// Slice large reads so audio refills can interleave on the shared SD channel.
+const size_t READ_CHUNK_BYTES = 64 * 1024;
+#ifdef __3DS__
+const int AUDIO_YIELD_MAX_WAITS = 30;
+const s64 AUDIO_YIELD_STEP_NS = 1000000LL;
+#endif
 // Above the 0x30 main thread
 const int READER_PRIORITY = 0x2f;
 
@@ -207,7 +217,9 @@ void ReaderMain(void *)
                 } else {
                     clearerr(file);
                     while (total < bytes) {
-                        size_t got = fread((char *)buffer + total, 1, bytes - total, file);
+                        size_t remaining = bytes - total;
+                        size_t chunk = remaining > READ_CHUNK_BYTES ? READ_CHUNK_BYTES : remaining;
+                        size_t got = fread((char *)buffer + total, 1, chunk, file);
                         if (!got) {
                             if (ferror(file)) {
                                 error = CDSTREAM_STATUS_READ_ERROR;
@@ -216,6 +228,15 @@ void ReaderMain(void *)
                             break;
                         }
                         total += got;
+                        if (got < chunk && feof(file))
+                            break;
+#ifdef __3DS__
+                        if (total < bytes && PortAudioStreamReading()) {
+                            // Yield briefly between chunks so audio refills win the SD channel.
+                            for (int waits = 0; waits < AUDIO_YIELD_MAX_WAITS && PortAudioStreamReading(); waits++)
+                                svcSleepThread(AUDIO_YIELD_STEP_NS);
+                        }
+#endif
                     }
                     // PC succeeds when a read crosses the end
                     if (total != bytes && !error && total)

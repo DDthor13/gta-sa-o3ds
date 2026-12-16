@@ -151,5 +151,15 @@ void CAEVorbisDecoder::SetCursor(unsigned long ms)
     PortMemoryDecoderScope memoryScope;
 #endif
     if (m_bInitialised)
+    {
+#ifdef PLATFORM_3DS
+        if (ms <= 1)
+        {
+            // Jump directly to stream start without libvorbisfile bisection seeks.
+            if (ov_pcm_tell(m_pOggFile) == 0 || ov_raw_seek(m_pOggFile, 0) == 0)
+                return;
+        }
+#endif
         ov_time_seek(m_pOggFile, ms / 1000.0f);
+    }
 }

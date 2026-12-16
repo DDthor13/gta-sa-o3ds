@@ -19,6 +19,8 @@
 #include "memory_3ds.h"
 #include "platform/platform.h"
 #include "threads_3ds.h"
+
+extern "C" bool PortAudioStreamReading(void);
 #endif
 
 // libc's own calls for absolute paths
@@ -305,6 +307,14 @@ void EnsureSaveState()
 
 bool RunSaveJob(PendingSave *job, bool async)
 {
+    if (async) {
+        // Defer background player cache writes briefly while radio stream reads hold SDMC.
+        for (int waits = 0; waits < 20 && PortAudioStreamReading() &&
+                            !__atomic_load_n(&deferEvict, __ATOMIC_ACQUIRE) && !PortSuspendActive() &&
+                            !PortSuspendExiting();
+             waits++)
+            svcSleepThread(2000000LL);
+    }
     uint32_t buildMs = job->buildMs;
     uint32_t writeStart = PortPlayerCacheMicroseconds();
     uint32_t fileBytes = 0;

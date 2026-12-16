@@ -4,7 +4,7 @@
 #include <stddef.h>
 
 #define GTASA_3DS_STATIC_IMAGE_BUDGET (12 * 1024 * 1024)
-#define GTASA_3DS_MAIN_STACK_SIZE (1024 * 1024)
+#define GTASA_3DS_MAIN_STACK_SIZE (256 * 1024)
 #define GTASA_3DS_HEAP_BUDGET (48 * 1024 * 1024)
 // Unclaimed sbrk headroom below which heap protection pauses capture and trims.
 #define GTASA_3DS_HEAP_HEADROOM_LOW (3u * 1024u * 1024u)

@@ -8,6 +8,10 @@
 #include "suspend_3ds.h"
 #include "threads_3ds.h"
 
+#ifdef __3DS__
+extern "C" bool PortAudioStreamReading(void);
+#endif
+
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -171,6 +175,13 @@ void WorkerMain(void *)
             break;
         if (!workerBusy)
             continue;
+#ifdef __3DS__
+        // Defer background log flushes briefly while radio stream reads hold SDMC.
+        for (int waits = 0; waits < 20 && PortAudioStreamReading() && !workerQuit && !PortSuspendActive() &&
+                            !PortSuspendExiting();
+             waits++)
+            svcSleepThread(2000000LL);
+#endif
         RunJob();
         __sync_synchronize();
         workerBusy = false;

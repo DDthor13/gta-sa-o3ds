@@ -16,13 +16,11 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-#include <set>
-#include <string>
-
 #include "platform/platform.h"
 #include "counters_3ds.h"
 #include "diagnostics_3ds.h"
 #include "memory_3ds.h"
+#include "startup_3ds.h"
 #include "stream_counters_3ds.h"
 #include "texcache_3ds.h"
 #include "texcache_generate_3ds.h"
@@ -72,7 +70,9 @@ unsigned cacheTextures, cacheDegraded, decodedTextures, failedTextures;
 unsigned long long cacheBytes;
 unsigned reports;
 u64 lastProgress;
-std::set<std::string> reportedLoose;
+// Fixed-size hash set prevents heap growth from loose fallback reporting.
+uint64_t reportedLooseHashes[MAX_REPORTS];
+unsigned reportedLooseCount;
 // Loose dictionary stream handle and whether it retains mipmaps.
 RwStream *looseStream;
 bool looseMipmaps;
@@ -295,25 +295,106 @@ bool SelectSection(const char *path)
     return true;
 }
 
-std::string JoinCurrentDirectory(const char *path)
+void JoinCurrentDirectory(const char *path, char *output, size_t outputBytes)
 {
-    if (strchr(path, ':'))
-        return path;
+    if (!outputBytes)
+        return;
+    if (strchr(path, ':')) {
+        snprintf(output, outputBytes, "%s", path);
+        return;
+    }
     char cwd[256];
-    if (!getcwd(cwd, sizeof(cwd)))
-        return path;
-    std::string joined(cwd);
-    if (!joined.empty() && joined[joined.size() - 1] != '/' && joined[joined.size() - 1] != '\\')
-        joined += '/';
-    return joined + path;
+    if (!getcwd(cwd, sizeof(cwd))) {
+        snprintf(output, outputBytes, "%s", path);
+        return;
+    }
+    size_t len = strlen(cwd);
+    if (len && cwd[len - 1] != '/' && cwd[len - 1] != '\\')
+        snprintf(output, outputBytes, "%s/%s", cwd, path);
+    else
+        snprintf(output, outputBytes, "%s%s", cwd, path);
+}
+
+bool MarkLooseReported(const char *relative)
+{
+    uint64_t hash = TexCache::Fnv1a64(TexCache::FNV_OFFSET, relative, strlen(relative));
+    for (unsigned i = 0; i < reportedLooseCount; i++) {
+        if (reportedLooseHashes[i] == hash)
+            return false;
+    }
+    if (reportedLooseCount < MAX_REPORTS) {
+        reportedLooseHashes[reportedLooseCount++] = hash;
+        return true;
+    }
+    return false;
 }
 
 bool LooseFallback(const char *relative, const char *reason)
 {
     looseFallbacks++;
-    if (reportedLoose.insert(relative).second)
+    if (MarkLooseReported(relative))
         Report("texcache fallback", relative, "", reason);
     return false;
+}
+
+RwBool BufferedTxdClose(void *data)
+{
+    FILE *file = (FILE *)data;
+    if (!file)
+        return TRUE;
+    int result = fclose(file);
+    PortReadBufferedEnd(file);
+    return result == 0 ? TRUE : FALSE;
+}
+
+RwUInt32 BufferedTxdRead(void *data, void *buffer, RwUInt32 length)
+{
+    FILE *file = (FILE *)data;
+    if (!file)
+        return 0;
+    return (RwUInt32)fread(buffer, 1, length, file);
+}
+
+RwBool BufferedTxdSkip(void *data, RwUInt32 offset)
+{
+    if (offset == 0)
+        return TRUE;
+    FILE *file = (FILE *)data;
+    if (!file)
+        return FALSE;
+    // Convert relative skip to SEEK_SET so newlib preserves the 64 KiB read buffer.
+    long pos = ftell(file);
+    if (pos >= 0)
+        return fseek(file, pos + (long)offset, SEEK_SET) == 0 ? TRUE : FALSE;
+    return fseek(file, (long)offset, SEEK_CUR) == 0 ? TRUE : FALSE;
+}
+
+RwStream *OpenBufferedTxdStream(const char *path, uint64_t offset)
+{
+    if (offset > 0x7fffffffu)
+        return NULL;
+    FILE *file = fopen(path, "rb");
+    if (!file)
+        return NULL;
+    PortReadBuffered(file);
+    if (offset && fseek(file, (long)offset, SEEK_SET) != 0) {
+        fclose(file);
+        PortReadBufferedEnd(file);
+        return NULL;
+    }
+    RwStreamCustom custom;
+    custom.sfnclose = BufferedTxdClose;
+    custom.sfnread = BufferedTxdRead;
+    custom.sfnwrite = NULL;
+    custom.sfnskip = BufferedTxdSkip;
+    custom.data = file;
+    RwStream *stream = RwStreamOpen(rwSTREAMCUSTOM, rwSTREAMREAD, &custom);
+    if (!stream) {
+        fclose(file);
+        PortReadBufferedEnd(file);
+        return NULL;
+    }
+    return stream;
 }
 
 // Tables load on first use
@@ -339,6 +420,7 @@ bool LoadTables()
         PortDiagEvent("texcache unavailable", detail);
         return false;
     }
+    PortReadBuffered(file);
     uint8_t raw[TexCache::HEADER_BYTES];
     int status = ReadAt(file, 0, raw, sizeof(raw)) ? TexCache::ReadHeader(raw, sizeof(raw), &header)
                                                    : TexCache::ERR_TRUNCATED;
@@ -346,6 +428,7 @@ bool LoadTables()
         status = LoadSections(file);
     if (status != TexCache::OK) {
         fclose(file);
+        PortReadBufferedEnd(file);
         FreeTables();
         char detail[96];
         snprintf(detail, sizeof(detail), "%s: %s", PortTexCachePath(), TexCache::StatusText(status));
@@ -365,9 +448,10 @@ RwStream *OpenCachedTxd(const char *path)
 {
     if (!LoadTables())
         return NULL;
-    std::string full = JoinCurrentDirectory(path);
+    char full[384];
+    JoinCurrentDirectory(path, full, sizeof(full));
     char normalized[256];
-    NormalizeSource(full.c_str(), normalized, sizeof(normalized));
+    NormalizeSource(full, normalized, sizeof(normalized));
     size_t prefix = sizeof(DATA_PREFIX) - 1;
     if (strncmp(normalized, DATA_PREFIX, prefix) != 0) {
         LooseFallback(normalized, "outside the data directory");
@@ -382,7 +466,7 @@ RwStream *OpenCachedTxd(const char *path)
         return NULL;
     }
     struct stat info;
-    if (!PortStatPath(full.c_str(), &info) || (uint64_t)info.st_size != sections[index].sourceBytes) {
+    if (!PortStatPath(full, &info) || (uint64_t)info.st_size != sections[index].sourceBytes) {
         LooseFallback(relative, "stale entry");
         return NULL;
     }
@@ -391,14 +475,10 @@ RwStream *OpenCachedTxd(const char *path)
         LooseFallback(relative, "unusable entry");
         return NULL;
     }
-    RwStream *stream = RwStreamOpen(rwSTREAMFILENAME, rwSTREAMREAD, PortTexCachePath());
+    uint64_t offset = (uint64_t)slot.nativeSector * TexCache::SECTOR_BYTES;
+    RwStream *stream = OpenBufferedTxdStream(PortTexCachePath(), offset);
     if (!stream) {
         LooseFallback(relative, "cache open failed");
-        return NULL;
-    }
-    if (!RwStreamSkip(stream, slot.nativeSector * TexCache::SECTOR_BYTES)) {
-        RwStreamClose(stream, NULL);
-        LooseFallback(relative, "cache seek failed");
         return NULL;
     }
     looseHits++;
@@ -485,6 +565,7 @@ void PortTexCacheDirectoriesLoaded()
 {
     if (tableFile) {
         fclose(tableFile);
+        PortReadBufferedEnd(tableFile);
         tableFile = NULL;
     }
     FreeSlots();
@@ -715,10 +796,11 @@ void PortTexCacheShutdown()
     reusableStagingCap = 0;
     if (tableFile) {
         fclose(tableFile);
+        PortReadBufferedEnd(tableFile);
         tableFile = NULL;
     }
     FreeTables();
-    reportedLoose.clear();
+    reportedLooseCount = 0;
     currentSection = -1;
     sectionLoaded = false;
     cacheImage = -1;
@@ -745,7 +827,7 @@ bool PortTexCacheIsActive()
 RwStream *PortTexCacheOpenTxd(const char *path)
 {
     RwStream *stream = OpenCachedTxd(path);
-    return stream ? stream : RwStreamOpen(rwSTREAMFILENAME, rwSTREAMREAD, path);
+    return stream ? stream : OpenBufferedTxdStream(path, 0);
 }
 
 int PortTexCacheReadTexture(RwStream *stream, unsigned int length, const void *head, unsigned int headBytes,

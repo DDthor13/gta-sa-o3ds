@@ -8,19 +8,37 @@
 
 namespace {
 
-volatile int statsActive;
-volatile int statsSilent;
-volatile int statsOpenDsp;
-volatile int statsPrimed;
-volatile uint32_t outputUnderruns;
-volatile uint32_t mixerPasses;
-volatile uint32_t mixerBlocks;
-volatile uint32_t mixerMaxUs;
-volatile uint32_t streamRefills;
-volatile uint32_t streamShortRefills;
-volatile uint32_t streamRefillMaxUs;
-volatile uint32_t streamStarved;
-volatile uint32_t streamOverruns;
+// Separate cache lines prevent false sharing between mixer, stream, and reader threads.
+struct AudioConfigStats {
+    volatile int active;
+    volatile int silent;
+    volatile int openDsp;
+    volatile int primed;
+} __attribute__((aligned(32)));
+
+struct AudioMixerStats {
+    volatile uint32_t outputUnderruns;
+    volatile uint32_t mixerPasses;
+    volatile uint32_t mixerBlocks;
+    volatile uint32_t mixerMaxUs;
+} __attribute__((aligned(32)));
+
+struct AudioStreamStats {
+    volatile uint32_t streamRefills;
+    volatile uint32_t streamShortRefills;
+    volatile uint32_t streamRefillMaxUs;
+    volatile uint32_t streamStarved;
+    volatile uint32_t streamOverruns;
+} __attribute__((aligned(32)));
+
+struct AudioStreamReadState {
+    volatile int depth;
+} __attribute__((aligned(32)));
+
+AudioConfigStats configStats;
+AudioMixerStats mixerStats;
+AudioStreamStats streamStats;
+AudioStreamReadState streamReadState;
 
 uint32_t ClampUs(unsigned long long us)
 {
@@ -38,26 +56,41 @@ void RaiseMax(volatile uint32_t *target, uint32_t value)
 
 }  // namespace
 
+extern "C" void PortAudioStreamReadEnter(void)
+{
+    __atomic_add_fetch(&streamReadState.depth, 1, __ATOMIC_ACQ_REL);
+}
+
+extern "C" void PortAudioStreamReadLeave(void)
+{
+    __atomic_sub_fetch(&streamReadState.depth, 1, __ATOMIC_ACQ_REL);
+}
+
+extern "C" bool PortAudioStreamReading(void)
+{
+    return __atomic_load_n(&streamReadState.depth, __ATOMIC_ACQUIRE) > 0;
+}
+
 extern "C" void PortAudioStatsInit(bool silentFallback, bool openDspFallback)
 {
-    __atomic_store_n(&statsSilent, silentFallback ? 1 : 0, __ATOMIC_RELAXED);
-    __atomic_store_n(&statsOpenDsp, (!silentFallback && openDspFallback) ? 1 : 0, __ATOMIC_RELAXED);
-    __atomic_store_n(&statsPrimed, 0, __ATOMIC_RELAXED);
-    __atomic_store_n(&outputUnderruns, 0u, __ATOMIC_RELAXED);
-    __atomic_store_n(&mixerPasses, 0u, __ATOMIC_RELAXED);
-    __atomic_store_n(&mixerBlocks, 0u, __ATOMIC_RELAXED);
-    __atomic_store_n(&mixerMaxUs, 0u, __ATOMIC_RELAXED);
-    __atomic_store_n(&streamRefills, 0u, __ATOMIC_RELAXED);
-    __atomic_store_n(&streamShortRefills, 0u, __ATOMIC_RELAXED);
-    __atomic_store_n(&streamRefillMaxUs, 0u, __ATOMIC_RELAXED);
-    __atomic_store_n(&streamStarved, 0u, __ATOMIC_RELAXED);
-    __atomic_store_n(&streamOverruns, 0u, __ATOMIC_RELAXED);
-    __atomic_store_n(&statsActive, 1, __ATOMIC_RELEASE);
+    __atomic_store_n(&configStats.silent, silentFallback ? 1 : 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&configStats.openDsp, (!silentFallback && openDspFallback) ? 1 : 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&configStats.primed, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&mixerStats.outputUnderruns, 0u, __ATOMIC_RELAXED);
+    __atomic_store_n(&mixerStats.mixerPasses, 0u, __ATOMIC_RELAXED);
+    __atomic_store_n(&mixerStats.mixerBlocks, 0u, __ATOMIC_RELAXED);
+    __atomic_store_n(&mixerStats.mixerMaxUs, 0u, __ATOMIC_RELAXED);
+    __atomic_store_n(&streamStats.streamRefills, 0u, __ATOMIC_RELAXED);
+    __atomic_store_n(&streamStats.streamShortRefills, 0u, __ATOMIC_RELAXED);
+    __atomic_store_n(&streamStats.streamRefillMaxUs, 0u, __ATOMIC_RELAXED);
+    __atomic_store_n(&streamStats.streamStarved, 0u, __ATOMIC_RELAXED);
+    __atomic_store_n(&streamStats.streamOverruns, 0u, __ATOMIC_RELAXED);
+    __atomic_store_n(&configStats.active, 1, __ATOMIC_RELEASE);
 }
 
 extern "C" void PortAudioStatsOutputPrimed()
 {
-    __atomic_store_n(&statsPrimed, 1, __ATOMIC_RELEASE);
+    __atomic_store_n(&configStats.primed, 1, __ATOMIC_RELEASE);
 }
 
 extern "C" unsigned long long PortAudioStatsNow()
@@ -77,34 +110,34 @@ extern "C" void PortAudioStatsOutputService(unsigned int readyBefore, unsigned i
 {
     if (!mixedBlocks)
         return;
-    bool silent = __atomic_load_n(&statsSilent, __ATOMIC_RELAXED) != 0;
-    bool primed = __atomic_load_n(&statsPrimed, __ATOMIC_ACQUIRE) != 0;
+    bool silent = __atomic_load_n(&configStats.silent, __ATOMIC_RELAXED) != 0;
+    bool primed = __atomic_load_n(&configStats.primed, __ATOMIC_ACQUIRE) != 0;
     // Post-start NDSP queue empty: every wave buffer already drained
     if (!silent && primed && totalBuffers > 0 && readyBefore >= totalBuffers)
-        __atomic_add_fetch(&outputUnderruns, 1u, __ATOMIC_RELAXED);
-    __atomic_add_fetch(&mixerPasses, 1u, __ATOMIC_RELAXED);
-    __atomic_add_fetch(&mixerBlocks, (uint32_t)mixedBlocks, __ATOMIC_RELAXED);
-    RaiseMax(&mixerMaxUs, ClampUs(mixUs));
+        __atomic_add_fetch(&mixerStats.outputUnderruns, 1u, __ATOMIC_RELAXED);
+    __atomic_add_fetch(&mixerStats.mixerPasses, 1u, __ATOMIC_RELAXED);
+    __atomic_add_fetch(&mixerStats.mixerBlocks, (uint32_t)mixedBlocks, __ATOMIC_RELAXED);
+    RaiseMax(&mixerStats.mixerMaxUs, ClampUs(mixUs));
 }
 
 extern "C" void PortAudioStatsStreamRefill(unsigned long long refillUs, unsigned long bytesRead,
                                            unsigned long bytesWanted)
 {
-    __atomic_add_fetch(&streamRefills, 1u, __ATOMIC_RELAXED);
+    __atomic_add_fetch(&streamStats.streamRefills, 1u, __ATOMIC_RELAXED);
     if (bytesRead < bytesWanted)
-        __atomic_add_fetch(&streamShortRefills, 1u, __ATOMIC_RELAXED);
-    RaiseMax(&streamRefillMaxUs, ClampUs(refillUs));
+        __atomic_add_fetch(&streamStats.streamShortRefills, 1u, __ATOMIC_RELAXED);
+    RaiseMax(&streamStats.streamRefillMaxUs, ClampUs(refillUs));
 }
 
 extern "C" void PortAudioStatsStreamStarved()
 {
-    __atomic_add_fetch(&streamStarved, 1u, __ATOMIC_RELAXED);
+    __atomic_add_fetch(&streamStats.streamStarved, 1u, __ATOMIC_RELAXED);
 }
 
 // Records an audio stream overrun when the playback cursor overtakes the refilled slot.
 extern "C" void PortAudioStatsStreamOverrun()
 {
-    __atomic_add_fetch(&streamOverruns, 1u, __ATOMIC_RELAXED);
+    __atomic_add_fetch(&streamStats.streamOverruns, 1u, __ATOMIC_RELAXED);
 }
 
 extern "C" void PortAudioStatsGet(PortAudioStatsSnapshot *out)
@@ -112,18 +145,18 @@ extern "C" void PortAudioStatsGet(PortAudioStatsSnapshot *out)
     if (!out)
         return;
     memset(out, 0, sizeof(*out));
-    out->active = __atomic_load_n(&statsActive, __ATOMIC_ACQUIRE) != 0;
-    out->silentFallback = __atomic_load_n(&statsSilent, __ATOMIC_RELAXED) != 0;
-    out->openDspFallback = __atomic_load_n(&statsOpenDsp, __ATOMIC_RELAXED) != 0;
-    out->outputUnderruns = __atomic_load_n(&outputUnderruns, __ATOMIC_RELAXED);
-    out->mixerPasses = __atomic_load_n(&mixerPasses, __ATOMIC_RELAXED);
-    out->mixerBlocks = __atomic_load_n(&mixerBlocks, __ATOMIC_RELAXED);
-    out->mixerMaxUs = __atomic_load_n(&mixerMaxUs, __ATOMIC_RELAXED);
-    out->streamRefills = __atomic_load_n(&streamRefills, __ATOMIC_RELAXED);
-    out->streamShortRefills = __atomic_load_n(&streamShortRefills, __ATOMIC_RELAXED);
-    out->streamRefillMaxUs = __atomic_load_n(&streamRefillMaxUs, __ATOMIC_RELAXED);
-    out->streamStarved = __atomic_load_n(&streamStarved, __ATOMIC_RELAXED);
-    out->streamOverruns = __atomic_load_n(&streamOverruns, __ATOMIC_RELAXED);
+    out->active = __atomic_load_n(&configStats.active, __ATOMIC_ACQUIRE) != 0;
+    out->silentFallback = __atomic_load_n(&configStats.silent, __ATOMIC_RELAXED) != 0;
+    out->openDspFallback = __atomic_load_n(&configStats.openDsp, __ATOMIC_RELAXED) != 0;
+    out->outputUnderruns = __atomic_load_n(&mixerStats.outputUnderruns, __ATOMIC_RELAXED);
+    out->mixerPasses = __atomic_load_n(&mixerStats.mixerPasses, __ATOMIC_RELAXED);
+    out->mixerBlocks = __atomic_load_n(&mixerStats.mixerBlocks, __ATOMIC_RELAXED);
+    out->mixerMaxUs = __atomic_load_n(&mixerStats.mixerMaxUs, __ATOMIC_RELAXED);
+    out->streamRefills = __atomic_load_n(&streamStats.streamRefills, __ATOMIC_RELAXED);
+    out->streamShortRefills = __atomic_load_n(&streamStats.streamShortRefills, __ATOMIC_RELAXED);
+    out->streamRefillMaxUs = __atomic_load_n(&streamStats.streamRefillMaxUs, __ATOMIC_RELAXED);
+    out->streamStarved = __atomic_load_n(&streamStats.streamStarved, __ATOMIC_RELAXED);
+    out->streamOverruns = __atomic_load_n(&streamStats.streamOverruns, __ATOMIC_RELAXED);
 }
 
 extern "C" void PortAudioStatsFormat(char *buffer, size_t bufferSize)
@@ -142,7 +175,7 @@ extern "C" void PortAudioStatsFormat(char *buffer, size_t bufferSize)
 
 extern "C" void PortAudioStatsReport()
 {
-    if (!__atomic_load_n(&statsActive, __ATOMIC_ACQUIRE))
+    if (!__atomic_load_n(&configStats.active, __ATOMIC_ACQUIRE))
         return;
     char detail[256];
     PortAudioStatsFormat(detail, sizeof(detail));

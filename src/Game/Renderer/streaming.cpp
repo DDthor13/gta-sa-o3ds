@@ -428,6 +428,7 @@ void CStreaming::UpdateMemoryUsed()
 }
 
 #ifdef PLATFORM_3DS
+#ifdef GTASA_3DS_COUNTERS
 // Track per-resource request age; gaps exceeding REQUEST_GAP_MS start a fresh window.
 static uint32 gRequestFirstMs[NUM_RESOURCE_IDS];
 static uint32 gRequestLastMs[NUM_RESOURCE_IDS];
@@ -450,6 +451,18 @@ static uint32 TakeRequestAge(int32 index)
     gRequestFirstMs[index] = 0;
     return first ? PortStreamMs() - first : 0;
 }
+#else
+static void NoteRequest(int32 index)
+{
+    if (index < RESOURCE_ID_TXD)
+        PortGeoCacheNoteRequest(index);
+}
+
+static uint32 TakeRequestAge(int32)
+{
+    return 0;
+}
+#endif
 
 // Counters kind of one resource
 static int StreamKind(int32 index)
@@ -649,6 +662,7 @@ static bool ConvertBudgetSpent()
     return gConvertDeadlineUs && gConvertCount && !ConvertTimeLeft();
 }
 
+#ifdef GTASA_3DS_COUNTERS
 // Queue length and oldest wanted request
 static void ReportQueue(CStreamingInfo *start, CStreamingInfo *end, int32 requested)
 {
@@ -662,6 +676,7 @@ static void ReportQueue(CStreamingInfo *start, CStreamingInfo *end, int32 reques
     }
     PortStreamQueue((unsigned int)requested, oldest);
 }
+#endif
 
 static void MakeLinearSpaceFor(size_t bytes, size_t probeBytes = 0);
 static void GuardHeapHeadroom();
@@ -820,7 +835,7 @@ void CStreaming::Update()
     GuardHeapHeadroom();
 #endif
     LoadRequestedModels();
-#ifdef PLATFORM_3DS
+#if defined(PLATFORM_3DS) && defined(GTASA_3DS_COUNTERS)
     ReportQueue(ms_pStartRequestedList, ms_pEndRequestedList, ms_numModelsRequested);
 #endif
 

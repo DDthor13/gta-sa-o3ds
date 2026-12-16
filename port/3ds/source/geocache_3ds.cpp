@@ -24,6 +24,8 @@
 #include "render_3ds.h"
 #include "stream_counters_3ds.h"
 #include "threads_3ds.h"
+
+extern "C" bool PortAudioStreamReading(void);
 #endif
 
 #undef fopen
@@ -38,6 +40,13 @@ const uint32_t SCAN_FALLBACK_CHUNK = 64;
 const size_t WORKER_STACK_BYTES = 32 * 1024;
 const int WORKER_PRIORITY = 0x34;
 const uint64_t PROGRESS_INTERVAL_MS = 5000;
+const uint32_t READ_CHUNK_BYTES = 64u * 1024u;
+#ifdef __3DS__
+const int AUDIO_WRITE_YIELD_MAX_WAITS = 20;
+const s64 AUDIO_WRITE_YIELD_STEP_NS = 2000000LL;
+const int AUDIO_READ_YIELD_MAX_WAITS = 30;
+const s64 AUDIO_READ_YIELD_STEP_NS = 1000000LL;
+#endif
 #ifdef __3DS__
 const uint32_t MAX_REMAP_SECTORS = GTASA_3DS_STREAMING_BUFFER_SECTORS / 2;
 #else
@@ -65,24 +74,65 @@ struct RegisteredArchive {
     int section;
 };
 
+// Compact 32-byte model record aligned to one ARM11 cache line.
 struct ModelEntry {
-    uint8_t imgIndex;
-    uint8_t state;
-    bool remapped;
     uint32_t dirEntryIndex;
-    char name[24];
     uint32_t origSector;
-    uint32_t origSectors;
     uint32_t nativeSector;
-    uint32_t nativeSectors;
     uint32_t nativeBytes;
     uint32_t nativeCrc;
     uint32_t cachedChargeBytes;
-    uint64_t requestUs;
+    uint32_t requestUs;
+    uint16_t origSectors;
+    uint8_t imgIndex;
+    uint8_t stateFlags;
 };
+
+typedef char ModelEntrySizeCheck[sizeof(ModelEntry) == 32 ? 1 : -1] __attribute__((unused));
+
+const uint8_t MODEL_STATE_MASK = 0x7fu;
+const uint8_t MODEL_FLAG_REMAPPED = 0x80u;
+
+uint8_t ModelStateOf(const ModelEntry &entry)
+{
+    return (uint8_t)(entry.stateFlags & MODEL_STATE_MASK);
+}
+
+bool ModelRemappedOf(const ModelEntry &entry)
+{
+    return (entry.stateFlags & MODEL_FLAG_REMAPPED) != 0u;
+}
+
+void SetModelState(ModelEntry &entry, uint8_t state)
+{
+    entry.stateFlags = (uint8_t)((entry.stateFlags & MODEL_FLAG_REMAPPED) | (state & MODEL_STATE_MASK));
+}
+
+void SetModelRemapped(ModelEntry &entry, bool remapped)
+{
+    entry.stateFlags =
+        remapped ? (uint8_t)(entry.stateFlags | MODEL_FLAG_REMAPPED) : (uint8_t)(entry.stateFlags & MODEL_STATE_MASK);
+}
+
+uint32_t NativeSectorsOf(const ModelEntry &entry)
+{
+    return entry.nativeBytes ? (entry.nativeBytes + TexCache::SECTOR_BYTES - 1u) / TexCache::SECTOR_BYTES : 0u;
+}
 
 RegisteredArchive archives[MAX_ARCHIVES];
 ModelEntry models[MAX_MODELS];
+
+bool DirectoryEntryName(int imgIndex, uint32_t dirEntryIndex, char outName[24])
+{
+    if (imgIndex < 0 || imgIndex >= MAX_ARCHIVES || !archives[imgIndex].directory)
+        return false;
+    uint64_t offset = 8ull + (uint64_t)dirEntryIndex * 32ull;
+    if (offset + 32ull > archives[imgIndex].directoryBytes)
+        return false;
+    memcpy(outName, archives[imgIndex].directory + offset + 8, 24);
+    outName[23] = '\0';
+    return true;
+}
 
 GeoCache::Cache geoCache;
 FILE *cacheFile;
@@ -194,11 +244,34 @@ void WorkerMain(void *)
         workerBusy = true;
         LightLock_Unlock(&queueLock);
 
+        // Defer non-urgent cache writes briefly while radio stream reads hold SDMC.
+        for (int waits = 0; waits < AUDIO_WRITE_YIELD_MAX_WAITS && PortAudioStreamReading() &&
+                            !__atomic_load_n(&stopRequested, __ATOMIC_ACQUIRE) && !PortSuspendActive() &&
+                            !PortSuspendExiting();
+             waits++)
+            svcSleepThread(AUDIO_WRITE_YIELD_STEP_NS);
+
         // Writer owns cacheFile exclusively unless read handle open fell back to sharing.
         if (sharedFileHandle)
             LightLock_Lock(&cacheFileLock);
-        int status = GeoCache::AppendEntry(cacheFile, &geoCache, item.section, item.dirEntryIndex, item.name,
+        char nameBuf[24];
+        nameBuf[0] = '\0';
+        int status = GeoCache::REASON_OK;
+        if (item.name[0]) {
+            memcpy(nameBuf, item.name, sizeof(nameBuf));
+            nameBuf[sizeof(nameBuf) - 1] = '\0';
+        } else {
+            TexCache::PackSlot existingSlot;
+            status = GeoCache::ReadSlot(cacheFile, geoCache, item.section, item.dirEntryIndex, &existingSlot);
+            if (status == GeoCache::REASON_OK) {
+                memcpy(nameBuf, existingSlot.name, sizeof(nameBuf));
+                nameBuf[sizeof(nameBuf) - 1] = '\0';
+            }
+        }
+        if (status == GeoCache::REASON_OK) {
+            status = GeoCache::AppendEntry(cacheFile, &geoCache, item.section, item.dirEntryIndex, nameBuf,
                                            item.sector, item.sectors, payload, item.length);
+        }
         if (status == GeoCache::REASON_OK)
             __atomic_store_n(&publishedSector, (uint32_t)geoCache.appendSector, __ATOMIC_RELEASE);
         if (sharedFileHandle)
@@ -316,13 +389,12 @@ void RecordScannedSlot(int m, const TexCache::PackSlot &slot)
     if (!SlotRangeValid(slot))
         return;
     if (!SlotRemappable(slot)) {
-        models[m].state = MODEL_EXCLUDED;
+        SetModelState(models[m], MODEL_EXCLUDED);
         excludedCount++;
         return;
     }
-    models[m].state = MODEL_CACHED;
+    SetModelState(models[m], MODEL_CACHED);
     models[m].nativeSector = slot.nativeSector;
-    models[m].nativeSectors = slot.nativeSectors;
     models[m].nativeBytes = slot.nativeBytes;
     models[m].nativeCrc = slot.nativeCrc;
     alreadyCachedCount++;
@@ -338,7 +410,7 @@ void ScanCachedSlots()
         for (uint32_t i = 0; i < totalSlots; i++)
             slotToModel[i] = -1;
         for (int m = 0; m < MAX_MODELS; m++) {
-            if (models[m].state != MODEL_ELIGIBLE)
+            if (ModelStateOf(models[m]) != MODEL_ELIGIBLE)
                 continue;
             int sec = archives[models[m].imgIndex].section;
             if (sec < 0 || (uint32_t)sec >= geoCache.sectionCount)
@@ -387,8 +459,10 @@ void ScanCachedSlots()
                     int m = slotToModel[globalSlot];
                     if (m < 0 || statuses[k] != GeoCache::REASON_OK)
                         continue;
-                    if (GeoCache::CheckSlot(packSlots[k], models[m].name, models[m].origSector,
-                                            models[m].origSectors) == GeoCache::REASON_OK)
+                    char nameBuf[24];
+                    if (DirectoryEntryName(models[m].imgIndex, models[m].dirEntryIndex, nameBuf) &&
+                        GeoCache::CheckSlot(packSlots[k], nameBuf, models[m].origSector, models[m].origSectors) ==
+                            GeoCache::REASON_OK)
                         RecordScannedSlot(m, packSlots[k]);
                 }
             }
@@ -400,15 +474,16 @@ void ScanCachedSlots()
     }
 
     for (int m = 0; m < MAX_MODELS; m++) {
-        if (models[m].state != MODEL_ELIGIBLE)
+        if (ModelStateOf(models[m]) != MODEL_ELIGIBLE)
             continue;
         int sec = archives[models[m].imgIndex].section;
         if (sec < 0)
             continue;
+        char nameBuf[24];
         TexCache::PackSlot slot;
-        if (GeoCache::ReadSlot(cacheFile, geoCache, sec, models[m].dirEntryIndex, &slot) == GeoCache::REASON_OK &&
-            GeoCache::CheckSlot(slot, models[m].name, models[m].origSector, models[m].origSectors) ==
-                GeoCache::REASON_OK)
+        if (DirectoryEntryName(models[m].imgIndex, models[m].dirEntryIndex, nameBuf) &&
+            GeoCache::ReadSlot(cacheFile, geoCache, sec, models[m].dirEntryIndex, &slot) == GeoCache::REASON_OK &&
+            GeoCache::CheckSlot(slot, nameBuf, models[m].origSector, models[m].origSectors) == GeoCache::REASON_OK)
             RecordScannedSlot(m, slot);
     }
 }
@@ -443,26 +518,22 @@ void PortGeoCacheRegisterArchive(const char *path, int imgIndex, const void *dir
 void PortGeoCacheRegisterModel(int modelIndex, int imgIndex, uint32_t dirEntryIndex, const char *name,
                                uint32_t sector, uint32_t sectors)
 {
-    if (modelIndex < 0 || modelIndex >= MAX_MODELS || imgIndex < 0 || imgIndex >= MAX_ARCHIVES || !name || !name[0])
+    if (modelIndex < 0 || modelIndex >= MAX_MODELS || imgIndex < 0 || imgIndex >= MAX_ARCHIVES || !name || !name[0] ||
+        sectors > 0xffffu)
         return;
     ModelEntry &entry = models[modelIndex];
-    if (entry.state != MODEL_NONE)
+    if (ModelStateOf(entry) != MODEL_NONE)
         return;
-    entry.imgIndex = (uint8_t)imgIndex;
-    entry.state = MODEL_ELIGIBLE;
-    entry.remapped = false;
     entry.dirEntryIndex = dirEntryIndex;
-    memset(entry.name, 0, sizeof(entry.name));
-    for (size_t i = 0; i + 1 < sizeof(entry.name) && name[i]; i++)
-        entry.name[i] = name[i];
     entry.origSector = sector;
-    entry.origSectors = sectors;
     entry.nativeSector = 0;
-    entry.nativeSectors = 0;
     entry.nativeBytes = 0;
     entry.nativeCrc = 0;
     entry.cachedChargeBytes = 0;
     entry.requestUs = 0;
+    entry.origSectors = (uint16_t)sectors;
+    entry.imgIndex = (uint8_t)imgIndex;
+    entry.stateFlags = MODEL_ELIGIBLE;
 }
 
 void PortGeoCacheDirectoriesLoaded()
@@ -501,9 +572,9 @@ void PortGeoCacheDirectoriesLoaded()
 
     int status = GeoCache::OpenOrCreate(CACHE_PATH, archiveList, archiveCount, TexCache::GENERATOR_CONSOLE, &geoCache,
                                         &cacheFile, &cacheRebuilt);
-    FreeRegisteredArchives();
     initialized = true;
     if (status != GeoCache::REASON_OK) {
+        FreeRegisteredArchives();
 #ifdef __3DS__
         PortDiagFailure("open geometry cache", CACHE_PATH, status);
 #endif
@@ -517,6 +588,7 @@ void PortGeoCacheDirectoriesLoaded()
     __atomic_store_n(&publishedSector, startupAppendSector, __ATOMIC_RELEASE);
     if (!cacheRebuilt)
         ScanCachedSlots();
+    FreeRegisteredArchives();
 
     if (!AllocateBuffers()) {
 #ifdef __3DS__
@@ -597,10 +669,11 @@ void PortGeoCacheExcludeModel(int modelIndex)
     if (modelIndex < 0 || modelIndex >= MAX_MODELS)
         return;
     ModelEntry &entry = models[modelIndex];
-    if (entry.state == MODEL_ELIGIBLE)
+    uint8_t state = ModelStateOf(entry);
+    if (state == MODEL_ELIGIBLE)
         excludedCount++;
-    if (entry.state == MODEL_NONE || entry.state == MODEL_ELIGIBLE)
-        entry.state = MODEL_EXCLUDED;
+    if (state == MODEL_NONE || state == MODEL_ELIGIBLE)
+        SetModelState(entry, MODEL_EXCLUDED);
 }
 
 void PortGeoCacheSetCapturePaused(bool paused)
@@ -621,7 +694,7 @@ bool PortGeoCacheShouldCapture(int modelIndex)
         return false;
     if (modelIndex < 0 || modelIndex >= MAX_MODELS)
         return false;
-    return models[modelIndex].state == MODEL_ELIGIBLE;
+    return ModelStateOf(models[modelIndex]) == MODEL_ELIGIBLE;
 }
 
 TexCache::Buffer *PortGeoCacheAllocBuffer()
@@ -673,7 +746,7 @@ void PortGeoCacheEnqueue(int modelIndex, TexCache::Buffer *buffer)
     if (!PortGeoCacheCaptureAllowed(initialized, __atomic_load_n(&cacheReady, __ATOMIC_ACQUIRE), capturePaused,
                                     __atomic_load_n(&stopRequested, __ATOMIC_ACQUIRE),
                                     __atomic_load_n(&writeFailed, __ATOMIC_ACQUIRE)) ||
-        modelIndex < 0 || modelIndex >= MAX_MODELS || models[modelIndex].state != MODEL_ELIGIBLE ||
+        modelIndex < 0 || modelIndex >= MAX_MODELS || ModelStateOf(models[modelIndex]) != MODEL_ELIGIBLE ||
         buffer->Size() == 0) {
         PortGeoCacheFreeBuffer(buffer);
         return;
@@ -691,7 +764,7 @@ void PortGeoCacheEnqueue(int modelIndex, TexCache::Buffer *buffer)
         return;
     }
     if (buffer->Size() > PORT_GEOCACHE_RING_BYTES) {
-        models[modelIndex].state = MODEL_DROPPED;
+        SetModelState(models[modelIndex], MODEL_DROPPED);
         droppedCount++;
         PortGeoCacheFreeBuffer(buffer);
         return;
@@ -708,34 +781,41 @@ void PortGeoCacheEnqueue(int modelIndex, TexCache::Buffer *buffer)
         meta.modelIndex = modelIndex;
         meta.section = section;
         meta.dirEntryIndex = entry.dirEntryIndex;
-        memcpy(meta.name, entry.name, sizeof(meta.name));
+        memset(meta.name, 0, sizeof(meta.name));
         meta.sector = entry.origSector;
         meta.sectors = entry.origSectors;
         pushed = writeRing.Push(meta, buffer->Data(), (uint32_t)buffer->Size());
     }
     if (!pushed) {
         LightLock_Unlock(&queueLock);
-        models[modelIndex].state = MODEL_DROPPED;
+        SetModelState(models[modelIndex], MODEL_DROPPED);
         droppedCount++;
         PortGeoCacheFreeBuffer(buffer);
         return;
     }
-    models[modelIndex].state = MODEL_QUEUED;
+    SetModelState(models[modelIndex], MODEL_QUEUED);
     CondVar_Signal(&queueSignal);
     LightLock_Unlock(&queueLock);
     PortGeoCacheFreeBuffer(buffer);
 #else
     uint32_t entryBytes = (uint32_t)buffer->Size();
-    int status = GeoCache::AppendEntry(cacheFile, &geoCache, section, entry.dirEntryIndex, entry.name,
-                                       entry.origSector, entry.origSectors, buffer->Data(), entryBytes);
+    TexCache::PackSlot existingSlot;
+    int status = GeoCache::ReadSlot(cacheFile, geoCache, section, entry.dirEntryIndex, &existingSlot);
+    if (status == GeoCache::REASON_OK) {
+        char nameBuf[24];
+        memcpy(nameBuf, existingSlot.name, sizeof(nameBuf));
+        nameBuf[sizeof(nameBuf) - 1] = '\0';
+        status = GeoCache::AppendEntry(cacheFile, &geoCache, section, entry.dirEntryIndex, nameBuf, entry.origSector,
+                                       entry.origSectors, buffer->Data(), entryBytes);
+    }
     PortGeoCacheFreeBuffer(buffer);
     if (status == GeoCache::REASON_OK) {
         __atomic_store_n(&publishedSector, (uint32_t)geoCache.appendSector, __ATOMIC_RELEASE);
-        models[modelIndex].state = MODEL_CACHED;
+        SetModelState(models[modelIndex], MODEL_CACHED);
         writtenCount++;
         writtenBytes += entryBytes;
     } else {
-        models[modelIndex].state = MODEL_DROPPED;
+        SetModelState(models[modelIndex], MODEL_DROPPED);
         failedCount++;
         __atomic_store_n(&writeFailed, true, __ATOMIC_RELEASE);
     }
@@ -762,12 +842,13 @@ bool PortGeoCacheGetRemap(int modelIndex, uint32_t *outSector, uint32_t *outSect
     if (!__atomic_load_n(&cacheReady, __ATOMIC_ACQUIRE) || modelIndex < 0 || modelIndex >= MAX_MODELS)
         return false;
     const ModelEntry &entry = models[modelIndex];
-    if (entry.state != MODEL_CACHED || entry.nativeSectors == 0 || entry.nativeSectors > MAX_REMAP_SECTORS)
+    uint32_t nativeSectors = NativeSectorsOf(entry);
+    if (ModelStateOf(entry) != MODEL_CACHED || nativeSectors == 0 || nativeSectors > MAX_REMAP_SECTORS)
         return false;
     if (outSector)
         *outSector = entry.nativeSector;
     if (outSectors)
-        *outSectors = entry.nativeSectors;
+        *outSectors = nativeSectors;
     return true;
 }
 
@@ -775,7 +856,7 @@ void PortGeoCacheMarkRemapped(int modelIndex)
 {
     if (modelIndex < 0 || modelIndex >= MAX_MODELS)
         return;
-    models[modelIndex].remapped = true;
+    SetModelRemapped(models[modelIndex], true);
 }
 
 bool PortGeoCacheIsRemapped(int modelIndex)
@@ -783,7 +864,7 @@ bool PortGeoCacheIsRemapped(int modelIndex)
     if (!__atomic_load_n(&cacheReady, __ATOMIC_ACQUIRE) || modelIndex < 0 || modelIndex >= MAX_MODELS)
         return false;
     const ModelEntry &entry = models[modelIndex];
-    return entry.state == MODEL_CACHED && entry.remapped;
+    return ModelStateOf(entry) == MODEL_CACHED && ModelRemappedOf(entry);
 }
 
 bool PortGeoCacheGetEntryMeta(int modelIndex, uint32_t *outBytes, uint32_t *outCrc)
@@ -823,10 +904,19 @@ bool PortGeoCacheReadSectors(uint32_t sector, void *buffer, uint32_t bytes)
         if (fseek(target, (long)byteOffset, SEEK_SET) == 0) {
             uint32_t total = 0;
             while (total < bytes) {
-                size_t got = fread((char *)buffer + total, 1, bytes - total, target);
+                uint32_t remaining = bytes - total;
+                uint32_t chunk = remaining > READ_CHUNK_BYTES ? READ_CHUNK_BYTES : remaining;
+                size_t got = fread((char *)buffer + total, 1, chunk, target);
                 if (!got)
                     break;
                 total += (uint32_t)got;
+#ifdef __3DS__
+                if (total < bytes && PortAudioStreamReading()) {
+                    // Yield briefly between chunks so audio refills win the SD channel.
+                    for (int waits = 0; waits < AUDIO_READ_YIELD_MAX_WAITS && PortAudioStreamReading(); waits++)
+                        svcSleepThread(AUDIO_READ_YIELD_STEP_NS);
+                }
+#endif
             }
             if (total == bytes)
                 ok = true;
@@ -864,7 +954,7 @@ bool PortGeoCacheFallback(int modelIndex, int *outImgIndex, uint32_t *outSector,
     if (modelIndex < 0 || modelIndex >= MAX_MODELS)
         return false;
     ModelEntry &entry = models[modelIndex];
-    if (!entry.remapped)
+    if (!ModelRemappedOf(entry))
         return false;
     if (outImgIndex)
         *outImgIndex = entry.imgIndex;
@@ -872,15 +962,14 @@ bool PortGeoCacheFallback(int modelIndex, int *outImgIndex, uint32_t *outSector,
         *outSector = entry.origSector;
     if (outSectors)
         *outSectors = entry.origSectors;
-    entry.remapped = false;
-    entry.state = MODEL_EXCLUDED;
+    entry.stateFlags = MODEL_EXCLUDED;
     entry.cachedChargeBytes = 0;
     entry.requestUs = 0;
     fallbackCount++;
     excludedCount++;
 #ifdef __3DS__
-    char detail[96];
-    snprintf(detail, sizeof(detail), "fallback model=%d name=%s", modelIndex, entry.name);
+    char detail[64];
+    snprintf(detail, sizeof(detail), "fallback model=%d", modelIndex);
     PortDiagEvent("geometry cache", detail);
 #endif
     return entry.origSectors > 0;
@@ -893,10 +982,10 @@ void PortGeoCacheNoteRequest(int modelIndex)
     if (models[modelIndex].requestUs != 0)
         return;
 #ifdef __3DS__
-    uint64_t now = PortStreamUs();
-    models[modelIndex].requestUs = now ? now : 1;
+    uint32_t now = PortStreamUs();
+    models[modelIndex].requestUs = now ? now : 1u;
 #else
-    models[modelIndex].requestUs = 1;
+    models[modelIndex].requestUs = 1u;
 #endif
 }
 
@@ -975,9 +1064,10 @@ void PortGeoCacheRecordUncachedAtomicLoad(int modelIndex, uint32_t loadUs)
     ModelEntry &entry = models[modelIndex];
     if (entry.requestUs > 0) {
 #ifdef __3DS__
-        uint64_t now = PortStreamUs();
-        if (now >= entry.requestUs) {
-            reqConvUncachedUsTotal += now - entry.requestUs;
+        uint32_t now = PortStreamUs();
+        int32_t elapsed = (int32_t)(now - entry.requestUs);
+        if (elapsed >= 0) {
+            reqConvUncachedUsTotal += (uint32_t)elapsed;
             reqConvUncachedCount++;
         }
 #endif
@@ -997,9 +1087,10 @@ void PortGeoCacheRecordCachedAtomicLoad(int modelIndex, uint32_t loadUs, uint32_
     ModelEntry &entry = models[modelIndex];
     if (entry.requestUs > 0) {
 #ifdef __3DS__
-        uint64_t now = PortStreamUs();
-        if (now >= entry.requestUs) {
-            reqConvCachedUsTotal += now - entry.requestUs;
+        uint32_t now = PortStreamUs();
+        int32_t elapsed = (int32_t)(now - entry.requestUs);
+        if (elapsed >= 0) {
+            reqConvCachedUsTotal += (uint32_t)elapsed;
             reqConvCachedCount++;
         }
 #endif

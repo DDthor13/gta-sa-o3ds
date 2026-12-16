@@ -49,18 +49,27 @@ struct AllocationHeader {
     size_t alignment;
 };
 
-volatile uint32_t heapCurrent;
-volatile uint32_t heapHighWater;
-volatile uint32_t heapRejected;
-volatile uint32_t heapFailed;
-volatile uint32_t decoderCurrent;
-volatile uint32_t decoderHighWater;
-volatile uint32_t decoderRejected;
+// Separate high-churn allocator counters from mostly-read wrapped address bounds.
+struct AllocCounters {
+    volatile uint32_t heapCurrent;
+    volatile uint32_t heapHighWater;
+    volatile uint32_t heapRejected;
+    volatile uint32_t heapFailed;
+    volatile uint32_t decoderCurrent;
+    volatile uint32_t decoderHighWater;
+    volatile uint32_t decoderRejected;
+} __attribute__((aligned(32)));
+
+struct WrappedBounds {
+    uintptr_t min;
+    uintptr_t max;
+} __attribute__((aligned(32)));
+
+AllocCounters allocCounters;
+WrappedBounds wrappedBounds = {~(uintptr_t)0, 0};
 __thread unsigned int decoderDepth;
 // Guard depth preventing wrapped free hooks from recursing on real allocator calls.
 __thread unsigned int realAllocatorDepth;
-uintptr_t wrappedMin = ~(uintptr_t)0;
-uintptr_t wrappedMax;
 __thread PortWorkerStackWatermark *workerStackPending;
 __thread size_t workerStackPendingBytes;
 
@@ -133,17 +142,17 @@ bool ReserveAllocation(size_t charge, AllocationKind kind)
 {
     if (charge > 0xffffffffu)
         return false;
-    if (kind == ALLOCATION_DECODER && !AddCurrent(&decoderCurrent, (uint32_t)charge, GTASA_3DS_DECODER_BUDGET)) {
-        __sync_add_and_fetch(&decoderRejected, 1);
+    if (kind == ALLOCATION_DECODER && !AddCurrent(&allocCounters.decoderCurrent, (uint32_t)charge, GTASA_3DS_DECODER_BUDGET)) {
+        __sync_add_and_fetch(&allocCounters.decoderRejected, 1);
         return false;
     }
-    if (!AddCurrent(&heapCurrent, (uint32_t)charge, 0xffffffffu)) {
+    if (!AddCurrent(&allocCounters.heapCurrent, (uint32_t)charge, 0xffffffffu)) {
         if (kind == ALLOCATION_DECODER)
-            __sync_sub_and_fetch(&decoderCurrent, (uint32_t)charge);
+            __sync_sub_and_fetch(&allocCounters.decoderCurrent, (uint32_t)charge);
         if (kind == ALLOCATION_DECODER)
-            __sync_add_and_fetch(&decoderRejected, 1);
+            __sync_add_and_fetch(&allocCounters.decoderRejected, 1);
         else
-            __sync_add_and_fetch(&heapRejected, 1);
+            __sync_add_and_fetch(&allocCounters.heapRejected, 1);
         return false;
     }
     return true;
@@ -151,16 +160,16 @@ bool ReserveAllocation(size_t charge, AllocationKind kind)
 
 void RecordAllocation(AllocationKind kind)
 {
-    RaiseHighWater(&heapHighWater, heapCurrent);
+    RaiseHighWater(&allocCounters.heapHighWater, allocCounters.heapCurrent);
     if (kind == ALLOCATION_DECODER)
-        RaiseHighWater(&decoderHighWater, decoderCurrent);
+        RaiseHighWater(&allocCounters.decoderHighWater, allocCounters.decoderCurrent);
 }
 
 void ReleaseAllocation(const AllocationHeader *header)
 {
-    __sync_sub_and_fetch(&heapCurrent, (uint32_t)header->charge);
+    __sync_sub_and_fetch(&allocCounters.heapCurrent, (uint32_t)header->charge);
     if (header->kind == ALLOCATION_DECODER)
-        __sync_sub_and_fetch(&decoderCurrent, (uint32_t)header->charge);
+        __sync_sub_and_fetch(&allocCounters.decoderCurrent, (uint32_t)header->charge);
 }
 
 AllocationHeader *HeaderFrom(void *memory)
@@ -190,13 +199,13 @@ bool HeaderPrefixSize(size_t alignment, size_t *outPrefix)
 void TrackWrappedAddress(void *memory)
 {
     uintptr_t addr = (uintptr_t)memory;
-    uintptr_t previous = __atomic_load_n(&wrappedMin, __ATOMIC_ACQUIRE);
+    uintptr_t previous = __atomic_load_n(&wrappedBounds.min, __ATOMIC_ACQUIRE);
     while (previous > addr &&
-           !__atomic_compare_exchange_n(&wrappedMin, &previous, addr, false, __ATOMIC_RELEASE, __ATOMIC_ACQUIRE))
+           !__atomic_compare_exchange_n(&wrappedBounds.min, &previous, addr, false, __ATOMIC_RELEASE, __ATOMIC_ACQUIRE))
         ;
-    previous = __atomic_load_n(&wrappedMax, __ATOMIC_ACQUIRE);
+    previous = __atomic_load_n(&wrappedBounds.max, __ATOMIC_ACQUIRE);
     while (previous < addr &&
-           !__atomic_compare_exchange_n(&wrappedMax, &previous, addr, false, __ATOMIC_RELEASE, __ATOMIC_ACQUIRE))
+           !__atomic_compare_exchange_n(&wrappedBounds.max, &previous, addr, false, __ATOMIC_RELEASE, __ATOMIC_ACQUIRE))
         ;
 }
 
@@ -204,8 +213,8 @@ void TrackWrappedAddress(void *memory)
 bool IsWrappedHeader(void *memory)
 {
     uintptr_t addr = (uintptr_t)memory;
-    uintptr_t minAddr = __atomic_load_n(&wrappedMin, __ATOMIC_ACQUIRE);
-    uintptr_t maxAddr = __atomic_load_n(&wrappedMax, __ATOMIC_ACQUIRE);
+    uintptr_t minAddr = __atomic_load_n(&wrappedBounds.min, __ATOMIC_ACQUIRE);
+    uintptr_t maxAddr = __atomic_load_n(&wrappedBounds.max, __ATOMIC_ACQUIRE);
     if (addr < sizeof(AllocationHeader) || addr < minAddr || addr > maxAddr)
         return false;
     const AllocationHeader *header = HeaderFrom(memory);
@@ -250,7 +259,7 @@ void *Allocate(size_t size, size_t alignment, AllocationKind kind)
     void *base = alignment ? __real_memalign(alignment, total) : __real_malloc(total);
     realAllocatorDepth--;
     if (!base) {
-        __sync_add_and_fetch(&heapFailed, 1);
+        __sync_add_and_fetch(&allocCounters.heapFailed, 1);
         AllocationHeader failed;
         failed.charge = charge;
         failed.kind = kind;
@@ -423,7 +432,7 @@ extern "C" void *__wrap_realloc(void *memory, size_t size)
     realAllocatorDepth--;
     if (!replacement) {
         header->magic = ALLOCATION_MAGIC;
-        __sync_add_and_fetch(&heapFailed, 1);
+        __sync_add_and_fetch(&allocCounters.heapFailed, 1);
         if (charge > oldCharge) {
             AllocationHeader failed;
             failed.charge = charge - oldCharge;
@@ -493,21 +502,21 @@ void Snapshot(const char *stage, bool periodic)
     snprintf(detail, sizeof(detail), "%s static=%lu/%u appFree=%lu heapSize=%lu linearSize=%lu heap=%lu heapHW=%lu/%u arena=%lu inUse=%lu free=%lu failed=%lu",
              stage, (unsigned long)staticBytes, GTASA_3DS_STATIC_IMAGE_BUDGET,
              (unsigned long)osGetMemRegionFree(MEMREGION_APPLICATION), (unsigned long)envGetHeapSize(),
-             (unsigned long)envGetLinearHeapSize(), (unsigned long)heapCurrent,
-             (unsigned long)heapHighWater, GTASA_3DS_HEAP_BUDGET, (unsigned long)info.arena,
-             (unsigned long)info.uordblks, (unsigned long)info.fordblks, (unsigned long)heapFailed);
+             (unsigned long)envGetLinearHeapSize(), (unsigned long)allocCounters.heapCurrent,
+             (unsigned long)allocCounters.heapHighWater, GTASA_3DS_HEAP_BUDGET, (unsigned long)info.arena,
+             (unsigned long)info.uordblks, (unsigned long)info.fordblks, (unsigned long)allocCounters.heapFailed);
     Emit("memory heap", detail, periodic);
 
     snprintf(detail, sizeof(detail), "%s resident=%lu residentHW=%lu/%lu buffers=%lu buffersHW=%lu/%u rejected=%lu",
              stage, (unsigned long)streamingResidentCurrent, (unsigned long)streamingResidentHighWater,
              (unsigned long)streamingBudget, (unsigned long)streamingBufferCurrent,
              (unsigned long)streamingBufferHighWater, GTASA_3DS_STREAMING_BUFFER_SECTORS * 2048,
-             (unsigned long)heapRejected);
+             (unsigned long)allocCounters.heapRejected);
     Emit("memory streaming", detail, periodic);
 
     snprintf(detail, sizeof(detail), "%s decoder=%lu decoderHW=%lu/%u rejected=%lu stack=%u",
-             stage, (unsigned long)decoderCurrent, (unsigned long)decoderHighWater, GTASA_3DS_DECODER_BUDGET,
-             (unsigned long)decoderRejected, GTASA_3DS_DECODER_STACK_SIZE);
+             stage, (unsigned long)allocCounters.decoderCurrent, (unsigned long)allocCounters.decoderHighWater,
+             GTASA_3DS_DECODER_BUDGET, (unsigned long)allocCounters.decoderRejected, GTASA_3DS_DECODER_STACK_SIZE);
     Emit("memory decoder", detail, periodic);
 
     snprintf(detail, sizeof(detail), "%s texture=%lu textureHW=%lu/%lu queued=%lu degraded=%lu/%lu vram=%lu vramHW=%lu raster=%lu rasterHW=%lu target=%lu targetHW=%lu/%u",
@@ -571,7 +580,7 @@ void PortMemoryGetUsage(PortMemoryUsage *usage)
     usage->textureUsed = textureLinearCurrent;
     usage->textureQueued = textureQueuedCurrent;
     usage->textureBudget = textureBudget;
-    usage->failedAllocations = heapFailed;
+    usage->failedAllocations = allocCounters.heapFailed;
     usage->degradedTextures = textureDegradedCount;
     usage->degradedBytes = textureDegradedBytes;
     usage->substitutedNow = textureSubstitutedNow;

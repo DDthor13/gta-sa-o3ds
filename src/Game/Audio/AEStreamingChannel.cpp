@@ -8,6 +8,17 @@
 #include "audio_stats_3ds.h"
 #ifdef __3DS__
 #include <3ds.h>
+extern "C" void PortAudioStreamReadEnter(void);
+extern "C" void PortAudioStreamReadLeave(void);
+
+namespace {
+class PortAudioStreamReadScope
+{
+public:
+    PortAudioStreamReadScope() { PortAudioStreamReadEnter(); }
+    ~PortAudioStreamReadScope() { PortAudioStreamReadLeave(); }
+};
+}
 #endif
 #endif
 
@@ -633,6 +644,10 @@ unsigned long CAEStreamingChannel::FillBuffer(void *pBuf, unsigned long dwSize)
     UnlockState();
     if (!currentStream)
         return 0;
+
+#if defined(PLATFORM_3DS) && defined(__3DS__)
+    PortAudioStreamReadScope audioReadScope;
+#endif
 
     unsigned long read = currentStream->FillBuffer(pBuf, dwSize);
 

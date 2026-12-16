@@ -192,9 +192,16 @@ bool PortThreadFreeEnded(Thread thread, uint32_t handle)
 
 namespace {
 
+// Padded per thread to keep worker counters on separate cache lines.
+struct ThreadStat {
+    volatile unsigned busyUs;
+    volatile unsigned wakes;
+} __attribute__((aligned(32)));
+
+typedef char ThreadStatSizeCheck[sizeof(ThreadStat) == 32 ? 1 : -1] __attribute__((unused));
+
 // Added by each thread, drained per interval
-volatile unsigned busyUs[PORT_THREADS];
-volatile unsigned wakes[PORT_THREADS];
+ThreadStat threadStats[PORT_THREADS];
 // Sums for the log line, main thread
 unsigned long long loggedUs[PORT_THREADS];
 unsigned long long loggedWakes[PORT_THREADS];
@@ -214,8 +221,8 @@ unsigned long long PortThreadsNow()
 
 void PortThreadsBusy(PortThread which, unsigned long long start)
 {
-    __sync_fetch_and_add(&busyUs[which], (unsigned)TicksToUs(svcGetSystemTick() - start));
-    __sync_fetch_and_add(&wakes[which], 1u);
+    __sync_fetch_and_add(&threadStats[which].busyUs, (unsigned)TicksToUs(svcGetSystemTick() - start));
+    __sync_fetch_and_add(&threadStats[which].wakes, 1u);
 }
 
 void PortThreadsInterval(unsigned long long ticks, bool log)
@@ -224,9 +231,9 @@ void PortThreadsInterval(unsigned long long ticks, bool log)
     char busy[64];
     size_t used = (size_t)snprintf(busy, sizeof(busy), "busy %%:");
     for (int i = 0; i < PORT_THREADS; i++) {
-        unsigned threadUs = __sync_lock_test_and_set(&busyUs[i], 0u);
+        unsigned threadUs = __sync_lock_test_and_set(&threadStats[i].busyUs, 0u);
         loggedUs[i] += threadUs;
-        loggedWakes[i] += __sync_lock_test_and_set(&wakes[i], 0u);
+        loggedWakes[i] += __sync_lock_test_and_set(&threadStats[i].wakes, 0u);
         // Tenths of a percent of one core
         unsigned long tenths = intervalUs ? (unsigned long)(threadUs * 1000ULL / intervalUs) : 0;
         if (used < sizeof(busy))
