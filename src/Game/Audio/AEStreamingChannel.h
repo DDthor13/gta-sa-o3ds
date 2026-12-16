@@ -19,6 +19,9 @@
 // the volume fades take STREAM_FADE_TIME ms. Real names unknown
 #if defined(PLATFORM_3DS)
 #include "memory_3ds.h"
+#if defined(__3DS__)
+#include <sys/lock.h>
+#endif
 #define STREAM_SLOT_SIZE GTASA_3DS_AUDIO_STREAM_SLOT_SIZE
 #else
 #define STREAM_SLOT_SIZE 0x60000  // real name unknown
@@ -61,6 +64,9 @@ class CAEStreamingChannel : public CAEAudioChannel
     // real name unknown: named from its use in CAEStreamingChannel::InitialiseSilence (was unk_60090)
     IDirectSoundBuffer *m_pSilenceBuffer;
     float m_fEQScaleFactor;  // 0x60094
+#if defined(PLATFORM_3DS) && defined(__3DS__)
+    _LOCK_T m_stateLock;
+#endif
 
 public:
     CAEStreamingChannel(IDirectSound *pDirectSound, UInt16 channelID);
@@ -97,7 +103,12 @@ public:
     void SetReady();
 
 private:
+    void LockState();
+    void UnlockState();
+    long UpdatePlayTimeLocked();
     unsigned long FillBuffer(void *pBuf, unsigned long dwSize);
+    bool InitialiseEQLocked();
+    void RemoveEQLocked();
     bool InitialiseEQ();
     void RemoveEQ();
     void InitialiseSilence();

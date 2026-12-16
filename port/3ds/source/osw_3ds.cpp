@@ -3462,8 +3462,10 @@ int main(int argc, char **argv)
                 PortStartupMark("title fade in");
                 CLoadingScreen::DoPCTitleFadeIn();
                 PortStartupMark("essentials after RW");
-                if (!CGame::InitialiseEssentialsAfterRW())
+                if (!CGame::InitialiseEssentialsAfterRW()) {
                     RsGlobal.quit = TRUE;
+                    break;
+                }
                 PortStartupMark("core data after RW");
                 CGame::InitialiseCoreDataAfterRW();
                 PortMemorySnapshot("init");
@@ -3532,6 +3534,10 @@ int main(int argc, char **argv)
                 InitialiseGame();
                 PortLoadProgressEnd();
                 gGameState = GS_PLAYING_GAME;
+                if (RsGlobal.quit || PortSuspendExiting()) {
+                    RsGlobal.quit = TRUE;
+                    break;
+                }
                 PortDiagEvent("state", "GS_PLAYING_GAME");
                 PortMemorySnapshot("playing");
                 FrontEndMenuManager.m_MainMenu = false;
@@ -3607,10 +3613,9 @@ int main(int argc, char **argv)
     PortPlayerCacheFlush();
     // Remove test fixture lights from the scene before world teardown.
     TestInputLocalLightClear();
+    AudioEngine.Shutdown();
     if (gGameState == GS_PLAYING_GAME)
         CGame::Shutdown();
-    if (gGameState > GS_INIT_ONCE)
-        AudioEngine.Shutdown();
     RsEventHandler(rsRWTERMINATE, NULL);
     RsEventHandler(rsTERMINATE, NULL);
     PortGpuReleaseShutdown();

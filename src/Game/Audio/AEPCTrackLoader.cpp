@@ -185,7 +185,7 @@ CAEDataStream *CAETrackLoader::GetDataStream(unsigned int TrackID)
     if (TrackID >= m_numTracks)
         return NULL;
 
-    if (m_pTrackLookupTable[TrackID].PackFile > m_numPacks)
+    if (m_pTrackLookupTable[TrackID].PackFile >= m_numPacks)
         return NULL;
 
     unsigned int size;
@@ -236,10 +236,10 @@ tTrackHeader *CAETrackLoader::ReadTrackHeader(unsigned int TrackID)
 {
     char *fileName;
 
-    if (TrackID > m_numTracks)
+    if (TrackID >= m_numTracks)
         return NULL;
 
-    if (m_pTrackLookupTable[TrackID].PackFile > m_numPacks)
+    if (m_pTrackLookupTable[TrackID].PackFile >= m_numPacks)
         return NULL;
 
     int size;
@@ -262,16 +262,20 @@ tTrackHeader *CAETrackLoader::ReadTrackHeader(unsigned int TrackID)
 
     lstrcatA(fileName, m_pStreamPackTable[m_pTrackLookupTable[TrackID].PackFile].BaseFilename);
 
-    tTrackHeader *header = new tTrackHeader;
-
     CAEDataStream *stream = new CAEDataStream(TrackID, fileName, m_pTrackLookupTable[TrackID].FileOffset,
                                               m_pTrackLookupTable[TrackID].NumBytes, true);
 
-    stream->Initialise();
+    if (!stream->Initialise())
+    {
+        delete stream;
+        return NULL;
+    }
+
+    tTrackHeader *header = new tTrackHeader;
+    memset(header, 0, sizeof(tTrackHeader));
     stream->FillBuffer(header, sizeof(tTrackHeader));
 
-    if (stream)
-        delete stream;
+    delete stream;
 
     return header;
 }

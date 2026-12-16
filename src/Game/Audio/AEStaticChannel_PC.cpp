@@ -66,6 +66,18 @@ static void ParkOrReleaseBuffer(UInt16 channelID, IDirectSoundBuffer *&buffer, I
         buffer3D = NULL;
     }
 }
+static inline void IncrementSoundChannelsUsed()
+{
+    __atomic_fetch_add(&g_numSoundChannelsUsed, 1, __ATOMIC_RELAXED);
+}
+
+static inline void DecrementSoundChannelsUsed()
+{
+    __atomic_fetch_sub(&g_numSoundChannelsUsed, 1, __ATOMIC_RELAXED);
+}
+#else
+static inline void IncrementSoundChannelsUsed() { g_numSoundChannelsUsed++; }
+static inline void DecrementSoundChannelsUsed() { g_numSoundChannelsUsed--; }
 #endif
 
 // The numbers left bare in this file (#4452): the 16-bit samples (a loop start's samples * 16 >> 3 in bytes), a
@@ -85,7 +97,7 @@ CAEStaticChannel::CAEStaticChannel(IDirectSound *pDirectSound, UInt16 channelID,
 CAEStaticChannel::~CAEStaticChannel()
 {
     if (m_pDirectSoundBuffer)
-        g_numSoundChannelsUsed--;
+        DecrementSoundChannelsUsed();
 
     if (m_pDirectSoundBuffer)
         m_pDirectSoundBuffer->Release();
@@ -129,7 +141,7 @@ Bool8 CAEStaticChannel::SetAudioData(void *buffer, UInt32 numBytes, UInt16 Sound
         return false;
 
     if (m_pDirectSoundBuffer)
-        g_numSoundChannelsUsed--;
+        DecrementSoundChannelsUsed();
 
 #ifdef PLATFORM_3DS
     ParkOrReleaseBuffer(m_channelID, m_pDirectSoundBuffer, m_pDirectSound3DBuffer,
@@ -228,7 +240,7 @@ Bool8 CAEStaticChannel::SetAudioData(void *buffer, UInt32 numBytes, UInt16 Sound
         return false;
 #endif
 
-    g_numSoundChannelsUsed++;
+    IncrementSoundChannelsUsed();
 
     if (m_pDirectSoundBuffer->Lock(0, m_dwBufSize, &pAudioPtr, &dwAudioBytes, NULL, NULL, DSBLOCK_ENTIREBUFFER) < 0)
     {
@@ -318,7 +330,7 @@ void CAEStaticChannel::Stop()
     }
 
     if (m_pDirectSoundBuffer)
-        g_numSoundChannelsUsed--;
+        DecrementSoundChannelsUsed();
 
     ParkOrReleaseBuffer(m_channelID, m_pDirectSoundBuffer, m_pDirectSound3DBuffer, !handedToFade);
 #else
@@ -387,7 +399,7 @@ void CAEStaticChannel::Service()
         if (!m_bPaused && !(m_dwBufferStatus & DSBSTATUS_PLAYING))
         {
             if (m_pDirectSoundBuffer)
-                g_numSoundChannelsUsed--;
+                DecrementSoundChannelsUsed();
 
 #ifdef PLATFORM_3DS
             ParkOrReleaseBuffer(m_channelID, m_pDirectSoundBuffer, m_pDirectSound3DBuffer, true);

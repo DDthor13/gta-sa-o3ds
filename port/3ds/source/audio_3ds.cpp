@@ -449,14 +449,19 @@ public:
     HRESULT STDMETHODCALLTYPE Lock(DWORD offset, DWORD bytes, LPVOID *audio1, LPDWORD bytes1, LPVOID *audio2,
                                    LPDWORD bytes2, DWORD flags)
     {
-        if (!data)
+        LightLock_Lock(&lock);
+        if (!data) {
+            LightLock_Unlock(&lock);
             return DSERR_INVALIDPARAM;
+        }
         if (flags & DSBLOCK_ENTIREBUFFER) {
             offset = 0;
             bytes = size;
         }
-        if (offset >= size || bytes > size)
+        if (offset >= size || bytes > size) {
+            LightLock_Unlock(&lock);
             return DSERR_INVALIDPARAM;
+        }
         DWORD first = size - offset < bytes ? size - offset : bytes;
         *audio1 = data + offset;
         *bytes1 = first;
@@ -464,6 +469,7 @@ public:
             *audio2 = first < bytes ? data : NULL;
         if (bytes2)
             *bytes2 = bytes - first;
+        LightLock_Unlock(&lock);
         return DS_OK;
     }
 
@@ -964,7 +970,8 @@ class Device : public IDirectSound8 {
     PortWorkerStackWatermark mixerWatermark;
     volatile bool quit;
     volatile bool pauseRequested;
-    volatile bool paused;
+    volatile uint32_t pauseEpoch;
+    volatile uint32_t pausedEpoch;
     bool ndspStarted;
     bool openDspActive;
     bool silentOutput;
@@ -987,14 +994,15 @@ class Device : public IDirectSound8 {
     {
         while (!__atomic_load_n(&quit, __ATOMIC_ACQUIRE)) {
             if (__atomic_load_n(&pauseRequested, __ATOMIC_ACQUIRE)) {
-                __atomic_store_n(&paused, true, __ATOMIC_RELEASE);
-                LightEvent_Signal(&pausedEvent);
                 while (__atomic_load_n(&pauseRequested, __ATOMIC_ACQUIRE) &&
                        !__atomic_load_n(&quit, __ATOMIC_ACQUIRE)) {
+                    uint32_t epoch = __atomic_load_n(&pauseEpoch, __ATOMIC_ACQUIRE);
+                    if (__atomic_load_n(&pausedEpoch, __ATOMIC_RELAXED) != epoch) {
+                        __atomic_store_n(&pausedEpoch, epoch, __ATOMIC_RELEASE);
+                        LightEvent_Signal(&pausedEvent);
+                    }
                     LightEvent_WaitTimeout(&resumeEvent, 1000000000LL);
                 }
-                __atomic_store_n(&paused, false, __ATOMIC_RELEASE);
-                __atomic_thread_fence(__ATOMIC_SEQ_CST);
                 if (__atomic_load_n(&quit, __ATOMIC_ACQUIRE))
                     break;
                 if (__atomic_load_n(&pauseRequested, __ATOMIC_ACQUIRE))
@@ -1007,6 +1015,7 @@ class Device : public IDirectSound8 {
             }
             LightEvent_WaitTimeout(&wake, silentOutput ? 15000000 : 20000000);
         }
+        LightEvent_Signal(&pausedEvent);
         PortMemoryWorkerStackLeave(&mixerWatermark);
     }
 
@@ -1065,8 +1074,9 @@ class Device : public IDirectSound8 {
     }
 
 public:
-    Device() : refs(1), output(NULL), mixerThread(NULL), quit(false), pauseRequested(false), paused(false),
-               ndspStarted(false), openDspActive(false), silentOutput(false), mixerStackReserved(false)
+    Device() : refs(1), output(NULL), mixerThread(NULL), quit(false), pauseRequested(false), pauseEpoch(0),
+               pausedEpoch(0), ndspStarted(false), openDspActive(false), silentOutput(false),
+               mixerStackReserved(false)
     {
         memset(waves, 0, sizeof(waves));
         LightEvent_Init(&wake, RESET_ONESHOT);
@@ -1107,17 +1117,28 @@ public:
     {
         if (!mixerThread || __atomic_load_n(&quit, __ATOMIC_ACQUIRE))
             return;
+        uint32_t target = __atomic_add_fetch(&pauseEpoch, 1, __ATOMIC_ACQ_REL);
         __atomic_store_n(&pauseRequested, true, __ATOMIC_SEQ_CST);
-        while (!__atomic_load_n(&paused, __ATOMIC_ACQUIRE) && !__atomic_load_n(&quit, __ATOMIC_ACQUIRE)) {
+        while (__atomic_load_n(&pausedEpoch, __ATOMIC_ACQUIRE) != target &&
+               !__atomic_load_n(&quit, __ATOMIC_ACQUIRE)) {
+            LightEvent_Signal(&resumeEvent);
             LightEvent_Signal(&wake);
             LightEvent_WaitTimeout(&pausedEvent, 100000000LL);
         }
+#ifdef __3DS__
+        if (ndspStarted && !silentOutput && !__atomic_load_n(&quit, __ATOMIC_ACQUIRE))
+            ndspChnSetPaused(0, true);
+#endif
     }
 
     void ResumeMixer()
     {
         if (!mixerThread)
             return;
+#ifdef __3DS__
+        if (ndspStarted && !silentOutput && !PortSuspendExiting())
+            ndspChnSetPaused(0, false);
+#endif
         __atomic_store_n(&pauseRequested, false, __ATOMIC_RELEASE);
         LightEvent_Signal(&resumeEvent);
         LightEvent_Signal(&wake);
@@ -1161,6 +1182,8 @@ public:
             ndspStarted = true;
         }
         if (ndspStarted) {
+            // Move suspend hook ahead of libctru's ndsp hook installed by ndspInit.
+            PortSuspendMoveToFront();
             output = (short *)linearAlloc(OUTPUT_FRAMES * OUTPUT_BUFFERS * 4);
             if (!output) {
                 PortDiagFailure("audio output allocation", "linear", 0);
@@ -1189,8 +1212,9 @@ public:
         LightEvent_Init(&wake, RESET_ONESHOT);
         LightEvent_Init(&pausedEvent, RESET_ONESHOT);
         LightEvent_Init(&resumeEvent, RESET_ONESHOT);
-        pauseRequested = false;
-        paused = false;
+        __atomic_store_n(&pauseRequested, false, __ATOMIC_RELEASE);
+        __atomic_store_n(&pauseEpoch, 0u, __ATOMIC_RELEASE);
+        __atomic_store_n(&pausedEpoch, 0u, __ATOMIC_RELEASE);
         mixerStackReserved = PortMemoryWorkerStackAlloc(GTASA_3DS_MIXER_STACK_SIZE) != 0;
         if (!mixerStackReserved)
             return false;

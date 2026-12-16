@@ -39,6 +39,9 @@ aptHookCookie hookCookie;
 void ResumeWorkers()
 {
     PortDiagResume();
+#ifdef __3DS__
+    PortTexCacheGenerateResume();
+#endif
     PortGeoCacheResume();
     PortCdStreamResume();
     PortAudioResume();
@@ -62,6 +65,9 @@ void HandleSuspend(bool isHomeSuspend)
     PortAudioSuspend();
     PortCdStreamSuspend();
     PortGeoCacheSuspend();
+#ifdef __3DS__
+    PortTexCacheGenerateSuspend();
+#endif
     PortPlayerCacheSuspend();
     PortUpdateSuspend();
     PortDiagSuspend();
@@ -123,6 +129,15 @@ void PortSuspendShutdown()
     aptUnhook(&hookCookie);
     __atomic_store_n(&suspended, false, __ATOMIC_RELEASE);
     initialized = false;
+}
+
+void PortSuspendMoveToFront(void)
+{
+    if (!initialized)
+        return;
+    // Re-register the hook at the head of libctru's LIFO APT chain.
+    aptUnhook(&hookCookie);
+    aptHook(&hookCookie, SuspendHook, NULL);
 }
 
 bool PortSuspendOnResumeFrame()

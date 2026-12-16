@@ -23,6 +23,19 @@ void PortDiagEvent(const char *event, const char *detail);
 #define BANK_REQUEST_MAX_COOLDOWN 30
 #define BANK_MAX_SLOTS 60
 
+static UInt32 s_FailedRequestCount = 0;
+static Int16 *s_PendingCountPtr = NULL;
+
+UInt32 AEBankLoaderGetFailedRequestCount()
+{
+    return s_FailedRequestCount;
+}
+
+bool AEBankLoaderHasPendingRequests()
+{
+    return s_PendingCountPtr != NULL && *s_PendingCountPtr > 0;
+}
+
 static UInt8 BankRequestBackoff(UInt8 Retries)
 {
     unsigned int Shift = Retries > 5 ? 5 : Retries;
@@ -57,11 +70,14 @@ CAEMP3BankLoader::CAEMP3BankLoader()
 #endif
     for (int i = 0; i < BANK_MAX_SLOTS; i++)
         field_66c[i] = -1;
+    s_PendingCountPtr = &field_666;
     InitialiseBankRequests();
 }
 
 CAEMP3BankLoader::~CAEMP3BankLoader()
 {
+    if (s_PendingCountPtr == &field_666)
+        s_PendingCountPtr = NULL;
 #ifdef PLATFORM_3DS
     for (int i = 0; i < BANK_MAX_REQUESTS; i++)
     {
@@ -106,6 +122,7 @@ void CAEBankLoader::InitialiseBankRequests()
     field_668 = 0;
     m_AllocFailCount = 0;
     m_StreamFailCount = 0;
+    s_FailedRequestCount = 0;
 #ifdef PLATFORM_3DS
     m_bReadScratchInUse = false;
 #endif
@@ -197,6 +214,7 @@ void CAEBankLoader::HandleBankRequestFailure(int Index, int32 RetryStatus, Bool8
 
     if (m_RequestRetries[Index] >= BANK_REQUEST_MAX_RETRIES)
     {
+        s_FailedRequestCount++;
 #ifdef PLATFORM_3DS
         char Detail[128];
         snprintf(Detail, sizeof(Detail), "request cancelled bank=%d slot=%d sound=%d retries=%u",
@@ -221,6 +239,7 @@ Bool8 CAEBankLoader::StartBankRequestRead(int Index, UInt32 NumSectors, int32 Ne
         pRequest->BankSlot >= BANK_MAX_SLOTS || pRequest->PackFile >= m_nSfxPakCount || NumSectors == 0 ||
         NumSectors > (0x7fffffffu >> 11))
     {
+        s_FailedRequestCount++;
 #ifdef PLATFORM_3DS
         char Detail[128];
         snprintf(Detail, sizeof(Detail), "invalid request bank=%d slot=%d sound=%d sectors=%u",
@@ -438,6 +457,7 @@ void CAEBankLoader::readAudioStreams()
                     pRequest->Sound < 0 || pRequest->Sound >= SFX_BANK_MAX_SOUNDS ||
                     pRequest->NumBytes > field_18 || pRequest->pBankSlot->SRAMAddress > field_18 - pRequest->NumBytes)
                 {
+                    s_FailedRequestCount++;
 #ifdef PLATFORM_3DS
                     char Detail[128];
                     snprintf(Detail, sizeof(Detail), "guarded sound copy bank=%d slot=%d sound=%d",
@@ -475,6 +495,7 @@ void CAEBankLoader::readAudioStreams()
                     pRequest->BankSlot < 0 || pRequest->BankSlot >= m_nBankSlotCount ||
                     pRequest->BankSlot >= BANK_MAX_SLOTS)
                 {
+                    s_FailedRequestCount++;
 #ifdef PLATFORM_3DS
                     char Detail[128];
                     snprintf(Detail, sizeof(Detail), "guarded bank copy bank=%d slot=%d sound=%d",
@@ -490,6 +511,7 @@ void CAEBankLoader::readAudioStreams()
                     if (pRequest->NumBytes > field_18 ||
                         pRequest->pBankSlot->SRAMAddress > field_18 - pRequest->NumBytes)
                     {
+                        s_FailedRequestCount++;
 #ifdef PLATFORM_3DS
                         char Detail[128];
                         snprintf(Detail, sizeof(Detail), "guarded bank size bank=%d slot=%d bytes=%u",
@@ -514,6 +536,7 @@ void CAEBankLoader::readAudioStreams()
                         pRequest->Sound < 0 || pRequest->Sound >= SFX_BANK_MAX_SOUNDS ||
                         pRequest->PackFile >= m_nSfxPakCount)
                     {
+                        s_FailedRequestCount++;
                         ReleaseBankRequest(i);
                         break;
                     }
@@ -530,6 +553,7 @@ void CAEBankLoader::readAudioStreams()
 
                     if (pSound->BankOffset < 0 || EndOffset < (UInt32)pSound->BankOffset || EndOffset > BankNumBytes)
                     {
+                        s_FailedRequestCount++;
                         ReleaseBankRequest(i);
                         break;
                     }

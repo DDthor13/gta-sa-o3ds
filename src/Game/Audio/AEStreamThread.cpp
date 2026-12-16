@@ -27,7 +27,8 @@ static LightEvent s_streamPausedEvent;
 static LightEvent s_streamResumeEvent;
 static bool s_streamEventsReady = false;
 static volatile bool s_streamPauseRequested = false;
-static volatile bool s_streamPaused = false;
+static volatile uint32_t s_streamPauseEpoch = 0;
+static volatile uint32_t s_streamPausedEpoch = 0;
 static volatile bool s_streamRunning = false;
 static HANDLE s_streamWakeSemaphore = NULL;
 #endif
@@ -47,6 +48,24 @@ static void StoreStreamActive(bool *active, bool value)
     __atomic_store_n(active, value, __ATOMIC_RELEASE);
 #else
     *active = value;
+#endif
+}
+
+static int LoadStreamInt(const int *value)
+{
+#if defined(__GNUC__)
+    return __atomic_load_n(value, __ATOMIC_ACQUIRE);
+#else
+    return *value;
+#endif
+}
+
+static void StoreStreamInt(int *target, int value)
+{
+#if defined(__GNUC__)
+    __atomic_store_n(target, value, __ATOMIC_RELEASE);
+#else
+    *target = value;
 #endif
 }
 
@@ -72,7 +91,7 @@ CAEStreamThread::CAEStreamThread()
 CAEStreamThread::~CAEStreamThread()
 {
 #ifdef PLATFORM_3DS
-    s_streamWakeSemaphore = NULL;
+    __atomic_store_n(&s_streamWakeSemaphore, (HANDLE)NULL, __ATOMIC_RELEASE);
 #endif
 #if defined(PLATFORM_3DS) || defined(PLATFORM_LINUX)
     if (m_wakeSemaphore)
@@ -90,13 +109,13 @@ bool CAEStreamThread::Initialise(CAEStreamingChannel *pStreamingChannel)
     m_bInitialised = true;
     m_bActive = false;
     m_bNeedService = false;
-    m_bInvalidTrack = false;
+    StoreStreamActive(&m_bInvalidTrack, false);
     m_bShouldStop = false;
 
-    m_playingTrackID = pStreamingChannel->GetPlayingTrackID();
+    StoreStreamInt(&m_playingTrackID, pStreamingChannel->GetPlayingTrackID());
     m_playTime = pStreamingChannel->GetPlayTime();
-    m_activeTrackID = pStreamingChannel->GetActiveTrackID();
-    m_trackLengthMs = pStreamingChannel->GetLength();
+    StoreStreamInt(&m_activeTrackID, pStreamingChannel->GetActiveTrackID());
+    StoreStreamInt(&m_trackLengthMs, pStreamingChannel->GetLength());
 
     InitializeCriticalSection(&m_mutex);
 #if defined(PLATFORM_3DS) || defined(PLATFORM_LINUX)
@@ -111,9 +130,10 @@ bool CAEStreamThread::Initialise(CAEStreamingChannel *pStreamingChannel)
         s_streamEventsReady = true;
     }
     __atomic_store_n(&s_streamPauseRequested, false, __ATOMIC_RELEASE);
-    __atomic_store_n(&s_streamPaused, false, __ATOMIC_RELEASE);
+    __atomic_store_n(&s_streamPauseEpoch, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&s_streamPausedEpoch, 0u, __ATOMIC_RELEASE);
     __atomic_store_n(&s_streamRunning, false, __ATOMIC_RELEASE);
-    s_streamWakeSemaphore = m_wakeSemaphore;
+    __atomic_store_n(&s_streamWakeSemaphore, m_wakeSemaphore, __ATOMIC_RELEASE);
 #endif
 
     m_pStreamingChannel = pStreamingChannel;
@@ -188,7 +208,7 @@ void CAEStreamThread::WaitForExit()
     }
 #ifdef PLATFORM_3DS
     __atomic_store_n(&s_streamRunning, false, __ATOMIC_RELEASE);
-    s_streamWakeSemaphore = NULL;
+    __atomic_store_n(&s_streamWakeSemaphore, (HANDLE)NULL, __ATOMIC_RELEASE);
 #endif
 #if defined(PLATFORM_3DS) || defined(PLATFORM_LINUX)
     if (m_wakeSemaphore)
@@ -213,15 +233,17 @@ DWORD WINAPI CAEStreamThread::MainLoop(void *pData)
 #ifdef PLATFORM_3DS
         if (__atomic_load_n(&s_streamPauseRequested, __ATOMIC_ACQUIRE))
         {
-            __atomic_store_n(&s_streamPaused, true, __ATOMIC_RELEASE);
-            LightEvent_Signal(&s_streamPausedEvent);
             while (__atomic_load_n(&s_streamPauseRequested, __ATOMIC_ACQUIRE) &&
                    LoadStreamActive(&_this->m_bActive))
             {
+                uint32_t epoch = __atomic_load_n(&s_streamPauseEpoch, __ATOMIC_ACQUIRE);
+                if (__atomic_load_n(&s_streamPausedEpoch, __ATOMIC_RELAXED) != epoch)
+                {
+                    __atomic_store_n(&s_streamPausedEpoch, epoch, __ATOMIC_RELEASE);
+                    LightEvent_Signal(&s_streamPausedEvent);
+                }
                 LightEvent_Wait(&s_streamResumeEvent);
             }
-            __atomic_store_n(&s_streamPaused, false, __ATOMIC_RELEASE);
-            __atomic_thread_fence(__ATOMIC_SEQ_CST);
             if (!LoadStreamActive(&_this->m_bActive) || PortSuspendExiting())
                 break;
             if (__atomic_load_n(&s_streamPauseRequested, __ATOMIC_ACQUIRE))
@@ -300,7 +322,6 @@ DWORD WINAPI CAEStreamThread::MainLoop(void *pData)
 
 #ifdef PLATFORM_3DS
     __atomic_store_n(&s_streamRunning, false, __ATOMIC_RELEASE);
-    __atomic_store_n(&s_streamPaused, true, __ATOMIC_RELEASE);
     LightEvent_Signal(&s_streamPausedEvent);
 #endif
     return 0;
@@ -367,12 +388,12 @@ void CAEStreamThread::Service()
 
     if (!m_bNeedService)
     {
-        if (!m_bInvalidTrack)
+        if (!LoadStreamActive(&m_bInvalidTrack))
         {
-            m_playingTrackID = m_pStreamingChannel->GetPlayingTrackID();
+            StoreStreamInt(&m_playingTrackID, m_pStreamingChannel->GetPlayingTrackID());
             m_playTime = m_pStreamingChannel->GetPlayTime();
-            m_activeTrackID = m_pStreamingChannel->GetActiveTrackID();
-            m_trackLengthMs = m_pStreamingChannel->GetLength();
+            StoreStreamInt(&m_activeTrackID, m_pStreamingChannel->GetActiveTrackID());
+            StoreStreamInt(&m_trackLengthMs, m_pStreamingChannel->GetLength());
         }
         LeaveCriticalSection(&m_mutex);
         return;
@@ -503,12 +524,12 @@ void CAEStreamThread::Service()
             m_bShouldStop = false;
             m_pStreamingChannel->Stop();
         }
-        if (!m_bInvalidTrack)
+        if (!LoadStreamActive(&m_bInvalidTrack))
         {
-            m_playingTrackID = m_pStreamingChannel->GetPlayingTrackID();
+            StoreStreamInt(&m_playingTrackID, m_pStreamingChannel->GetPlayingTrackID());
             m_playTime = m_pStreamingChannel->GetPlayTime();
-            m_activeTrackID = m_pStreamingChannel->GetActiveTrackID();
-            m_trackLengthMs = m_pStreamingChannel->GetLength();
+            StoreStreamInt(&m_activeTrackID, m_pStreamingChannel->GetActiveTrackID());
+            StoreStreamInt(&m_trackLengthMs, m_pStreamingChannel->GetLength());
         }
         LeaveCriticalSection(&m_mutex);
         delete nextTrack;
@@ -536,16 +557,16 @@ void CAEStreamThread::Service()
             {
                 delete activeTrack;
                 delete queuedNext;
-                m_bInvalidTrack = true;
+                StoreStreamActive(&m_bInvalidTrack, true);
             }
             else
-                m_bInvalidTrack = false;
+                StoreStreamActive(&m_bInvalidTrack, false);
         }
         else
         {
             m_pStreamingChannel->SetNextStream(queuedNext);
             m_pStreamingChannel->PrepareStream(activeTrack, TrackFlags, true);
-            m_bInvalidTrack = false;
+            StoreStreamActive(&m_bInvalidTrack, false);
         }
         activeTrack = NULL;
         queuedNext = NULL;
@@ -553,27 +574,27 @@ void CAEStreamThread::Service()
     else
     {
         m_pStreamingChannel->SetNextStream(NULL);
-        m_bInvalidTrack = true;
+        StoreStreamActive(&m_bInvalidTrack, true);
     }
 
-    if (!m_bInvalidTrack)
+    if (!LoadStreamActive(&m_bInvalidTrack))
     {
-        m_playingTrackID = m_pStreamingChannel->GetPlayingTrackID();
+        StoreStreamInt(&m_playingTrackID, m_pStreamingChannel->GetPlayingTrackID());
         m_playTime = m_pStreamingChannel->GetPlayTime();
-        m_activeTrackID = m_pStreamingChannel->GetActiveTrackID();
-        m_trackLengthMs = m_pStreamingChannel->GetLength();
+        StoreStreamInt(&m_activeTrackID, m_pStreamingChannel->GetActiveTrackID());
+        StoreStreamInt(&m_trackLengthMs, m_pStreamingChannel->GetLength());
     }
     else
     {
         if (NextTrackID == -1)
         {
-            m_playingTrackID = TrackID;
-            m_activeTrackID = TrackID;
+            StoreStreamInt(&m_playingTrackID, TrackID);
+            StoreStreamInt(&m_activeTrackID, TrackID);
         }
         else
         {
-            m_playingTrackID = NextTrackID;
-            m_activeTrackID = NextTrackID;
+            StoreStreamInt(&m_playingTrackID, NextTrackID);
+            StoreStreamInt(&m_activeTrackID, NextTrackID);
         }
     }
 
@@ -588,12 +609,12 @@ void CAEStreamThread::Service()
 
     if (!m_bNeedService)
     {
-        if (!m_bInvalidTrack)
+        if (!LoadStreamActive(&m_bInvalidTrack))
         {
-            m_playingTrackID = m_pStreamingChannel->GetPlayingTrackID();
+            StoreStreamInt(&m_playingTrackID, m_pStreamingChannel->GetPlayingTrackID());
             m_playTime = m_pStreamingChannel->GetPlayTime();
-            m_activeTrackID = m_pStreamingChannel->GetActiveTrackID();
-            m_trackLengthMs = m_pStreamingChannel->GetLength();
+            StoreStreamInt(&m_activeTrackID, m_pStreamingChannel->GetActiveTrackID());
+            StoreStreamInt(&m_trackLengthMs, m_pStreamingChannel->GetLength());
         }
         return;
     }
@@ -649,7 +670,7 @@ void CAEStreamThread::Service()
                 m_pStreamingChannel->SetNextStream(NULL);
 
             m_pStreamingChannel->PrepareStream(track, TrackFlags, true);
-            m_bInvalidTrack = false;
+            StoreStreamActive(&m_bInvalidTrack, false);
         }
         else
         {
@@ -659,31 +680,31 @@ void CAEStreamThread::Service()
             if (nextTrack)
             {
                 m_pStreamingChannel->PrepareStream(nextTrack, TrackFlags, true);
-                m_bInvalidTrack = false;
+                StoreStreamActive(&m_bInvalidTrack, false);
             }
             else
-                m_bInvalidTrack = true;
+                StoreStreamActive(&m_bInvalidTrack, true);
         }
     }
 
-    if (!m_bInvalidTrack)
+    if (!LoadStreamActive(&m_bInvalidTrack))
     {
-        m_playingTrackID = m_pStreamingChannel->GetPlayingTrackID();
+        StoreStreamInt(&m_playingTrackID, m_pStreamingChannel->GetPlayingTrackID());
         m_playTime = m_pStreamingChannel->GetPlayTime();
-        m_activeTrackID = m_pStreamingChannel->GetActiveTrackID();
-        m_trackLengthMs = m_pStreamingChannel->GetLength();
+        StoreStreamInt(&m_activeTrackID, m_pStreamingChannel->GetActiveTrackID());
+        StoreStreamInt(&m_trackLengthMs, m_pStreamingChannel->GetLength());
     }
     else
     {
         if (NextTrackID == -1)
         {
-            m_playingTrackID = TrackID;
-            m_activeTrackID = TrackID;
+            StoreStreamInt(&m_playingTrackID, TrackID);
+            StoreStreamInt(&m_activeTrackID, TrackID);
         }
         else
         {
-            m_playingTrackID = NextTrackID;
-            m_activeTrackID = NextTrackID;
+            StoreStreamInt(&m_playingTrackID, NextTrackID);
+            StoreStreamInt(&m_activeTrackID, NextTrackID);
         }
     }
 
@@ -694,24 +715,24 @@ void CAEStreamThread::Service()
 // unlike Android's, it doesn't test for the streaming channel
 long int CAEStreamThread::GetTrackPlayTime()
 {
-    if (!m_bInvalidTrack)
+    if (!LoadStreamActive(&m_bInvalidTrack))
         return m_pStreamingChannel->GetPlayTime();
     return STREAM_STATUS_NO_TRACK;
 }
 
 int CAEStreamThread::GetTrackLengthMs()
 {
-    return m_trackLengthMs;
+    return LoadStreamInt(&m_trackLengthMs);
 }
 
 int CAEStreamThread::GetActiveTrackID()
 {
-    return m_activeTrackID;
+    return LoadStreamInt(&m_activeTrackID);
 }
 
 int CAEStreamThread::GetPlayingTrackID()
 {
-    return m_playingTrackID;
+    return LoadStreamInt(&m_playingTrackID);
 }
 
 void CAEStreamThread::StopTrack()
@@ -734,12 +755,15 @@ void PortStreamThreadSuspend()
 {
     if (!s_streamEventsReady || !__atomic_load_n(&s_streamRunning, __ATOMIC_ACQUIRE))
         return;
+    uint32_t target = __atomic_add_fetch(&s_streamPauseEpoch, 1, __ATOMIC_ACQ_REL);
     __atomic_store_n(&s_streamPauseRequested, true, __ATOMIC_SEQ_CST);
-    while (!__atomic_load_n(&s_streamPaused, __ATOMIC_ACQUIRE) &&
+    while (__atomic_load_n(&s_streamPausedEpoch, __ATOMIC_ACQUIRE) != target &&
            __atomic_load_n(&s_streamRunning, __ATOMIC_ACQUIRE))
     {
-        if (s_streamWakeSemaphore)
-            ReleaseSemaphore(s_streamWakeSemaphore, 1, NULL);
+        LightEvent_Signal(&s_streamResumeEvent);
+        HANDLE wakeSem = __atomic_load_n(&s_streamWakeSemaphore, __ATOMIC_ACQUIRE);
+        if (wakeSem)
+            ReleaseSemaphore(wakeSem, 1, NULL);
         LightEvent_WaitTimeout(&s_streamPausedEvent, 100000000LL);
     }
 }

@@ -40,7 +40,31 @@
 // IsForeground, for Shutdown
 #include "../win/osw.h"
 #ifdef PLATFORM_3DS
+#include "../skeleton/skeleton.h"
+#include "suspend_3ds.h"
 #include "update_stage_3ds.h"
+#ifdef __3DS__
+extern "C" bool aptMainLoop(void);
+#endif
+UInt32 AEBankLoaderGetFailedRequestCount();
+bool AEBankLoaderHasPendingRequests();
+
+// Pump APT inside blocking audio waits so HOME Menu and exit stay responsive.
+static bool AudioWaitShouldAbort()
+{
+    if (RsGlobal.quit || PortSuspendExiting())
+        return true;
+#ifdef __3DS__
+    if (!aptMainLoop())
+    {
+        PortSuspendOnExit();
+        RsGlobal.quit = TRUE;
+        return true;
+    }
+    PortSuspendOnResumeFrame();
+#endif
+    return RsGlobal.quit || PortSuspendExiting();
+}
 #else
 #define PORT_UPDATE_PART(stage, statement) statement
 #define PORT_UPDATE_PART_BEGIN(name, stage)
@@ -138,6 +162,11 @@ void CAudioEngine::InitialisePostLoading()
     m_pGlobalWeaponAudioEntity = new CAEGlobalWeaponAudioEntity;
     m_pGlobalWeaponAudioEntity->Initialise();
 
+#ifdef PLATFORM_3DS
+    if (!AEAudioHardware.m_bInitialised)
+        return;
+    UInt32 failedBefore = AEBankLoaderGetFailedRequestCount();
+#endif
     while (!(AEAudioHardware.IsSoundBankLoaded(SND_BANK_GENRL_COLLISIONS, SND_BANK_SLOT_COLLISIONS) &&
              AEAudioHardware.IsSoundBankLoaded(SND_BANK_GENRL_BULLET_HITS, SND_BANK_SLOT_BULLET_HITS) &&
              AEAudioHardware.IsSoundBankLoaded(SND_BANK_GENRL_VEHICLE_GEN, SND_BANK_SLOT_VEHICLE_GEN) &&
@@ -151,6 +180,13 @@ void CAudioEngine::InitialisePostLoading()
              AEAudioHardware.IsSoundBankLoaded(SND_BANK_GENRL_SWIMMING, SND_BANK_SLOT_SWIMMING) &&
              AEAudioHardware.IsSoundBankLoaded(SND_BANK_GENRL_APACHE_D, SND_BANK_SLOT_COP_HELI)))
     {
+#ifdef PLATFORM_3DS
+        if (AudioWaitShouldAbort())
+            break;
+        UInt32 failedNow = AEBankLoaderGetFailedRequestCount();
+        if (failedNow != failedBefore || (failedNow > 0 && !AEBankLoaderHasPendingRequests()))
+            break;
+#endif
         AEAudioHardware.Service();
         Sleep(1);
     }
@@ -166,6 +202,10 @@ void CAudioEngine::Reset()
 
         while (IsRadioOn())
         {
+#ifdef PLATFORM_3DS
+            if (AudioWaitShouldAbort())
+                break;
+#endif
             AERadioTrackManager.Service(AEAudioHardware.GetTrackPlayTime());
             AEAudioHardware.Service();
             Sleep(1);
@@ -182,6 +222,10 @@ void CAudioEngine::Reset()
 
         while (AECutsceneTrackManager.IsCutsceneTrackActive())
         {
+#ifdef PLATFORM_3DS
+            if (AudioWaitShouldAbort())
+                break;
+#endif
             AECutsceneTrackManager.Service(AEAudioHardware.GetTrackPlayTime());
             AEAudioHardware.Service();
             Sleep(1);
@@ -484,6 +528,10 @@ void CAudioEngine::PreloadCutsceneTrack(Int16 TrackID, Bool8 bWaitForPreload)
 
         while (IsRadioOn())
         {
+#ifdef PLATFORM_3DS
+            if (AudioWaitShouldAbort())
+                break;
+#endif
             AERadioTrackManager.Service(AEAudioHardware.GetTrackPlayTime());
             AEAudioHardware.Service();
             Sleep(1);
@@ -500,12 +548,20 @@ void CAudioEngine::PreloadCutsceneTrack(Int16 TrackID, Bool8 bWaitForPreload)
 
         while (AECutsceneTrackManager.IsCutsceneTrackActive())
         {
+#ifdef PLATFORM_3DS
+            if (AudioWaitShouldAbort())
+                break;
+#endif
             AECutsceneTrackManager.Service(AEAudioHardware.GetTrackPlayTime());
             AEAudioHardware.Service();
             Sleep(1);
         }
     }
 
+#ifdef PLATFORM_3DS
+    if (RsGlobal.quit || PortSuspendExiting())
+        return;
+#endif
     AECutsceneTrackManager.PreloadCutsceneTrack(TrackID, bWaitForPreload);
 }
 
@@ -522,11 +578,22 @@ void CAudioEngine::StopCutsceneTrack(Bool8 bWaitForFinish)
     {
         while (AECutsceneTrackManager.IsCutsceneTrackActive())
         {
+#ifdef PLATFORM_3DS
+            if (AudioWaitShouldAbort())
+                break;
+#endif
             AECutsceneTrackManager.Service(AEAudioHardware.GetTrackPlayTime());
             AEAudioHardware.Service();
             Sleep(1);
         }
 
+#ifdef PLATFORM_3DS
+        if (RsGlobal.quit || PortSuspendExiting())
+        {
+            m_bPlayingMissionCompleteTrack = false;
+            return;
+        }
+#endif
         if (m_nActiveRadioStationBeforeCutscene >= 0)
         {
             if (AERadioTrackManager.IsVehicleRadioActive())
@@ -569,6 +636,10 @@ void CAudioEngine::PreloadBeatTrack(Int16 BeatTrack)
 
         while (IsRadioOn())
         {
+#ifdef PLATFORM_3DS
+            if (AudioWaitShouldAbort())
+                break;
+#endif
             AERadioTrackManager.Service(AEAudioHardware.GetTrackPlayTime());
             AEAudioHardware.Service();
             Sleep(1);
@@ -585,12 +656,20 @@ void CAudioEngine::PreloadBeatTrack(Int16 BeatTrack)
 
         while (AECutsceneTrackManager.IsCutsceneTrackActive())
         {
+#ifdef PLATFORM_3DS
+            if (AudioWaitShouldAbort())
+                break;
+#endif
             AECutsceneTrackManager.Service(AEAudioHardware.GetTrackPlayTime());
             AEAudioHardware.Service();
             Sleep(1);
         }
     }
 
+#ifdef PLATFORM_3DS
+    if (RsGlobal.quit || PortSuspendExiting())
+        return;
+#endif
     AECutsceneTrackManager.PreloadBeatTrack(BeatTrack, false);
 }
 
@@ -642,6 +721,10 @@ void CAudioEngine::StopAmbienceTrack(Bool8 bWaitForFinish)
     {
         while (IsAmbienceTrackActive())
         {
+#ifdef PLATFORM_3DS
+            if (AudioWaitShouldAbort())
+                break;
+#endif
             AEAmbienceTrackManager.Service(AEAudioHardware.GetTrackPlayTime());
             AEAudioHardware.Service();
             Sleep(1);
