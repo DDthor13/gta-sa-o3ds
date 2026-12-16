@@ -296,7 +296,7 @@ bool IsChecksumManifest(const char *name)
            strcasecmp(name, "checksums.sha256") == 0;
 }
 
-int ChecksumAssetRank(const char *name, const char *assetName, bool wantCia)
+int ChecksumAssetRank(const char *name, const char *assetName)
 {
     if (assetName[0]) {
         char exact[112];
@@ -304,22 +304,21 @@ int ChecksumAssetRank(const char *name, const char *assetName, bool wantCia)
         if (strcasecmp(name, exact) == 0)
             return 4;
     }
-    if (wantCia && EndsWithIgnoreCase(name, ".cia.sha256"))
-        return 3;
-    if (!wantCia && EndsWithIgnoreCase(name, ".3dsx.sha256"))
+    if (EndsWithIgnoreCase(name, ".cia.sha256"))
         return 3;
     if (IsChecksumManifest(name))
         return 2;
     if (EndsWithIgnoreCase(name, ".sha256")) {
-        if ((wantCia && EndsWithIgnoreCase(name, ".3dsx.sha256")) ||
-            (!wantCia && EndsWithIgnoreCase(name, ".cia.sha256")))
-            return 0;
-        return 1;
+        size_t baseLen = strlen(name) - 7;
+        // Skip per-file digests for non-CIA assets such as release archives.
+        if (baseLen > 0 && memchr(name, '.', baseLen) == NULL)
+            return 1;
+        return 0;
     }
     return 0;
 }
 
-bool JsonParseAssets(JsonCursor *c, bool wantCia, PortUpdateReleaseInfo *out)
+bool JsonParseAssets(JsonCursor *c, PortUpdateReleaseInfo *out)
 {
     JsonSkipSpace(c);
     if (c->pos >= c->length || c->data[c->pos] != '[')
@@ -331,7 +330,6 @@ bool JsonParseAssets(JsonCursor *c, bool wantCia, PortUpdateReleaseInfo *out)
         return true;
     }
 
-    const char *wantSuffix = wantCia ? ".cia" : ".3dsx";
     int checksumRank = 0;
 
     while (c->pos < c->length) {
@@ -389,12 +387,12 @@ bool JsonParseAssets(JsonCursor *c, bool wantCia, PortUpdateReleaseInfo *out)
         }
 
         if (name[0] && url[0]) {
-            if (!out->assetUrl[0] && EndsWithIgnoreCase(name, wantSuffix)) {
+            if (!out->assetUrl[0] && EndsWithIgnoreCase(name, ".cia")) {
                 snprintf(out->assetName, sizeof(out->assetName), "%s", name);
                 snprintf(out->assetUrl, sizeof(out->assetUrl), "%s", url);
                 out->assetSize = size;
             } else {
-                int rank = ChecksumAssetRank(name, out->assetName, wantCia);
+                int rank = ChecksumAssetRank(name, out->assetName);
                 if (rank > checksumRank) {
                     snprintf(out->checksumName, sizeof(out->checksumName), "%s", name);
                     snprintf(out->checksumUrl, sizeof(out->checksumUrl), "%s", url);
@@ -412,6 +410,10 @@ bool JsonParseAssets(JsonCursor *c, bool wantCia, PortUpdateReleaseInfo *out)
         }
         if (c->data[c->pos] == ']') {
             c->pos++;
+            if (!out->assetUrl[0]) {
+                out->checksumName[0] = '\0';
+                out->checksumUrl[0] = '\0';
+            }
             return true;
         }
         return false;
@@ -566,7 +568,7 @@ bool PortUpdateIsNewer(const char *currentText, const char *candidateText)
     return PortUpdateCompareVersion(&current, &candidate) < 0;
 }
 
-bool PortUpdateParseReleaseJson(const char *json, size_t length, bool wantCia, PortUpdateReleaseInfo *out)
+bool PortUpdateParseReleaseJson(const char *json, size_t length, PortUpdateReleaseInfo *out)
 {
     if (!json || !out)
         return false;
@@ -603,7 +605,7 @@ bool PortUpdateParseReleaseJson(const char *json, size_t length, bool wantCia, P
             if (!JsonParseBool(&c, &out->prerelease))
                 return false;
         } else if (strcmp(key, "assets") == 0) {
-            if (!JsonParseAssets(&c, wantCia, out))
+            if (!JsonParseAssets(&c, out))
                 return false;
         } else {
             if (!JsonSkipValue(&c, 0))
@@ -1008,23 +1010,4 @@ bool PortUpdateFindSha256(const char *text, const char *assetName, char outHex[6
         return true;
     }
     return false;
-}
-
-void PortUpdateResolve3dsxPath(const char *argv0, char *out, size_t outSize)
-{
-    if (!out || !outSize)
-        return;
-    if (argv0 && argv0[0] && EndsWithIgnoreCase(argv0, ".3dsx")) {
-        if (strncasecmp(argv0, "sdmc:/", 6) == 0) {
-            snprintf(out, outSize, "%s", argv0);
-            return;
-        }
-        if (argv0[0] == '/') {
-            snprintf(out, outSize, "sdmc:%s", argv0);
-            return;
-        }
-        snprintf(out, outSize, "sdmc:/%s", argv0);
-        return;
-    }
-    snprintf(out, outSize, "sdmc:/3ds/gtasa-3ds.3dsx");
 }

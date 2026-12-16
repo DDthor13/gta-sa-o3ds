@@ -1105,7 +1105,7 @@ void PortBottomDescribeMenuOption(PortBottomMenuItemId itemId, bool inMainMenu, 
         outDesc->screenTitle = "OPTIONS";
         outDesc->optionTitle = "CHECK FOR UPDATES";
         outDesc->body = inMainMenu
-                            ? "Fetches the latest GitHub release over Wi-Fi, verifies SHA256SUMS, and installs updates."
+                            ? "Fetches the latest GitHub release over Wi-Fi, verifies SHA256SUMS, and installs CIA updates."
                             : "Available from the Main Menu. Fetches GitHub releases over Wi-Fi and verifies SHA256SUMS.";
         if (customBranding) {
             outDesc->badges |= PORT_MENU_BADGE_CUSTOM_BUILD;
@@ -1348,7 +1348,7 @@ void PortBottomDescribeMenuOption(PortBottomMenuItemId itemId, bool inMainMenu, 
     case PORT_MENU_ITEM_SCREEN_UPDATE:
         outDesc->screenTitle = "UPDATES";
         outDesc->optionTitle = "GITHUB RELEASES UPDATER";
-        outDesc->body = "Fetches official releases from GitHub over Wi-Fi, verifies SHA256SUMS, and installs CIA or 3DSX updates.";
+        outDesc->body = "Fetches official releases from GitHub over Wi-Fi, verifies SHA256SUMS, and installs CIA updates.";
         if (customBranding) {
             outDesc->badges |= PORT_MENU_BADGE_CUSTOM_BUILD;
             outDesc->warning = CUSTOM_BUILD_WARNING;

@@ -2037,12 +2037,11 @@ void DrawMenuDescriptionView(const PortBottomLayout &layout)
     if (isUpdaterItem) {
         char infoLine[128];
         const char *ver = updateStatus.currentVersion[0] ? updateStatus.currentVersion : "0.0.0";
-        const char *pkg = updateStatus.isCia ? "CIA" : "3DSX";
         if (updateStatus.latestVersion[0])
-            snprintf(infoLine, sizeof(infoLine), "Installed: v%s (%s)  Latest: v%s", ver, pkg,
+            snprintf(infoLine, sizeof(infoLine), "Installed: v%s (CIA)  Latest: v%s", ver,
                      updateStatus.latestVersion);
         else
-            snprintf(infoLine, sizeof(infoLine), "Installed: v%s (%s)", ver, pkg);
+            snprintf(infoLine, sizeof(infoLine), "Installed: v%s (CIA)", ver);
 
         if (!hasWarning) {
             float metaY = curY + 4.0f;

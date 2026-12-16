@@ -1180,13 +1180,21 @@ void CheckMenuDescriptionsAndWrap()
         CHECK((desc.badges & PORT_MENU_BADGE_CUSTOM_BUILD) == 0);
         CHECK(desc.warning[0] == '\0');
         CHECK(strstr(desc.body, "SHA256SUMS") != NULL);
+        CHECK(strstr(desc.body, "3DSX") == NULL && strstr(desc.body, "3dsx") == NULL);
 
         PortBottomDescribeMenuOption(updaterItems[i], true, true, &desc);
         CHECK(desc.hasContent);
         CHECK((desc.badges & PORT_MENU_BADGE_CUSTOM_BUILD) != 0);
         CHECK(strstr(desc.warning, "banner, icon, and HOME tune") != NULL);
         CHECK(strstr(desc.warning, "Rebuild from source") != NULL);
+        CHECK(strstr(desc.warning, "3DSX") == NULL && strstr(desc.warning, "3dsx") == NULL);
     }
+
+    // Updater descriptions mention CIA updates cleanly without referencing 3DSX.
+    PortBottomDescribeMenuOption(PORT_MENU_ITEM_SCREEN_UPDATE, true, false, &desc);
+    CHECK(strstr(desc.body, "CIA updates") != NULL);
+    PortBottomDescribeMenuOption(PORT_MENU_ITEM_OPT_CHECK_UPDATES, true, false, &desc);
+    CHECK(strstr(desc.body, "CIA updates") != NULL);
 
     // Check for Updates adapts wording when viewed in the Pause Menu.
     PortBottomDescribeMenuOption(PORT_MENU_ITEM_OPT_CHECK_UPDATES, false, false, &desc);

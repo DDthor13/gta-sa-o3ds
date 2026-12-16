@@ -355,7 +355,7 @@ add_dependencies(gtasa_platform gtasa_3ds_shaders gtasa_3ds_skin_shaders gtasa_3
 # Custom title artwork options stamp custom branding into the build metadata header.
 set(GTASA_GAME_DATA_DIR "" CACHE PATH "PC 1.0 game data folder for custom CIA icon, banner, and audio extraction")
 set(GTASA_TITLE_ART_DIR "" CACHE PATH "Folder with the builder's own icon.png, banner.png and banner.wav")
-set(GTASA_CIA_ICON_FILE "" CACHE FILEPATH "Custom icon PNG override for 3DSX and CIA packaging")
+set(GTASA_CIA_ICON_FILE "" CACHE FILEPATH "Custom icon PNG override for CIA packaging")
 set(GTASA_CIA_BANNER_FILE "" CACHE FILEPATH "Custom banner PNG override for CIA packaging")
 set(GTASA_CIA_AUDIO_FILE "" CACHE FILEPATH "Custom banner WAV override for CIA packaging")
 set(GTASA_3DS_CUSTOM_BRANDING_VAL 0)
@@ -564,15 +564,19 @@ if(GTASA_SMDHTOOL_EXECUTABLE)
     add_dependencies(gtasa_3ds_smdh gtasa_3ds_game_art)
   endif()
   add_dependencies(gtasa-3ds-link gtasa_3ds_smdh)
-  # The 3dsx carries the same icon
-  add_custom_command(TARGET gtasa-3ds-link POST_BUILD
-    COMMAND $ENV{DEVKITPRO}/tools/bin/3dsxtool $<TARGET_FILE:gtasa-3ds-link> ${CMAKE_CURRENT_BINARY_DIR}/gtasa-3ds-link.3dsx
-      --smdh=${CMAKE_CURRENT_BINARY_DIR}/gtasa-3ds-link.smdh
-    VERBATIM)
-else()
-  add_custom_command(TARGET gtasa-3ds-link POST_BUILD
-    COMMAND $ENV{DEVKITPRO}/tools/bin/3dsxtool $<TARGET_FILE:gtasa-3ds-link> ${CMAKE_CURRENT_BINARY_DIR}/gtasa-3ds-link.3dsx
-    VERBATIM)
+endif()
+if(GTASA_3DS_TEST_HARNESS)
+  # Emit a 3DSX package only in test-harness builds for local emulator automation.
+  if(GTASA_SMDHTOOL_EXECUTABLE)
+    add_custom_command(TARGET gtasa-3ds-link POST_BUILD
+      COMMAND $ENV{DEVKITPRO}/tools/bin/3dsxtool $<TARGET_FILE:gtasa-3ds-link> ${CMAKE_CURRENT_BINARY_DIR}/gtasa-3ds-link.3dsx
+        --smdh=${CMAKE_CURRENT_BINARY_DIR}/gtasa-3ds-link.smdh
+      VERBATIM)
+  else()
+    add_custom_command(TARGET gtasa-3ds-link POST_BUILD
+      COMMAND $ENV{DEVKITPRO}/tools/bin/3dsxtool $<TARGET_FILE:gtasa-3ds-link> ${CMAKE_CURRENT_BINARY_DIR}/gtasa-3ds-link.3dsx
+      VERBATIM)
+  endif()
 endif()
 
 set(GTASA_CIA_RSF ${CMAKE_CURRENT_SOURCE_DIR}/packaging/container.rsf)

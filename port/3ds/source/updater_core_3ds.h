@@ -60,7 +60,7 @@ bool PortUpdateParseVersion(const char *text, PortUpdateVersion *out);
 int PortUpdateCompareVersion(const PortUpdateVersion *left, const PortUpdateVersion *right);
 bool PortUpdateIsNewer(const char *currentText, const char *candidateText);
 
-bool PortUpdateParseReleaseJson(const char *json, size_t length, bool wantCia, PortUpdateReleaseInfo *out);
+bool PortUpdateParseReleaseJson(const char *json, size_t length, PortUpdateReleaseInfo *out);
 bool PortUpdateParseUrl(const char *url, PortUpdateUrl *out);
 bool PortUpdateParseHttpHeader(const char *header, size_t length, PortUpdateHttpHeader *out);
 
@@ -73,7 +73,5 @@ void PortUpdateSha256Update(PortUpdateSha256 *ctx, const uint8_t *data, size_t s
 void PortUpdateSha256Final(PortUpdateSha256 *ctx, uint8_t digest[32]);
 void PortUpdateSha256Hex(const uint8_t digest[32], char hex[65]);
 bool PortUpdateFindSha256(const char *text, const char *assetName, char outHex[65]);
-
-void PortUpdateResolve3dsxPath(const char *argv0, char *out, size_t outSize);
 
 #endif

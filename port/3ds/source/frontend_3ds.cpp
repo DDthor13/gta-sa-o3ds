@@ -1262,8 +1262,7 @@ void CMenuManager::DrawUpdateScreen()
     CFont::SetColor(CRGBA(172, 203, 241, 255));
 
     char line[160];
-    snprintf(line, sizeof(line), "Current: v%s (%s)", status.currentVersion[0] ? status.currentVersion : "0.0.0",
-             status.isCia ? "CIA" : "3DSX");
+    snprintf(line, sizeof(line), "Current: v%s (CIA)", status.currentVersion[0] ? status.currentVersion : "0.0.0");
     PrintAsciiLine(StretchX(320.0f), StretchY(112.0f), line);
 
     if (status.latestVersion[0])

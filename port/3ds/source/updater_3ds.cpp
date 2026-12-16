@@ -55,7 +55,6 @@ LightLock stateLock;
 bool stateInitialized;
 PortUpdateStatus currentStatus;
 PortUpdateReleaseInfo currentRelease;
-char target3dsxPath[256];
 bool backgroundCheckStarted;
 #ifdef GTASA_3DS_TEST_HARNESS
 bool mockActive;
@@ -355,12 +354,8 @@ void RunCheck(bool silentOffline)
         return;
     }
 
-    LockState();
-    bool wantCia = currentStatus.isCia;
-    UnlockState();
-
     PortUpdateReleaseInfo rel;
-    bool parsed = PortUpdateParseReleaseJson(sink.buffer, sink.size, wantCia, &rel);
+    bool parsed = PortUpdateParseReleaseJson(sink.buffer, sink.size, &rel);
     free(sink.buffer);
     if (!parsed) {
         PortDiagEvent("updater check failed", "invalid release json");
@@ -379,8 +374,9 @@ void RunCheck(bool silentOffline)
         return;
     }
     if (!rel.assetUrl[0]) {
+        PortDiagEvent("updater check failed", "no cia asset");
         SetState(silentOffline ? PORT_UPDATE_IDLE : PORT_UPDATE_ERROR,
-                 wantCia ? "Release has no CIA asset" : "Release has no 3DSX asset");
+                 silentOffline ? "" : "Release has no CIA asset");
         return;
     }
 
@@ -406,7 +402,6 @@ void RunInstall()
 {
     LockState();
     PortUpdateReleaseInfo rel = currentRelease;
-    bool isCia = currentStatus.isCia;
     UnlockState();
 
     if (!rel.assetUrl[0]) {
@@ -457,12 +452,8 @@ void RunInstall()
 
     char finalPath[288];
     char tmpPath[304];
-    if (isCia) {
-        mkdir(STAGED_CIA_DIR, 0755);
-        snprintf(finalPath, sizeof(finalPath), "%s/gtasa-3ds-%s.cia", STAGED_CIA_DIR, rel.version);
-    } else {
-        snprintf(finalPath, sizeof(finalPath), "%s", target3dsxPath);
-    }
+    mkdir(STAGED_CIA_DIR, 0755);
+    snprintf(finalPath, sizeof(finalPath), "%s/gtasa-3ds-%s.cia", STAGED_CIA_DIR, rel.version);
     snprintf(tmpPath, sizeof(tmpPath), "%s.tmp", finalPath);
 
     if (rel.assetSize > 0 && !HasEnoughSdSpace((uint64_t)rel.assetSize)) {
@@ -531,18 +522,7 @@ void RunInstall()
         return;
     }
 
-    SetState(PORT_UPDATE_INSTALLING, isCia ? "Installing CIA..." : "Replacing 3DSX...");
-    if (!isCia) {
-        if (!PortPersistReplace(tmpPath, finalPath, true)) {
-            unlink(tmpPath);
-            SetState(PORT_UPDATE_ERROR, "3DSX replace failed");
-            return;
-        }
-        PortDiagEvent("updater installed", finalPath);
-        SetState(PORT_UPDATE_READY_RESTART, "Updated - restart to apply");
-        return;
-    }
-
+    SetState(PORT_UPDATE_INSTALLING, "Installing CIA...");
     if (!PortPersistReplace(tmpPath, finalPath, true)) {
         unlink(tmpPath);
         SetState(PORT_UPDATE_ERROR, "CIA stage save failed");
@@ -645,7 +625,7 @@ void LoadTestMock()
 
     LockState();
     currentStatus.customBranding = (GTASA_3DS_CUSTOM_BRANDING != 0) || mockBranded;
-    const char *pkg = currentStatus.isCia ? "gtasa-3ds-link.cia" : "gtasa-3ds-link.3dsx";
+    const char *pkg = "gtasa-3ds-link.cia";
     if (strcasecmp(mode, "available") == 0) {
         const char *v = (count >= 2 && strcasecmp(ver, "open") != 0 && strcasecmp(ver, "branded") != 0) ? ver : "0.2.0";
         currentStatus.state = PORT_UPDATE_AVAILABLE;
@@ -674,7 +654,7 @@ void LoadTestMock()
         currentStatus.state = PORT_UPDATE_READY_RESTART;
         snprintf(currentStatus.latestVersion, sizeof(currentStatus.latestVersion), "%s", v);
         snprintf(currentStatus.releaseTag, sizeof(currentStatus.releaseTag), "v%s", v);
-        snprintf(currentStatus.detail, sizeof(currentStatus.detail), "Updated - restart to apply");
+        snprintf(currentStatus.detail, sizeof(currentStatus.detail), "CIA installed - restart now");
     } else if (strcasecmp(mode, "uptodate") == 0) {
         currentStatus.state = PORT_UPDATE_UP_TO_DATE;
         snprintf(currentStatus.latestVersion, sizeof(currentStatus.latestVersion), "%s", GTASA_3DS_VERSION);
@@ -692,6 +672,9 @@ void LoadTestMock()
 
 extern "C" void PortUpdateInit(int argc, char **argv, bool installedCia)
 {
+    (void)argc;
+    (void)argv;
+    (void)installedCia;
     if (!stateInitialized) {
         LightLock_Init(&stateLock);
         LightLock_Init(&workerGate);
@@ -701,12 +684,11 @@ extern "C" void PortUpdateInit(int argc, char **argv, bool installedCia)
     memset(&currentStatus, 0, sizeof(currentStatus));
     memset(&currentRelease, 0, sizeof(currentRelease));
     currentStatus.state = PORT_UPDATE_IDLE;
-    currentStatus.isCia = installedCia;
+    currentStatus.isCia = true;
     currentStatus.customBranding = (GTASA_3DS_CUSTOM_BRANDING != 0);
     snprintf(currentStatus.currentVersion, sizeof(currentStatus.currentVersion), "%s", GTASA_3DS_VERSION);
     UnlockState();
 
-    PortUpdateResolve3dsxPath(argc > 0 && argv ? argv[0] : NULL, target3dsxPath, sizeof(target3dsxPath));
     backgroundCheckStarted = false;
     restartPending = false;
 #ifdef GTASA_3DS_TEST_HARNESS
@@ -792,6 +774,7 @@ extern "C" void PortUpdateGetStatus(PortUpdateStatus *out)
         return;
     if (!stateInitialized) {
         memset(out, 0, sizeof(*out));
+        out->isCia = true;
         out->customBranding = (GTASA_3DS_CUSTOM_BRANDING != 0);
         return;
     }
@@ -838,9 +821,5 @@ extern "C" void PortUpdateFinishRestart(uint64_t titleId)
 {
     if (!restartPending)
         return;
-    LockState();
-    bool isCia = currentStatus.isCia;
-    UnlockState();
-    if (isCia)
-        PortUpdateNetRelaunchCia(titleId);
+    PortUpdateNetRelaunchCia(titleId);
 }

@@ -1,4 +1,4 @@
-// Host unit tests for GitHub Releases updater and atomic 3dsx replace
+// Host unit tests for CIA-only GitHub Releases updater and staged replace
 #include "persistence_3ds.h"
 #include "updater_3ds.h"
 #include "updater_core_3ds.h"
@@ -75,20 +75,40 @@ void TestReleaseJson()
         "}";
 
     PortUpdateReleaseInfo rel;
-    CHECK(PortUpdateParseReleaseJson(json, strlen(json), false, &rel));
+    CHECK(PortUpdateParseReleaseJson(json, strlen(json), &rel));
     CHECK(strcmp(rel.tag, "v0.2.0") == 0);
     CHECK(strcmp(rel.version, "0.2.0") == 0);
     CHECK(!rel.draft && !rel.prerelease);
-    CHECK(strcmp(rel.assetName, "gtasa-3ds-link.3dsx") == 0);
-    CHECK(rel.assetSize == 6186598u);
-    CHECK(strcmp(rel.checksumName, "gtasa-3ds-link.3dsx.sha256") == 0);
-
-    CHECK(PortUpdateParseReleaseJson(json, strlen(json), true, &rel));
     CHECK(strcmp(rel.assetName, "gtasa-3ds-link.cia") == 0);
+    CHECK(strcmp(rel.assetUrl, "https://github.com/haritos90/gta-sa-3ds/releases/download/v0.2.0/gtasa-3ds-link.cia") == 0);
     CHECK(rel.assetSize == 6200000u);
     CHECK(strcmp(rel.checksumName, "SHA256SUMS") == 0);
 
-    // Opposite-format checksum listed first must not shadow the manifest for CIA builds
+    // Releases containing only 3DSX assets leave CIA fields empty so updater ignores them.
+    const char *dsxOnly =
+        "{"
+        "\"tag_name\":\"v0.2.1\","
+        "\"draft\":false,"
+        "\"prerelease\":false,"
+        "\"assets\":["
+        "  {\"name\":\"gtasa-3ds-link.3dsx\",\"size\":6186598,"
+        "   \"browser_download_url\":\"https://github.com/haritos90/gta-sa-3ds/releases/download/v0.2.1/gtasa-3ds-link.3dsx\"},"
+        "  {\"name\":\"gtasa-3ds-link.3dsx.sha256\",\"size\":90,"
+        "   \"browser_download_url\":\"https://github.com/haritos90/gta-sa-3ds/releases/download/v0.2.1/gtasa-3ds-link.3dsx.sha256\"},"
+        "  {\"name\":\"SHA256SUMS\",\"size\":256,"
+        "   \"browser_download_url\":\"https://github.com/haritos90/gta-sa-3ds/releases/download/v0.2.1/SHA256SUMS\"}"
+        "]"
+        "}";
+    CHECK(PortUpdateParseReleaseJson(dsxOnly, strlen(dsxOnly), &rel));
+    CHECK(strcmp(rel.tag, "v0.2.1") == 0);
+    CHECK(strcmp(rel.version, "0.2.1") == 0);
+    CHECK(rel.assetName[0] == '\0');
+    CHECK(rel.assetUrl[0] == '\0');
+    CHECK(rel.assetSize == 0u);
+    CHECK(rel.checksumName[0] == '\0');
+    CHECK(rel.checksumUrl[0] == '\0');
+
+    // Non-CIA per-file checksums listed first must not shadow the manifest for CIA builds.
     const char *reordered =
         "{"
         "\"tag_name\":\"v0.3.0\","
@@ -97,17 +117,37 @@ void TestReleaseJson()
         "\"assets\":["
         "  {\"name\":\"gtasa-3ds-link.3dsx.sha256\",\"size\":90,"
         "   \"browser_download_url\":\"https://github.com/haritos90/gta-sa-3ds/releases/download/v0.3.0/gtasa-3ds-link.3dsx.sha256\"},"
+        "  {\"name\":\"texcache-convert-linux.tar.gz.sha256\",\"size\":96,"
+        "   \"browser_download_url\":\"https://github.com/haritos90/gta-sa-3ds/releases/download/v0.3.0/texcache-convert-linux.tar.gz.sha256\"},"
         "  {\"name\":\"gtasa-3ds-link.cia\",\"size\":6300000,"
         "   \"browser_download_url\":\"https://github.com/haritos90/gta-sa-3ds/releases/download/v0.3.0/gtasa-3ds-link.cia\"},"
         "  {\"name\":\"sha256sums.txt\",\"size\":256,"
         "   \"browser_download_url\":\"https://github.com/haritos90/gta-sa-3ds/releases/download/v0.3.0/sha256sums.txt\"}"
         "]"
         "}";
-    CHECK(PortUpdateParseReleaseJson(reordered, strlen(reordered), true, &rel));
+    CHECK(PortUpdateParseReleaseJson(reordered, strlen(reordered), &rel));
     CHECK(strcmp(rel.assetName, "gtasa-3ds-link.cia") == 0);
     CHECK(strcmp(rel.checksumName, "sha256sums.txt") == 0);
 
-    // Exact format checksum listed before the package asset still wins over manifest
+    // Reject non-CIA per-file checksums when no manifest or CIA checksum is published.
+    const char *wrongChecksumOnly =
+        "{"
+        "\"tag_name\":\"v0.3.2\","
+        "\"draft\":false,"
+        "\"prerelease\":false,"
+        "\"assets\":["
+        "  {\"name\":\"gtasa-3ds-link.3dsx.sha256\",\"size\":90,"
+        "   \"browser_download_url\":\"https://github.com/haritos90/gta-sa-3ds/releases/download/v0.3.2/gtasa-3ds-link.3dsx.sha256\"},"
+        "  {\"name\":\"gtasa-3ds-link.cia\",\"size\":6350000,"
+        "   \"browser_download_url\":\"https://github.com/haritos90/gta-sa-3ds/releases/download/v0.3.2/gtasa-3ds-link.cia\"}"
+        "]"
+        "}";
+    CHECK(PortUpdateParseReleaseJson(wrongChecksumOnly, strlen(wrongChecksumOnly), &rel));
+    CHECK(strcmp(rel.assetName, "gtasa-3ds-link.cia") == 0);
+    CHECK(rel.checksumName[0] == '\0');
+    CHECK(rel.checksumUrl[0] == '\0');
+
+    // Exact CIA checksum listed before the package asset still wins over manifest.
     const char *exactFirst =
         "{"
         "\"tag_name\":\"v0.3.1\","
@@ -122,11 +162,29 @@ void TestReleaseJson()
         "   \"browser_download_url\":\"https://github.com/haritos90/gta-sa-3ds/releases/download/v0.3.1/gtasa-3ds-link.cia\"}"
         "]"
         "}";
-    CHECK(PortUpdateParseReleaseJson(exactFirst, strlen(exactFirst), true, &rel));
+    CHECK(PortUpdateParseReleaseJson(exactFirst, strlen(exactFirst), &rel));
     CHECK(strcmp(rel.checksumName, "gtasa-3ds-link.cia.sha256") == 0);
 
+    // Match CIA and checksum asset extensions without case sensitivity.
+    const char *upperCase =
+        "{"
+        "\"tag_name\":\"v0.4.0\","
+        "\"draft\":false,"
+        "\"prerelease\":true,"
+        "\"assets\":["
+        "  {\"name\":\"GTASA-3DS.CIA\",\"size\":6500000,"
+        "   \"browser_download_url\":\"https://github.com/haritos90/gta-sa-3ds/releases/download/v0.4.0/GTASA-3DS.CIA\"},"
+        "  {\"name\":\"GTASA-3DS.CIA.SHA256\",\"size\":90,"
+        "   \"browser_download_url\":\"https://github.com/haritos90/gta-sa-3ds/releases/download/v0.4.0/GTASA-3DS.CIA.SHA256\"}"
+        "]"
+        "}";
+    CHECK(PortUpdateParseReleaseJson(upperCase, strlen(upperCase), &rel));
+    CHECK(rel.prerelease && !rel.draft);
+    CHECK(strcmp(rel.assetName, "GTASA-3DS.CIA") == 0);
+    CHECK(strcmp(rel.checksumName, "GTASA-3DS.CIA.SHA256") == 0);
+
     const char *bad = "{\"tag_name\":\"bad\",\"assets\":[]}";
-    CHECK(!PortUpdateParseReleaseJson(bad, strlen(bad), false, &rel));
+    CHECK(!PortUpdateParseReleaseJson(bad, strlen(bad), &rel));
 }
 
 void TestUrlAndHttp()
@@ -143,18 +201,18 @@ void TestUrlAndHttp()
     CHECK(strcmp(url.path, "/pkg?sig=1") == 0);
 
     // Reject plaintext HTTP downgrades
-    CHECK(!PortUpdateParseUrl("http://github.com/file.3dsx", &url));
+    CHECK(!PortUpdateParseUrl("http://github.com/file.cia", &url));
     CHECK(!PortUpdateParseUrl("https://:443/bad", &url));
 
     const char *redir =
         "HTTP/1.1 302 Found\r\n"
-        "Location: https://objects.githubusercontent.com/release/gtasa.3dsx?tok=abc\r\n"
+        "Location: https://objects.githubusercontent.com/release/gtasa.cia?tok=abc\r\n"
         "Content-Length: 0\r\n\r\n";
     PortUpdateHttpHeader hdr;
     CHECK(PortUpdateParseHttpHeader(redir, strlen(redir), &hdr));
     CHECK(hdr.statusCode == 302);
     CHECK(hdr.hasContentLength && hdr.contentLength == 0);
-    CHECK(strcmp(hdr.location, "https://objects.githubusercontent.com/release/gtasa.3dsx?tok=abc") == 0);
+    CHECK(strcmp(hdr.location, "https://objects.githubusercontent.com/release/gtasa.cia?tok=abc") == 0);
 
     const char *chunkedHdr =
         "HTTP/1.1 200 OK\r\n"
@@ -207,33 +265,24 @@ void TestSha256AndReplace()
     // Match named entry in SHA256SUMS
     const char *sums =
         "0000000000000000000000000000000000000000000000000000000000000000  other.cia\n"
-        "BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD *dist/gtasa-3ds-link.3dsx\n";
+        "BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD *dist/gtasa-3ds-link.cia\n";
     char found[65];
-    CHECK(PortUpdateFindSha256(sums, "gtasa-3ds-link.3dsx", found));
+    CHECK(PortUpdateFindSha256(sums, "gtasa-3ds-link.cia", found));
     CHECK(strcmp(found, hex) == 0);
-    CHECK(!PortUpdateFindSha256(sums, "missing.3dsx", found));
+    CHECK(!PortUpdateFindSha256(sums, "missing.cia", found));
 
     // Single bare hash file
     CHECK(PortUpdateFindSha256("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\n",
-                               "gtasa-3ds-link.3dsx", found));
+                               "gtasa-3ds-link.cia", found));
     CHECK(strcmp(found, hex) == 0);
 
-    // Resolve 3dsx install path
-    char path[128];
-    PortUpdateResolve3dsxPath("sdmc:/3ds/custom/sa.3dsx", path, sizeof(path));
-    CHECK(strcmp(path, "sdmc:/3ds/custom/sa.3dsx") == 0);
-    PortUpdateResolve3dsxPath("/3ds/sa.3dsx", path, sizeof(path));
-    CHECK(strcmp(path, "sdmc:/3ds/sa.3dsx") == 0);
-    PortUpdateResolve3dsxPath(NULL, path, sizeof(path));
-    CHECK(strcmp(path, "sdmc:/3ds/gtasa-3ds.3dsx") == 0);
-
-    // Atomic 3dsx replacement via PortPersistReplace
+    // Verify atomic staged CIA file replacement via PortPersistReplace.
     char tmpl[] = "/tmp/updater_3ds_test_XXXXXX";
     char *dir = mkdtemp(tmpl);
     CHECK(dir != NULL);
     if (!dir)
         return;
-    std::string target = std::string(dir) + "/gtasa-3ds.3dsx";
+    std::string target = std::string(dir) + "/gtasa-3ds-0.2.0.cia";
     std::string tmp = target + ".tmp";
     FILE *f = fopen(target.c_str(), "wb");
     CHECK(f != NULL);
