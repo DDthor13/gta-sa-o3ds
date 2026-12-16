@@ -16,6 +16,8 @@
 #include "save_slot_cache_3ds.h"
 #include <sys/stat.h>
 bool PortStatPath(const char *path, struct stat *info);
+void PortPersistRemoveSidecars(const char *target);
+void PortPersistRecoverUserFiles();
 #endif
 
 C_PcSave PcSaveHelper;
@@ -76,6 +78,9 @@ bool C_PcSave::DeleteSlot(int8 SlotNumber)
     snprintf(FileToUse, sizeof(FileToUse), "%s%i.b", DefaultPCSaveFileName, SlotNumber + 1);
 
     DeleteFileA(FileToUse);
+#ifdef PLATFORM_3DS
+    PortPersistRemoveSidecars(FileToUse);
+#endif
 
     FileHandle = CFileMgr::OpenFile(FileToUse, "rb");
     if (FileHandle)
@@ -96,7 +101,7 @@ void C_PcSave::PopulateSlotInfo()
     char SaveDateTime[SAVE_SLOT_DATE_LENGTH];
     int SlotIndex;
     s_native FileHandle = 0;
-    char *MonthName = NULL;
+    const char *MonthName = "???";
     bool FileDataNotCorrupt = true;  // unused: libGTASA's DWARF (202, const 1)
     char *TempCorruptedMessage;  // the original's DWARF names it and declares it here
     CSimpleVariablesSaveStructure slotData;
@@ -110,6 +115,9 @@ void C_PcSave::PopulateSlotInfo()
         CGenericGameStorage::ms_SlotSaveDate[SlotIndex][0] = 0;
     }
 
+#ifdef PLATFORM_3DS
+    bool recoveredUserFiles = false;
+#endif
     for (SlotIndex = 0; SlotIndex < NUM_SAVE_SLOTS; SlotIndex++)
     {
         GenerateGameFilename(SlotIndex, FileToOpen);
@@ -117,6 +125,13 @@ void C_PcSave::PopulateSlotInfo()
 #ifdef PLATFORM_3DS
         struct stat slotStat;
         bool slotExists = PortStatPath(FileToOpen, &slotStat) && S_ISREG(slotStat.st_mode);
+        if (!slotExists && !recoveredUserFiles)
+        {
+            // Recover stranded .bak files if an earlier save failed between renames.
+            recoveredUserFiles = true;
+            PortPersistRecoverUserFiles();
+            slotExists = PortStatPath(FileToOpen, &slotStat) && S_ISREG(slotStat.st_mode);
+        }
         if (!slotExists)
         {
             *CGenericGameStorage::GetSlotPC(SlotIndex) = SLOT_FREE;
@@ -176,6 +191,7 @@ void C_PcSave::PopulateSlotInfo()
                 // the original's own copy: it copies the 16-byte SYSTEMTIME into a frame slot of its own before the
                 // switch (reading slotData's in place is 287 bytes off). PC-only code: the DWARF's body is Android's
                 SYSTEMTIME SaveTime = slotData.m_SaveTime;
+                MonthName = "???";
                 switch (SaveTime.wMonth)
                 {
                 case 1:
@@ -214,9 +230,14 @@ void C_PcSave::PopulateSlotInfo()
                 case 12:
                     MonthName = GxtCharToAsciiForSaveLoad(TheText.Get("MONTH12"));
                     break;
+                default:
+                    MonthName = "???";
+                    break;
                 }
-                sprintf(SaveDateTime, "%02d %s %04d %02d:%02d:%02d", SaveTime.wDay, MonthName, SaveTime.wYear,
-                        SaveTime.wHour, SaveTime.wMinute, SaveTime.wSecond);
+                if (!MonthName)
+                    MonthName = "???";
+                snprintf(SaveDateTime, SAVE_SLOT_DATE_LENGTH, "%02d %s %04d %02d:%02d:%02d", SaveTime.wDay, MonthName,
+                         SaveTime.wYear, SaveTime.wHour, SaveTime.wMinute, SaveTime.wSecond);
                 AsciiToGxtChar(SaveDateTime, CGenericGameStorage::ms_SlotSaveDate[SlotIndex]);
             }
         }

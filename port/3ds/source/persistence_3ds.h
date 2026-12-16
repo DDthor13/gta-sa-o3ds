@@ -3,6 +3,7 @@
 
 bool PortPersistReplace(const char *temporary, const char *target, bool writeThrough);
 bool PortPersistRecover(const char *target);
+void PortPersistRemoveSidecars(const char *target);
 void PortPersistRecoverUserFiles();
 
 #endif

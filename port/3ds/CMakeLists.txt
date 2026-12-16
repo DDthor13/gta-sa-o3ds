@@ -39,6 +39,7 @@ if(GTASA_3DS_LTO)
   else()
     add_link_options(-flto=${GTASA_3DS_LTO_JOBS} -O2)
   endif()
+  add_link_options(-Werror=odr -Werror=lto-type-mismatch)
 endif()
 
 get_filename_component(ROOT ${CMAKE_CURRENT_SOURCE_DIR}/../.. ABSOLUTE)
@@ -143,10 +144,10 @@ endif()
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${ROOT}/port/linux/tools/thirdparty.py
              ${ROOT}/port/linux/thirdparty/pngrwreal.h)
 file(GLOB JPEG_SOURCES ${THIRDPARTY_OUT}/jpeg-6b/j*.c)
-list(FILTER JPEG_SOURCES EXCLUDE REGEX "/(jmemansi|jmemdos|jmemmac|jmemname)\\.c$")
+list(FILTER JPEG_SOURCES EXCLUDE REGEX "/(jmemansi|jmemdos|jmemmac|jmemname|jmemnobs)\\.c$")
 file(GLOB ZLIB_SOURCES ${THIRDPARTY_OUT}/zlib-1.1.3/*.c)
 file(GLOB PNG_SOURCES ${THIRDPARTY_OUT}/libpng-1.0.12/png*.c)
-set_source_files_properties(${JPEG_SOURCES} PROPERTIES LANGUAGE CXX COMPILE_OPTIONS "-funsigned-char")
+set_source_files_properties(${JPEG_SOURCES} PROPERTIES COMPILE_OPTIONS "-funsigned-char")
 add_library(gtasa_thirdparty OBJECT ${JPEG_SOURCES} ${ZLIB_SOURCES} ${PNG_SOURCES})
 target_link_libraries(gtasa_thirdparty PRIVATE gtasa_3ds_flags)
 target_include_directories(gtasa_thirdparty PRIVATE ${THIRDPARTY_OUT}/zlib-1.1.3)
@@ -344,10 +345,10 @@ add_custom_target(gtasa_3ds_build_id
   VERBATIM)
 add_dependencies(gtasa_platform gtasa_3ds_build_id)
 set_property(SOURCE ${PLATFORM_GAME_SOURCES} APPEND PROPERTY COMPILE_OPTIONS ${GAME_CXX_OPTIONS})
-# libctru's enum sizes for its struct layouts
-set_property(SOURCE source/ctru_abi_3ds.c APPEND PROPERTY COMPILE_OPTIONS -fshort-enums)
-# Match Mbed TLS portlib short-enum ABI and include portlib headers.
-set_property(SOURCE source/updater_net_3ds.c APPEND PROPERTY COMPILE_OPTIONS -fshort-enums
+# libctru's enum sizes for its struct layouts; keep outside LTO across the enum ABI boundary.
+set_property(SOURCE source/ctru_abi_3ds.c APPEND PROPERTY COMPILE_OPTIONS -fshort-enums -fno-lto)
+# Match Mbed TLS portlib short-enum ABI and keep outside LTO across the enum boundary.
+set_property(SOURCE source/updater_net_3ds.c APPEND PROPERTY COMPILE_OPTIONS -fshort-enums -fno-lto
              -isystem $ENV{DEVKITPRO}/portlibs/3ds/include)
 if(GTASA_3DS_RENDER_DEBUG GREATER 0)
   set_property(SOURCE source/render_3ds.cpp APPEND PROPERTY COMPILE_DEFINITIONS

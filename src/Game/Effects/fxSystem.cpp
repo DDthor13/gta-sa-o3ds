@@ -383,17 +383,17 @@ bool8 FxSystem_c::Update(RwCamera *camPtr, float deltaTime)
     }
     else
     {
-        RwMatrix *pCompositeMat = g_fxMan.FxRwMatrixCreate();
-        GetCompositeMatrix(pCompositeMat);
+        RwV3d fxPos;
+        if (m_parentMat)
+            RwV3dTransformPoints(&fxPos, &m_offsetMat.pos, 1, m_parentMat);
+        else
+            fxPos = m_offsetMat.pos;
 
         float prevDistToCam = m_distToCam;
         RwV3d *camPos = &RwFrameGetMatrix(RwCameraGetFrame(camPtr))->pos;
-        RwV3d *fxPos = &pCompositeMat->pos;
-
-        g_fxMan.FxRwMatrixDestroy(pCompositeMat);
 
         RwV3d fx2Cam;
-        RwV3dSub(&fx2Cam, camPos, fxPos);
+        RwV3dSub(&fx2Cam, camPos, &fxPos);
         m_distToCam = RwV3dLength(&fx2Cam);
 
         float cullDist = FX_DIV256(m_bpPtr->m_cullDist_ui16);
@@ -481,7 +481,7 @@ bool8 FxSystem_c::Update(RwCamera *camPtr, float deltaTime)
         m_prevCulled = culled;
 
         if (m_playStatus == FX_PLAYING)
-            DoFxAudio(*fxPos);
+            DoFxAudio(fxPos);
 
         return false;
     }

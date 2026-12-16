@@ -35,6 +35,9 @@
 #include "../Vehicles/cargen.h"
 #include <stdio.h>
 #include <string.h>
+#ifdef PLATFORM_3DS
+#include <unistd.h>
+#endif
 
 // PC's save is always this long (198 KB), the checksum in its last 4 bytes. Our name, not the original's
 #define SAVE_FILE_SIZE 0x31800
@@ -45,6 +48,9 @@
 // beside the slot's, which replaces it only once it is whole; one cut short leaves the old save as it was. The file
 // itself is PC's, byte for byte. Our name
 static char SaveTempName[MAX_PATH + 4];
+#ifdef PLATFORM_3DS
+static bool s_SaveFileForWriting = false;
+#endif
 
 // the slot's file replaced by the whole new one, or (whole false: the save failed) the new one thrown away. Our name
 static bool FinishSaveFile(bool whole, const char *slotFileName)
@@ -508,6 +514,12 @@ bool CGenericGameStorage::SaveWorkBuffer(bool bWithChecksum)
     if (ms_bFailed)
         return false;
 
+    if (!ms_WorkBuffer || !ms_FileHandle)
+    {
+        ms_bFailed = true;
+        return false;
+    }
+
     if (ms_WorkBufferPos > 0)
     {
         for (int32 i = 0; i < ms_WorkBufferPos; i++)
@@ -517,7 +529,10 @@ bool CGenericGameStorage::SaveWorkBuffer(bool bWithChecksum)
         {
             // no room left for the checksum: write this buffer out first
             if (ms_WorkBufferPos > SAVE_WORK_BUFFER_SIZE - SAVE_CHECKSUM_SIZE)
-                SaveWorkBuffer(false);
+            {
+                if (!SaveWorkBuffer(false))
+                    return false;
+            }
 
             *(UInt32 *)&ms_WorkBuffer[ms_WorkBufferPos] = ms_CheckSum;
             ms_WorkBufferPos += SAVE_CHECKSUM_SIZE;
@@ -586,6 +601,12 @@ bool CGenericGameStorage::LoadWorkBuffer()
     if (ms_bFailed)
         return false;
 
+    if (!ms_WorkBuffer || !ms_FileHandle)
+    {
+        ms_bFailed = true;
+        return false;
+    }
+
     UInt32 SizeOfData;
 
     if (ms_FilePos + SAVE_WORK_BUFFER_SIZE > ms_FileSize)
@@ -639,6 +660,9 @@ bool CGenericGameStorage::OpenFileForReading(char *FileName, UInt32 SlotNumber)
         PcSaveHelper.SetErrorCode(LOAD_NOT_SUCCESS_OPEN_ERR);
         return false;
     }
+#ifdef PLATFORM_3DS
+    s_SaveFileForWriting = false;
+#endif
 
     ms_FileSize = CFileMgr::GetTotalSize(ms_FileHandle);
 
@@ -646,7 +670,13 @@ bool CGenericGameStorage::OpenFileForReading(char *FileName, UInt32 SlotNumber)
     ms_WorkBufferPos = ms_WorkBufferSize = SAVE_WORK_BUFFER_SIZE;
 
     if (ms_WorkBuffer == NULL)
-        ms_WorkBuffer = new uint8[SAVE_WORK_BUFFER_SIZE + 1];
+        ms_WorkBuffer = new (std::nothrow) uint8[SAVE_WORK_BUFFER_SIZE + 1];
+    if (ms_WorkBuffer == NULL)
+    {
+        CloseFile();
+        PcSaveHelper.SetErrorCode(LOAD_NOT_SUCCESS_OPEN_ERR);
+        return false;
+    }
 
     return true;
 }
@@ -654,7 +684,10 @@ bool CGenericGameStorage::OpenFileForReading(char *FileName, UInt32 SlotNumber)
 bool CGenericGameStorage::OpenFileForWriting()
 {
     // (fix) PC opened the slot's own file: the save goes to a file beside it first (SaveTempName above)
-    sprintf(SaveTempName, "%s.tmp", ms_ValidSaveName);
+    snprintf(SaveTempName, sizeof(SaveTempName), "%s.tmp", ms_ValidSaveName);
+#ifdef PLATFORM_3DS
+    s_SaveFileForWriting = false;
+#endif
     ms_FileHandle = CFileMgr::OpenFile(SaveTempName, "wb");
     if (ms_FileHandle == 0)
     {
@@ -666,7 +699,17 @@ bool CGenericGameStorage::OpenFileForWriting()
     ms_WorkBufferPos = 0;
 
     if (ms_WorkBuffer == NULL)
-        ms_WorkBuffer = new uint8[SAVE_WORK_BUFFER_SIZE + 1];
+        ms_WorkBuffer = new (std::nothrow) uint8[SAVE_WORK_BUFFER_SIZE + 1];
+    if (ms_WorkBuffer == NULL)
+    {
+        CloseFile();
+        DeleteFileA(SaveTempName);
+        PcSaveHelper.SetErrorCode(LOAD_NOT_SUCCESS_OPEN_ERR);
+        return false;
+    }
+#ifdef PLATFORM_3DS
+    s_SaveFileForWriting = true;
+#endif
 
     return true;
 }
@@ -684,10 +727,31 @@ bool CGenericGameStorage::CloseFile()
     // full disk closed the same FILE twice, which frees it twice (glibc aborts the game). The handle is cleared once
     // closed, and closing it again does nothing
     if (ms_FileHandle == 0)
+    {
+#ifdef PLATFORM_3DS
+        s_SaveFileForWriting = false;
+#endif
         return true;
+    }
 
     s_native file = ms_FileHandle;
     ms_FileHandle = 0;
+#ifdef PLATFORM_3DS
+    bool wasWriting = s_SaveFileForWriting;
+    s_SaveFileForWriting = false;
+    if (wasWriting)
+    {
+        FILE *fp = (FILE *)((u_native)file << 1);
+        if (!ms_bFailed && !ferror(fp))
+        {
+            // Flush stdio buffers and sync SD storage while the write descriptor is open.
+            bool flushOk = fflush(fp) == 0;
+            bool syncOk = flushOk && fsync(fileno(fp)) == 0;
+            bool closeOk = CFileMgr::CloseFile(file) == 0;
+            return flushOk && syncOk && closeOk;
+        }
+    }
+#endif
 
     if (CFileMgr::CloseFile(file) != 0)
         return false;

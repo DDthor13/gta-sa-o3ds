@@ -102,14 +102,26 @@ float CCarFXRenderer::GetFxEnvMapLightMult()
 RwBool CCarFXRenderer::InitialiseDirtTexture()
 {
     int32 vehicleTxdId = CTxdStore::FindTxdSlot("vehicle");
+    if (vehicleTxdId < 0)
+        return FALSE;
     CTxdStore::PushCurrentTxd();
     CTxdStore::SetCurrentTxd(vehicleTxdId);
 
     RwTexture *pDirtTex;
     pDirtTex = RwTextureRead("vehiclegrunge256", NULL);
+    if (!pDirtTex)
+    {
+        CTxdStore::PopCurrentTxd();
+        return FALSE;
+    }
     RwTextureSetFilterMode(pDirtTex, rwFILTERLINEAR);
 
     RwRaster *pOldDirtRaster = RwTextureGetRaster(pDirtTex);
+    if (!pOldDirtRaster)
+    {
+        CTxdStore::PopCurrentTxd();
+        return FALSE;
+    }
 
     const int32 drDepth = 4;
     const int32 drWidth = RwRasterGetWidth(pOldDirtRaster);
@@ -134,37 +146,49 @@ RwBool CCarFXRenderer::InitialiseDirtTexture()
                 RwRaster *pDirtRaster = RwRasterCreate(
                     drWidth, drHeight, pOldDirtRaster->depth,
                     (format << 8) | rwRASTERTYPETEXTURE | rwRASTERDONTALLOCATE);
-                if (pDirtRaster)
-                    pDirtRaster->cFlags &= ~rwRASTERDONTALLOCATE;
-
-                RwUInt8 *pPixelData = pDirtRaster
-                    ? RwRasterLock(pDirtRaster, 0, rwRASTERLOCKWRITE | rwRASTERLOCKNOFETCH)
-                    : NULL;
-                if (pPixelData)
+                if (!pDirtRaster)
                 {
-                    const int32 whiteAdd = (NUM_DIRT_TEXTURES - i) * 255 / NUM_DIRT_TEXTURES;
-                    for (size_t p = 0; p < pixelCount; p++)
-                    {
-                        size_t pixelIndex = p * (size_t)drDepth;
-                        pPixelData[pixelIndex] =
-                            (RwUInt8)(pSrcPixels[pixelIndex] * i / NUM_DIRT_TEXTURES + whiteAdd);
-                        pPixelData[pixelIndex + 1] =
-                            (RwUInt8)(pSrcPixels[pixelIndex + 1] * i / NUM_DIRT_TEXTURES + whiteAdd);
-                        pPixelData[pixelIndex + 2] =
-                            (RwUInt8)(pSrcPixels[pixelIndex + 2] * i / NUM_DIRT_TEXTURES + whiteAdd);
-                        pPixelData[pixelIndex + 3] = pSrcPixels[pixelIndex + 3];
-                    }
-                    RwRasterUnlock(pDirtRaster);
+                    ms_aDirtTextures[i] = RwTextureAddRef(pDirtTex);
+                    continue;
                 }
 
-                ms_aDirtTextures[i] = RwTextureCreate(pDirtRaster);
-                if (ms_aDirtTextures[i])
+                RwUInt8 *pPixelData = RwRasterLock(pDirtRaster, 0, rwRASTERLOCKWRITE | rwRASTERLOCKNOFETCH);
+                if (!pPixelData)
                 {
-                    RwTextureSetFilterMode(ms_aDirtTextures[i], rwFILTERLINEAR);
-                    RwTextureSetAddressingU(ms_aDirtTextures[i], RwTextureGetAddressingU(pDirtTex));
-                    RwTextureSetAddressingV(ms_aDirtTextures[i], RwTextureGetAddressingV(pDirtTex));
-                    RwTextureSetName(ms_aDirtTextures[i], "vehiclegrunge256");
+                    RwRasterDestroy(pDirtRaster);
+                    ms_aDirtTextures[i] = RwTextureAddRef(pDirtTex);
+                    continue;
                 }
+
+                pDirtRaster->cFlags &= ~rwRASTERDONTALLOCATE;
+
+                const int32 whiteAdd = (NUM_DIRT_TEXTURES - i) * 255 / NUM_DIRT_TEXTURES;
+                for (size_t p = 0; p < pixelCount; p++)
+                {
+                    size_t pixelIndex = p * (size_t)drDepth;
+                    pPixelData[pixelIndex] =
+                        (RwUInt8)(pSrcPixels[pixelIndex] * i / NUM_DIRT_TEXTURES + whiteAdd);
+                    pPixelData[pixelIndex + 1] =
+                        (RwUInt8)(pSrcPixels[pixelIndex + 1] * i / NUM_DIRT_TEXTURES + whiteAdd);
+                    pPixelData[pixelIndex + 2] =
+                        (RwUInt8)(pSrcPixels[pixelIndex + 2] * i / NUM_DIRT_TEXTURES + whiteAdd);
+                    pPixelData[pixelIndex + 3] = pSrcPixels[pixelIndex + 3];
+                }
+                RwRasterUnlock(pDirtRaster);
+
+                RwTexture *pTex = RwTextureCreate(pDirtRaster);
+                if (!pTex)
+                {
+                    RwRasterDestroy(pDirtRaster);
+                    ms_aDirtTextures[i] = RwTextureAddRef(pDirtTex);
+                    continue;
+                }
+
+                ms_aDirtTextures[i] = pTex;
+                RwTextureSetFilterMode(ms_aDirtTextures[i], rwFILTERLINEAR);
+                RwTextureSetAddressingU(ms_aDirtTextures[i], RwTextureGetAddressingU(pDirtTex));
+                RwTextureSetAddressingV(ms_aDirtTextures[i], RwTextureGetAddressingV(pDirtTex));
+                RwTextureSetName(ms_aDirtTextures[i], "vehiclegrunge256");
             }
 
             free(pSrcPixels);
@@ -178,10 +202,19 @@ RwBool CCarFXRenderer::InitialiseDirtTexture()
     for (int32 i = 0; i < NUM_DIRT_TEXTURES; i++)
     {
         ms_aDirtTextures[i] = CClothesBuilder::CopyTexture(pDirtTex);
+        if (!ms_aDirtTextures[i])
+        {
+            ms_aDirtTextures[i] = RwTextureAddRef(pDirtTex);
+            continue;
+        }
         RwTextureSetName(ms_aDirtTextures[i], "vehiclegrunge256");
 
         RwRaster *pDirtRaster = RwTextureGetRaster(ms_aDirtTextures[i]);
+        if (!pDirtRaster)
+            continue;
         RwUInt8 *pPixelData = RwRasterLock(pDirtRaster, 0, rwRASTERLOCKREADWRITE);
+        if (!pPixelData)
+            continue;
 
         UInt32 pixelIndex = 0;
         float scale, invScale;
@@ -226,7 +259,7 @@ RpMaterial *CCarFXRenderer::MaterialRemapDirtCB(RpMaterial *pMaterial, void *pDa
         if (rwstrcmp(RwTextureGetName(pTexture), "vehiclegrunge256") == 0)
         {
             RwTexture *pDirtTex = ms_aDirtTextures[dirtLevel];
-            if (pTexture != pDirtTex)
+            if (pDirtTex && pTexture != pDirtTex)
                 RpMaterialSetTexture(pMaterial, pDirtTex);
         }
     }
@@ -247,6 +280,8 @@ void CCarFXRenderer::RemapDirt(CVehicleModelInfo *pModelInfo, UInt32 dirtLevel)
     // Fix from SilentPatch (MIT, by Silent): all of the model's dirt materials, which FindEditableMaterialList now
     // fills in order, up to m_aDirtMaterials' 32 slots (PC's loop takes 16)
     RwTexture *pDirtTex = ms_aDirtTextures[dirtLevel];
+    if (!pDirtTex)
+        return;
     for (int32 i = 0; i < 32; i++)
     {
         RpMaterial *pMaterial = pModelInfo->GetDirtMaterial(i);

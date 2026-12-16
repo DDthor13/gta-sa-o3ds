@@ -1,5 +1,9 @@
 #include "jpeg.h"
 
+#if defined(PLATFORM_3DS) && defined(GTASA_PORT_IJG_JPEGLIB)
+#include "../RwStuff/MemoryMgr.h"
+#endif
+
 #include <stdio.h>
 #include <string.h>
 
@@ -296,3 +300,58 @@ void JPegCompressScreenToFile(RwCamera *pCamera, const char *pFilename)
 
     CFileMgr::CloseFile(gFileId);
 }
+
+#if defined(PLATFORM_3DS) && defined(GTASA_PORT_IJG_JPEGLIB)
+// Provide C-linkage libjpeg memory hooks bridging to CMemoryMgr for C-compiled libjpeg.
+extern "C" {
+#include <jerror.h>
+#include <jmemsys.h>
+
+GLOBAL(void *)
+jpeg_get_small(j_common_ptr cinfo, size_t sizeofobject)
+{
+    return (void *)CMemoryMgr::Malloc(sizeofobject, 0);
+}
+
+GLOBAL(void)
+jpeg_free_small(j_common_ptr cinfo, void *object, size_t sizeofobject)
+{
+    CMemoryMgr::Free(object);
+}
+
+GLOBAL(void FAR *)
+jpeg_get_large(j_common_ptr cinfo, size_t sizeofobject)
+{
+    return (void FAR *)CMemoryMgr::Malloc(sizeofobject, 0);
+}
+
+GLOBAL(void)
+jpeg_free_large(j_common_ptr cinfo, void FAR *object, size_t sizeofobject)
+{
+    CMemoryMgr::Free(object);
+}
+
+GLOBAL(long)
+jpeg_mem_available(j_common_ptr cinfo, long min_bytes_needed, long max_bytes_needed, long already_allocated)
+{
+    return max_bytes_needed;
+}
+
+GLOBAL(void)
+jpeg_open_backing_store(j_common_ptr cinfo, backing_store_ptr info, long total_bytes_needed)
+{
+    ERREXIT(cinfo, JERR_NO_BACKING_STORE);
+}
+
+GLOBAL(long)
+jpeg_mem_init(j_common_ptr cinfo)
+{
+    return 0;
+}
+
+GLOBAL(void)
+jpeg_mem_term(j_common_ptr cinfo)
+{
+}
+}
+#endif

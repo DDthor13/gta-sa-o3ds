@@ -42,12 +42,15 @@ void *ClumpCollisionDestructor(void *pClump, RwInt32 offset, RwInt32 size)
 
 // the record's header: a four-character tag, the size of what follows and the model's name and ID, as libGTASA's DWARF
 // declares it here (CollisionPlugin.cpp:66-70)
+namespace
+{
 typedef struct
 {
     char tag[4];
     int32 size;
     char name[COL_TAG_NAME_SIZE];
 } ColTag;
+}
 
 // the record's version, as libGTASA's DWARF declares it here (CollisionPlugin.cpp:78, just ahead of
 // ClumpCollisionStreamRead at 93; its own numbering, one up from FileLoader.cpp's COLLTYPE1-4)

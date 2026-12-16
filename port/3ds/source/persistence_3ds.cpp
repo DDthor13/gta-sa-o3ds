@@ -42,9 +42,14 @@ bool Remove(const char *path)
 
 bool Flush(const char *path)
 {
-    int file = open(path, O_RDONLY);
+    // Open read-write first so fsync succeeds on filesystems requiring a writable handle.
+    int file = open(path, O_RDWR);
+    if (file < 0 && (errno == EACCES || errno == EROFS))
+        file = open(path, O_RDONLY);
     if (file < 0) {
-        PortDiagFailure("persistence flush open", path, errno);
+        int error = errno;
+        PortDiagFailure("persistence flush open", path, error);
+        errno = error;
         return false;
     }
 
@@ -54,8 +59,10 @@ bool Flush(const char *path)
         ok = false;
         error = errno;
     }
-    if (!ok)
+    if (!ok) {
         PortDiagFailure("persistence flush", path, error);
+        errno = error;
+    }
     return ok;
 }
 
@@ -120,7 +127,9 @@ bool PortPersistReplace(const char *temporary, const char *target, bool writeThr
         return false;
 
     if (targetExists && rename(target, backup.c_str()) != 0) {
-        PortDiagFailure("persistence backup", target, errno);
+        int error = errno;
+        PortDiagFailure("persistence backup", target, error);
+        errno = error;
         return false;
     }
 
@@ -133,8 +142,8 @@ bool PortPersistReplace(const char *temporary, const char *target, bool writeThr
         return false;
     }
 
-    if (targetExists)
-        Remove(backup.c_str());
+    if (targetExists && !Remove(backup.c_str()))
+        PortDiagEvent("persistence backup retained", backup.c_str());
     return true;
 }
 
@@ -142,6 +151,14 @@ bool PortPersistRecover(const char *target)
 {
     std::string temporary = std::string(target) + ".tmp";
     return Recover(target, temporary.c_str(), true);
+}
+
+void PortPersistRemoveSidecars(const char *target)
+{
+    if (!target || !target[0])
+        return;
+    Remove((std::string(target) + ".bak").c_str());
+    Remove((std::string(target) + ".tmp").c_str());
 }
 
 void PortPersistRecoverUserFiles()
