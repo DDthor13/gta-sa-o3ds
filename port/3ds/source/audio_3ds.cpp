@@ -1,7 +1,7 @@
 #include <3ds.h>
 #include <dsound.h>
 
-#include "audio_stats_3ds.h"
+#include "audio_hooks_3ds.h"
 #include "diagnostics_3ds.h"
 #include "memory_3ds.h"
 #include "suspend_3ds.h"

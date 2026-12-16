@@ -8,14 +8,12 @@
 #include <string.h>
 #ifdef PLATFORM_3DS
 #include <3ds.h>
+#include "audio_stats_3ds.h"
 #include "memory_3ds.h"
 #include "suspend_3ds.h"
 #include "threads_3ds.h"
-extern "C" HANDLE PortCreateThreadCore2(SIZE_T stack, LPTHREAD_START_ROUTINE start, LPVOID parameter, DWORD flags,
-                                        LPDWORD id, int priority, int which);
+#include "win32_threads_3ds.h"
 #ifdef __3DS__
-extern "C" void PortAudioStreamReadEnter(void);
-extern "C" void PortAudioStreamReadLeave(void);
 
 namespace {
 class PortAudioStreamReadScope

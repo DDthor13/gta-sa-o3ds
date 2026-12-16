@@ -20,6 +20,7 @@
 #include "counters_3ds.h"
 #include "diagnostics_3ds.h"
 #include "memory_3ds.h"
+#include "paths_3ds.h"
 #include "startup_3ds.h"
 #include "stream_counters_3ds.h"
 #include "texcache_3ds.h"
@@ -28,12 +29,6 @@
 #include "texrefill_3ds.h"
 #include "IOP/cdstream/CdStream.h"
 #include "Renderer/Streaming.h"
-
-// Stat a resolved path directly without duplicate path resolution.
-bool PortStatPath(const char *path, struct stat *info);
-
-// Return true if the texcache-off runtime switch is active.
-bool PortTestTexCacheOffRequested();
 
 namespace {
 

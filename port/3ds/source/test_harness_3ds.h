@@ -31,6 +31,7 @@ void PortTestHarnessShutdown();
 int PortTestSnapFrames();
 void PortPostEffectsNoteFilter(RwRGBA col1, RwRGBA col2);
 void PortTestDrawIm2DLines();
+void PortEtc1Bench();
 #else
 static inline void PortTestHarnessInit()
 {

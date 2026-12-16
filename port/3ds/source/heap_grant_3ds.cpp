@@ -9,6 +9,7 @@
 #include "diagnostics_screen_3ds.h"
 #include "early_screen_3ds.h"
 #include "heap_split_3ds.h"
+#include "paths_3ds.h"
 
 // Compile-time check ensuring port sources are built with 32-bit enums.
 PORT_ABI_CHECK(port_enum_view, __ARM_SIZEOF_MINIMAL_ENUM == 4);
@@ -87,8 +88,6 @@ extern "C" void __system_allocateHeaps(void)
     fake_heap_start = (char *)__ctru_heap;
     fake_heap_end = fake_heap_start + __ctru_heap_size;
 }
-
-int PortReadMemoryCapsFile(char *text, unsigned size);
 
 namespace {
 

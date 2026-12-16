@@ -47,6 +47,7 @@
 #include <math.h>
 #include <string.h>
 #include "bottom_ui_3ds.h"
+#include "render_hooks_3ds.h"
 #endif
 
 // The numbers left bare in this file (#4452) are Android's literals too: CRGBA colours and full alphas (255), the
@@ -64,9 +65,6 @@ UInt16 CRadar::MapLegendCounter;
 int32 gRadarTextures[RADAR_NUM_TILES * RADAR_NUM_TILES];
 
 #ifdef PLATFORM_3DS
-extern void PortRenderSetBottomScissor(int x0, int y0, int x1, int y1);
-extern void PortRenderClearBottomScissor();
-
 struct PortRadarViewportOverride {
     bool active;
     CRect rect;

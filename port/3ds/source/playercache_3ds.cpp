@@ -15,12 +15,11 @@
 #ifdef __3DS__
 #include <3ds.h>
 
+#include "audio_stats_3ds.h"
 #include "diagnostics_3ds.h"
 #include "memory_3ds.h"
 #include "platform/platform.h"
 #include "threads_3ds.h"
-
-extern "C" bool PortAudioStreamReading(void);
 #endif
 
 // libc's own calls for absolute paths

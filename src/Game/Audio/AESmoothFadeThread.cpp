@@ -7,8 +7,7 @@
 #ifdef PLATFORM_3DS
 #include <3ds.h>
 #include "suspend_3ds.h"
-extern "C" HANDLE PortCreateThreadCore2Fallback(SIZE_T stack, LPTHREAD_START_ROUTINE start, LPVOID parameter,
-                                                DWORD flags, LPDWORD id, int core2Priority, int core0Priority);
+#include "win32_threads_3ds.h"
 static LightEvent s_fadePausedEvent;
 static LightEvent s_fadeResumeEvent;
 static bool s_fadeEventsReady = false;

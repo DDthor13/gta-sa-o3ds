@@ -14,9 +14,6 @@
 #include "renderer/glue/custompipes.h"
 #include "skin_palette_3ds.h"
 
-// Mark geometry as carrying GPU-baked GeoCache night colours.
-void PortPipeMarkGeoCacheNightColours(RpGeometry *geometry);
-
 namespace PortPipeInternal {
 
 static const RwRGBA OPAQUE_BLACK = {0, 0, 0, 255};

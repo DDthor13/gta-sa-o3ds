@@ -19,13 +19,12 @@
 #ifdef __3DS__
 #include <3ds.h>
 
+#include "audio_stats_3ds.h"
 #include "diagnostics_3ds.h"
 #include "memory_3ds.h"
 #include "render_3ds.h"
 #include "stream_counters_3ds.h"
 #include "threads_3ds.h"
-
-extern "C" bool PortAudioStreamReading(void);
 #endif
 
 #undef fopen

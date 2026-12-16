@@ -8,6 +8,7 @@
 #include <rpworld.h>
 #include "im3d_lines_3ds.h"
 #include "local_lights_3ds.h"
+#include "render_hooks_3ds.h"
 #include "world_layout_3ds.h"
 
 // Interface between the device and the pipelines
@@ -115,8 +116,6 @@ struct PortWorldMesh {
     bool infinityDepth;
 };
 
-// Register inline RwRaster plugin storage before the RenderWare engine starts.
-RwBool PortRenderRegisterPlugins(void);
 // A frame is open on a screen camera
 bool PortRenderWorldReady();
 // Configure transient ring capacity and query retained grass shader state:
@@ -206,14 +205,27 @@ void PortRenderLinearSnap(const char *label);
 void PortRenderSetCameraCopy(bool enabled);
 // Enable or disable promoting hot textures into VRAM, demoting resident entries when disabled.
 void PortRenderSetVramTexEnabled(bool enabled);
+// Configure renderer draw paths, command-list partitioning, and diagnostic comparison switches.
+void PortRenderSetDirectDraws(bool enabled);
+void PortRenderSetWorldApart(bool apart);
+void PortRenderSetIm2DBuffer(bool enabled);
+void PortRenderSetCommandParts(bool enabled);
+void PortRenderSetCommandChecksum(bool enabled);
+void PortRenderSetPartTail(bool enabled);
+#ifdef GTASA_3DS_TEST_HARNESS
+void PortRenderCompareIm2D(bool im2d);
+void PortRenderCompareFrame(int label, bool directPath);
+void PortRenderSetFarVerify(bool enabled);
+void PortRenderSetFarList(int mode);
+void PortRenderCompareParts(bool enabled);
+void PortRenderSetViewSide(unsigned thousandths);
+void PortRenderSetFillScreens(int screens);
+bool PortRenderSetWorldVariant(int variant);
+#endif
 // Control color write mask, query view basis, and grab screen.
 void PortRenderSetColorWriteMask(RwUInt32 mask);
 void PortRenderGetViewBasis(PortIm3DViewBasis *out);
 bool PortRenderGrabTopScreen(RwUInt8 *rgbxOut, int width, int height);
-// Run hardware bloom pass and manage offscreen shadow render targets.
-bool PortRenderBloomPass(RwRaster *frontBuffer, int intensityLimit, int intensity);
-void PortRenderMarkOffscreenTarget(RwRaster *raster, bool withDepth);
-void PortRenderReleaseOffscreenTarget(RwRaster *raster);
 
 // Four-weight GPU vertex-shader skinning mesh draw descriptor:
 struct PortSkinMesh {
@@ -241,8 +253,6 @@ bool PortRenderDrawSkinMesh(const PortSkinMesh &mesh);
 bool PortRenderReleaseDeferred();
 
 // Control stereoscopic rendering and query per-frame right-eye replay telemetry
-void PortRenderSetStereoEnabled(bool enabled);
-bool PortRenderStereoActive();
 float PortRenderStereoSlider();
 void PortRenderSetStereoOverride(bool active, bool enabled, float slider);
 void PortRenderSetStereoContext(bool inInterior, bool closeAim);
@@ -260,8 +270,6 @@ bool PortRenderBottomActive();
 bool PortRenderBottomReady();
 bool PortRenderBeginBottom();
 void PortRenderEndBottom();
-void PortRenderSetBottomScissor(int x0, int y0, int x1, int y1);
-void PortRenderClearBottomScissor();
 
 // Immutable mesh slice layout read on Core 2 during far-pass replay.
 struct PortFarMeshView {
@@ -316,11 +324,8 @@ enum PortFarAtomicResult {
 };
 
 // Far-pass direct atomic submission and cross-core lifetime drain helpers.
-bool PortRenderFarCanSubmitAtomic();
 PortFarAtomicResult PortRenderSubmitFarAtomic(const PortFarAtomicRecord &record, bool cullBackface, RwUInt16 numMeshes,
                                               RwUInt32 numVertices, RwUInt32 totalIndices);
-void PortRenderFarPauseRecording(bool paused);
-void PortRenderCollectFarList(void);
 void PortPipeGetFarInstanceView(const void *opaque, PortFarInstanceView *out);
 
 #endif

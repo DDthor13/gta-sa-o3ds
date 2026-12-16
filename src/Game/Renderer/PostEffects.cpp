@@ -2,9 +2,9 @@
 #ifdef PLATFORM_3DS
 #include "command_parts_3ds.h"
 #include "raster_texels_3ds.h"
+#include "render_hooks_3ds.h"
 #include "repeatable_3ds.h"
 #include "vfx_settings_3ds.h"
-bool PortRenderBloomPass(RwRaster *frontBuffer, int intensityLimit, int intensity);
 #endif
 #include "../RwStuff/handy.h"
 #include "../RwStuff/lights.h"
@@ -2183,7 +2183,6 @@ void CPostEffects::ColourFilter(RwRGBA col1, RwRGBA col2)
 {
 #ifdef PLATFORM_3DS
 #ifdef GTASA_3DS_TEST_HARNESS
-    extern void PortPostEffectsNoteFilter(RwRGBA col1, RwRGBA col2);
     PortPostEffectsNoteFilter(col1, col2);
 #endif
 

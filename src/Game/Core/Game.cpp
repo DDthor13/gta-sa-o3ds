@@ -31,7 +31,6 @@
 #ifdef PLATFORM_3DS
 #include "cutscene_pause_3ds.h"
 #include "update_stage_3ds.h"
-void PortThrownPedsUpdate();
 #else
 #define PORT_UPDATE(stage, statement) statement
 #define PORT_UPDATE_ADD(count, amount) do {} while (0)

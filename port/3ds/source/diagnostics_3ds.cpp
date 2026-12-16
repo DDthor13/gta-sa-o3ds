@@ -1,16 +1,13 @@
 #include <3ds.h>
 
 #include "platform/platform.h"
+#include "audio_stats_3ds.h"
 #include "counters_3ds.h"
 #include "diagnostics_3ds.h"
 #include "diagnostics_screen_3ds.h"
 #include "memory_3ds.h"
 #include "suspend_3ds.h"
 #include "threads_3ds.h"
-
-#ifdef __3DS__
-extern "C" bool PortAudioStreamReading(void);
-#endif
 
 #include <errno.h>
 #include <fcntl.h>

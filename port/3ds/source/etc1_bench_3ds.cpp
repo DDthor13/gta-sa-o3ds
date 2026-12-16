@@ -20,6 +20,7 @@
 #include "diagnostics_screen_3ds.h"
 #include "etc1_fast.h"
 #include "rg_etc1.h"
+#include "test_harness_3ds.h"
 #include "texcache.h"
 
 namespace {

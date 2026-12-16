@@ -15,7 +15,7 @@
 #include "../IOP/cdstream/CdStream.h"
 #ifdef PLATFORM_3DS
 #include <stdio.h>
-void PortDiagEvent(const char *event, const char *detail);
+#include "diag_hooks_3ds.h"
 #endif
 
 // Retry ceiling and cooldown cap prevent heap pressure from jamming bank loading.

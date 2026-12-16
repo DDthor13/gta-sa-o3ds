@@ -3,10 +3,9 @@
 
 #include <stdio.h>
 
-struct stat;
+#include "paths_public_3ds.h"
 
 FILE *PortOpenPath(const char *path, const char *mode);
-bool PortStatPath(const char *path, struct stat *info);
 void PortMakeUserDirectories();
 
 // Test harness and benchmark boot switches under user/; always false or -1 when disabled.

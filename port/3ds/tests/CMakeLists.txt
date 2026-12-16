@@ -17,7 +17,7 @@ add_executable(input_script_3ds_test input_script_3ds.cpp ../source/input_script
 set_property(TARGET input_script_3ds_test PROPERTY CXX_STANDARD 98)
 target_compile_definitions(input_script_3ds_test PRIVATE GTASA_3DS_TEST_HARNESS=1)
 # Include port headers for draw step pass names
-target_include_directories(input_script_3ds_test PRIVATE ../include)
+target_include_directories(input_script_3ds_test PRIVATE ../include ../source)
 add_test(NAME input_script_3ds COMMAND input_script_3ds_test)
 
 add_executable(draw_distance_3ds_test draw_distance_3ds.cpp ../source/draw_distance_3ds.cpp)
@@ -68,7 +68,7 @@ add_executable(persistence_test
   ../../linux/platform/settings.cpp)
 target_compile_definitions(persistence_test PRIVATE PLATFORM_3DS)
 target_compile_features(persistence_test PRIVATE cxx_std_98)
-target_include_directories(persistence_test PRIVATE ../../linux ../../linux/include)
+target_include_directories(persistence_test PRIVATE ../include ../../linux ../../linux/include)
 add_test(NAME persistence COMMAND persistence_test)
 
 add_executable(memory_3ds_test memory_3ds.cpp ../source/memory_3ds.cpp ../source/gpu_release_3ds.cpp)
@@ -260,7 +260,7 @@ add_test(NAME im2d_prim_3ds COMMAND im2d_prim_3ds_test)
 # Test Im3D line, polyline, and point view-space quad expansion
 add_executable(im3d_lines_3ds_test im3d_lines_3ds.cpp)
 set_property(TARGET im3d_lines_3ds_test PROPERTY CXX_STANDARD 98)
-target_include_directories(im3d_lines_3ds_test PRIVATE ../include ../../../src/RenderWare/include)
+target_include_directories(im3d_lines_3ds_test PRIVATE ../include ../source ../../../src/RenderWare/include)
 add_test(NAME im3d_lines_3ds COMMAND im3d_lines_3ds_test)
 
 # Test camera-raster copy layout and rotated UV coordinate remap
@@ -282,19 +282,19 @@ add_test(NAME stereo_3ds COMMAND stereo_3ds_test)
 
 add_executable(stream_failure_3ds_test stream_failure_3ds.cpp)
 target_compile_features(stream_failure_3ds_test PRIVATE cxx_std_98)
-target_include_directories(stream_failure_3ds_test PRIVATE ../include)
+target_include_directories(stream_failure_3ds_test PRIVATE ../include ../source)
 add_test(NAME stream_failure_3ds COMMAND stream_failure_3ds_test)
 
 # Test frame-time tail histogram buckets and percentile computation
 add_executable(frame_tail_3ds_test frame_tail_3ds.cpp)
 target_compile_features(frame_tail_3ds_test PRIVATE cxx_std_98)
-target_include_directories(frame_tail_3ds_test PRIVATE ../include)
+target_include_directories(frame_tail_3ds_test PRIVATE ../include ../source)
 add_test(NAME frame_tail_3ds COMMAND frame_tail_3ds_test)
 
 # Test 4-weight GPU skinning bone-palette splitting logic
 add_executable(skin_palette_3ds_test skin_palette_3ds.cpp)
 target_compile_features(skin_palette_3ds_test PRIVATE cxx_std_98)
-target_include_directories(skin_palette_3ds_test PRIVATE ../include)
+target_include_directories(skin_palette_3ds_test PRIVATE ../include ../source)
 add_test(NAME skin_palette_3ds COMMAND skin_palette_3ds_test)
 
 add_executable(heap_split_3ds_test heap_split_3ds.cpp ../source/heap_split_3ds.cpp)
@@ -439,13 +439,13 @@ add_test(NAME bottom_ui_3ds COMMAND bottom_ui_3ds_test)
 # Verify top-screen 2D super-resolution mode resolution, target sizing, transfer flags, and scissor bounds
 add_executable(wide_aa_3ds_test wide_aa_3ds.cpp ../source/vfx_settings_3ds.cpp)
 set_property(TARGET wide_aa_3ds_test PROPERTY CXX_STANDARD 98)
-target_include_directories(wide_aa_3ds_test PRIVATE ../include)
+target_include_directories(wide_aa_3ds_test PRIVATE ../include ../source)
 add_test(NAME wide_aa_3ds COMMAND wide_aa_3ds_test)
 
 # Verify hot VRAM texture promotion policy, demotion deficit, LRU victim selection, and pending ring
 add_executable(vram_tex_cache_3ds_test vram_tex_cache_3ds.cpp)
 set_property(TARGET vram_tex_cache_3ds_test PROPERTY CXX_STANDARD 98)
-target_include_directories(vram_tex_cache_3ds_test PRIVATE ../include)
+target_include_directories(vram_tex_cache_3ds_test PRIVATE ../include ../source)
 add_test(NAME vram_tex_cache_3ds COMMAND vram_tex_cache_3ds_test)
 
 # Verify intact vehicle panel batching eligibility, material grouping, and transforms

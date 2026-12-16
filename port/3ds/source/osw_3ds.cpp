@@ -16,6 +16,7 @@
 #include "../../linux/platform/pads.h"
 #include "build_id_3ds.h"
 #include "bottom_ui_3ds.h"
+#include "controls_3ds.h"
 #include "counters_3ds.h"
 #include "diagnostics_3ds.h"
 #include "draw_distance_3ds.h"
@@ -32,6 +33,7 @@
 #include "persistence_3ds.h"
 #include "playercache_3ds.h"
 #include "progress_screen_3ds.h"
+#include "registry_3ds.h"
 #include "render_3ds.h"
 #include "updater_3ds.h"
 #include "startup_3ds.h"
@@ -97,11 +99,6 @@ extern "C" {
 D3DGAMMARAMP savedGamma;
 uint32_t __stacksize__ __attribute__((used, section(".data.__stacksize__"))) = GTASA_3DS_MAIN_STACK_SIZE;
 }
-
-void PortRenderSetDirectDraws(bool enabled);
-void PortRenderSetWorldApart(bool apart);
-void PortRenderSetIm2DBuffer(bool enabled);
-void PortRenderSetCommandParts(bool enabled);
 
 namespace {
 

@@ -32,8 +32,8 @@
 #include "draw_passes_3ds.h"
 #include "command_parts_3ds.h"
 #include "progress_screen_3ds.h"
+#include "render_hooks_3ds.h"
 #include "../Collision/ColAccel.h"
-RwBool PortRenderRegisterPlugins(void);
 #else
 #define PORT_UPDATE(stage, statement) statement
 #define PORT_UPDATE_PART(stage, statement) statement
@@ -870,7 +870,6 @@ void Render2dStuff()
     PORT_RENDER(PORT_RENDER_TEXT, RenderFontBuffer());
     CFont::SetDetails(HudFont);
 #if defined(PLATFORM_3DS) && defined(GTASA_3DS_TEST_HARNESS)
-    extern void PortTestDrawIm2DLines();
     PortTestDrawIm2DLines();
 #endif
 }

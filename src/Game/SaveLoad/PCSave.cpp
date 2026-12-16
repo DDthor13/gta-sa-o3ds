@@ -13,11 +13,9 @@
 // InitUserDirectories, not in Android: PC calls it where Android calls CFileMgr::SetDirMyDocuments
 #include "../win/osw.h"
 #ifdef PLATFORM_3DS
+#include "paths_public_3ds.h"
 #include "save_slot_cache_3ds.h"
 #include <sys/stat.h>
-bool PortStatPath(const char *path, struct stat *info);
-void PortPersistRemoveSidecars(const char *target);
-void PortPersistRecoverUserFiles();
 #endif
 
 C_PcSave PcSaveHelper;

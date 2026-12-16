@@ -24,10 +24,8 @@
 #ifdef PLATFORM_3DS
 #include "update_stage_3ds.h"
 #include "fx_fill_3ds.h"
+#include "render_hooks_3ds.h"
 #include "vfx_settings_3ds.h"
-void PortRenderMarkOffscreenTarget(RwRaster *raster, bool withDepth);
-void PortRenderReleaseOffscreenTarget(RwRaster *raster);
-bool PortRenderStereoActive();
 #else
 #define PORT_UPDATE_PART(stage, statement) statement
 #endif

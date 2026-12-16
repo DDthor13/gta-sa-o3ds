@@ -37,9 +37,6 @@ static inline const PortDNGeomExtension *GetDNGeomExtension(const void *geometry
                                          CCustomBuildingDNPipeline::ms_extraVertColourPluginOffset);
 }
 
-bool PortPipeHasGeoCacheNightColours(const RpGeometry *geometry);
-void PortPipeMarkGeoCacheNightColours(RpGeometry *geometry);
-
 RxPipeline *CCustomBuildingPipeline::ObjPipeline;
 
 RwBool CCustomBuildingPipeline::CreatePipe()

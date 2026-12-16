@@ -37,7 +37,7 @@ int32 nUnusedB70178;
 CControllerConfigManager ControlsManager;
 
 #ifdef PLATFORM_3DS
-const char *PortControlName(e_ControllerAction Action, Int32 JoyButton);
+#include "controls_3ds.h"
 #endif
 
 // The numbers left bare in this file (#4452) are Android's literals too, or PC's own as Frontend_PC.cpp has them:

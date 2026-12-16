@@ -8,6 +8,7 @@
 #include "persistence_3ds.h"
 #include "stream_counters_3ds.h"
 #include "threads_3ds.h"
+#include "win32_threads_3ds.h"
 
 #include <errno.h>
 #include <stdio.h>

@@ -599,4 +599,7 @@ private:
 
 #endif
 
+// Track airborne pedestrians near the player during each gameplay update tick.
+void PortThrownPedsUpdate();
+
 #endif

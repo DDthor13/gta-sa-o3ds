@@ -1,6 +1,7 @@
 #include <3ds.h>
 
 #include "platform/platform.h"
+#include "audio_stats_3ds.h"
 #include "counters_3ds.h"
 #include "diagnostics_3ds.h"
 #include "geocache_3ds.h"
@@ -17,10 +18,6 @@
 #include <string>
 #include <sys/stat.h>
 #include <unistd.h>
-
-#ifdef __3DS__
-extern "C" bool PortAudioStreamReading(void);
-#endif
 
 char gCdImageNames[MAX_CDIMAGES][64];
 

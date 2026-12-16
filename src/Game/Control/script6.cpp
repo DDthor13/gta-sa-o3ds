@@ -54,7 +54,7 @@
 #include <stdio.h>
 #include <string.h>
 #ifdef PLATFORM_3DS
-void PortDiagFailure(const char *operation, const char *path, int error);
+#include "diag_hooks_3ds.h"
 #endif
 // Maths.h's DEGTORAD: libGTASA's rows 3216:9, 3823:19 and 4210:61 put the multiply and the divide in one column (was
 // written out, `x * PI / 180.0f`)

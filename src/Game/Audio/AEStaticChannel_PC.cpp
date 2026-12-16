@@ -3,10 +3,8 @@
 #include "../Core/Timer.h"
 #include <string.h>
 #ifdef PLATFORM_3DS
+#include "audio_hooks_3ds.h"
 #include "memory_3ds.h"
-
-extern "C" bool PortAudioReuseStaticBuffer(IDirectSoundBuffer *buffer, LPCDSBUFFERDESC desc, int has3D);
-extern "C" DWORD PortAudioGetBufferCapacity(IDirectSoundBuffer *buffer);
 
 static const unsigned int MAX_STATIC_CACHE_CHANNELS = 64;
 // Cap retained PCM size per channel to stay safely within the 3DS audio budget.

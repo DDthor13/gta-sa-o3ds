@@ -94,7 +94,9 @@
 #include "../Core/ModelIds.h"
 #include "../Control/replay.h"
 #ifdef PLATFORM_3DS
+#include "render_hooks_3ds.h"
 #include "update_stage_3ds.h"
+#include "vfx_settings_3ds.h"
 #else
 #define PORT_UPDATE_COUNT(count)
 #define PORT_COLL_SCOPE(stage)
@@ -3688,8 +3690,6 @@ void CPed::PreRenderAfterTest()
         }
 
 #ifdef PLATFORM_3DS
-        extern bool PortVfxGetRealTimeShadow();
-        extern bool PortRenderStereoActive();
         bool8 shouldUseRealTimeShadow =
             !PortRenderStereoActive() && PortVfxGetRealTimeShadow() && GetPedType() == PEDTYPE_PLAYER1;
 #else

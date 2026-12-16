@@ -44,6 +44,7 @@ int IsInRange10To15(int n) // real name unknown: named from what it does; nothin
 #include "../Renderer/font.h"
 #ifdef PLATFORM_3DS
 #include "bottom_ui_3ds.h"
+#include "render_hooks_3ds.h"
 #include "render_stage_3ds.h"
 #else
 #define PORT_RENDER(stage, statement) statement
@@ -2052,8 +2053,6 @@ void CHud::DrawMissionTitle()
 #ifdef PLATFORM_3DS
 static void DrawFpsCounter()
 {
-    extern bool8 GetFpsCounter();
-    extern float PortRenderGetFps();
     if (!GetFpsCounter() || FrontEndMenuManager.m_field5c)
         return;
 

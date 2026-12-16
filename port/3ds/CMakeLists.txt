@@ -200,12 +200,12 @@ target_compile_definitions(gtasa_vorbis PRIVATE HAVE_ALLOCA_H)
 # Unified shader binary entries:
 # - 0: Im2D, 1: world, 2: kept grass, 3: world_apart, 4: world_short, 5: per-fragment ped lighting
 set(SHADER_SOURCES
-  ${CMAKE_CURRENT_SOURCE_DIR}/source/im2d.v.pica
-  ${CMAKE_CURRENT_SOURCE_DIR}/source/world.v.pica
-  ${CMAKE_CURRENT_SOURCE_DIR}/source/grass.v.pica
-  ${CMAKE_CURRENT_SOURCE_DIR}/source/world_apart.v.pica
-  ${CMAKE_CURRENT_SOURCE_DIR}/source/world_short.v.pica
-  ${CMAKE_CURRENT_SOURCE_DIR}/source/ped.v.pica)
+  ${CMAKE_CURRENT_SOURCE_DIR}/shaders/im2d.v.pica
+  ${CMAKE_CURRENT_SOURCE_DIR}/shaders/world.v.pica
+  ${CMAKE_CURRENT_SOURCE_DIR}/shaders/grass.v.pica
+  ${CMAKE_CURRENT_SOURCE_DIR}/shaders/world_apart.v.pica
+  ${CMAKE_CURRENT_SOURCE_DIR}/shaders/world_short.v.pica
+  ${CMAKE_CURRENT_SOURCE_DIR}/shaders/ped.v.pica)
 set(SHADER_SHBIN ${CMAKE_CURRENT_BINARY_DIR}/shaders.shbin)
 set(SHADER_ASM ${CMAKE_CURRENT_BINARY_DIR}/shaders_shbin.s)
 set(SHADER_HEADER ${CMAKE_CURRENT_BINARY_DIR}/shaders_shbin.h)
@@ -221,8 +221,8 @@ set_target_properties(gtasa_3ds_shaders PROPERTIES LINKER_LANGUAGE C)
 # Dedicated GPU skinning shader binary:
 # - entry 0: vertex-lit and unlit/shadow skinning; entry 1: per-fragment ped lighting
 set(SKIN_SHADER_SOURCES
-  ${CMAKE_CURRENT_SOURCE_DIR}/source/skin_world.v.pica
-  ${CMAKE_CURRENT_SOURCE_DIR}/source/skin_ped.v.pica)
+  ${CMAKE_CURRENT_SOURCE_DIR}/shaders/skin_world.v.pica
+  ${CMAKE_CURRENT_SOURCE_DIR}/shaders/skin_ped.v.pica)
 set(SKIN_SHADER_SHBIN ${CMAKE_CURRENT_BINARY_DIR}/skin_shaders.shbin)
 set(SKIN_SHADER_ASM ${CMAKE_CURRENT_BINARY_DIR}/skin_shaders_shbin.s)
 set(SKIN_SHADER_HEADER ${CMAKE_CURRENT_BINARY_DIR}/skin_shaders_shbin.h)
@@ -268,6 +268,10 @@ set(PLATFORM_GAME_SOURCES
   source/heap_grant_3ds.cpp
   source/exit_3ds.cpp
   source/render_3ds.cpp
+  source/render_far_3ds.cpp
+  source/render_textures_3ds.cpp
+  source/render_post_3ds.cpp
+  source/render_rw_device_3ds.cpp
   source/pipeline_3ds.cpp
   source/vehicle_panel_batch_3ds.cpp
   source/geocache_build_3ds.cpp
@@ -376,7 +380,9 @@ set_property(SOURCE source/ctru_abi_3ds.c APPEND PROPERTY COMPILE_OPTIONS -fshor
 set_property(SOURCE source/updater_net_3ds.c APPEND PROPERTY COMPILE_OPTIONS -fshort-enums -fno-lto
              -isystem $ENV{DEVKITPRO}/portlibs/3ds/include)
 if(GTASA_3DS_RENDER_DEBUG GREATER 0)
-  set_property(SOURCE source/render_3ds.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+  set_property(SOURCE source/render_3ds.cpp source/render_far_3ds.cpp source/render_textures_3ds.cpp
+               source/render_post_3ds.cpp source/render_rw_device_3ds.cpp
+               APPEND PROPERTY COMPILE_DEFINITIONS
                GTASA_3DS_RENDER_DEBUG=${GTASA_3DS_RENDER_DEBUG})
 endif()
 

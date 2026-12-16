@@ -8,8 +8,6 @@
 #include "audio_stats_3ds.h"
 #ifdef __3DS__
 #include <3ds.h>
-extern "C" void PortAudioStreamReadEnter(void);
-extern "C" void PortAudioStreamReadLeave(void);
 
 namespace {
 class PortAudioStreamReadScope

@@ -8,7 +8,7 @@
 #include "../win/osw.h"
 #ifdef PLATFORM_3DS
 #include "colcache_3ds.h"
-void PortDiagFailure(const char *operation, const char *path, int error);
+#include "diag_hooks_3ds.h"
 #include "startup_3ds.h"
 #endif
 

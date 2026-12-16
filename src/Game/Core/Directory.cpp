@@ -4,7 +4,7 @@
 #include <stdio.h>
 #include <string.h>
 #ifdef PLATFORM_3DS
-void PortDiagFailure(const char *operation, const char *path, int error);
+#include "diag_hooks_3ds.h"
 #endif
 
 CDirectory::CDirectory()

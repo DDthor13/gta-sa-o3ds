@@ -43,18 +43,11 @@
 #include "ModelIndices.h"
 #include "command_parts_3ds.h"
 #include "draw_passes_3ds.h"
+#include "render_hooks_3ds.h"
 #include "skin_jobs_3ds.h"
 #include "vfx_settings_3ds.h"
 #include "visibility_3ds.h"
 #include "update_stage_3ds.h"
-extern bool PortRenderFarCanSubmitAtomic();
-extern void PortRenderFarPauseRecording(bool paused);
-extern void PortRenderCollectFarList(void);
-extern bool PortPipeCanQueueFarAtomic(RpAtomic *atomic);
-extern int PortPipeTryQueueFarLodAtomic(RpAtomic *atomic, bool cullBackface);
-#ifdef GTASA_3DS_COUNTERS
-extern void PortPipeAccountFarLodAtomic(RpAtomic *atomic, bool cullBackface);
-#endif
 #else
 #define PORT_UPDATE(stage, statement) statement
 #define PORT_UPDATE_BEGIN(name, stage)

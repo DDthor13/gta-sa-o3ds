@@ -4,6 +4,7 @@
 #include "platform/platform.h"
 #include "memory_3ds.h"
 #include "threads_3ds.h"
+#include "win32_threads_3ds.h"
 
 #include <pthread.h>
 #include <sched.h>
@@ -38,11 +39,6 @@ struct Thread_tag {
     // Waited on something: the creator runs
     volatile bool blocked;
 };
-
-extern "C" HANDLE PortCreateThreadCore2(SIZE_T stack, LPTHREAD_START_ROUTINE start, LPVOID parameter, DWORD flags,
-                                        LPDWORD id, int priority, int which);
-extern "C" HANDLE PortCreateThreadCore2Fallback(SIZE_T stack, LPTHREAD_START_ROUTINE start, LPVOID parameter,
-                                                DWORD flags, LPDWORD id, int core2Priority, int core0Priority);
 
 namespace {
 

@@ -2,6 +2,7 @@
 #define GTASA_3DS_MEMORY_H
 
 #include <stddef.h>
+#include <stdint.h>
 
 #define GTASA_3DS_STATIC_IMAGE_BUDGET (12 * 1024 * 1024)
 #define GTASA_3DS_MAIN_STACK_SIZE (256 * 1024)
@@ -113,6 +114,7 @@ void PortMemoryRasterAlloc(size_t bytes);
 void PortMemoryRasterFree(size_t bytes);
 void PortMemoryRenderTargetAlloc(size_t bytes);
 void PortMemoryRenderTargetFree(size_t bytes);
+uint32_t linearSpaceFree(void);
 
 #ifdef __cplusplus
 }

@@ -131,14 +131,13 @@ void EmptyStreamingFunction3() // real name unknown: an empty function nothing c
 #include "../RwStuff/ClumpLoad.h"
 #ifdef PLATFORM_3DS
 #include "decoded_tex_3ds.h"
+#include "diag_hooks_3ds.h"
 #include "geocache_3ds.h"
+#include "memory_3ds.h"
 #include "stream_counters_3ds.h"
 #include "stream_purge_3ds.h"
 #include "repeatable_3ds.h"
 #include "texrefill_3ds.h"
-
-extern "C" uint32_t linearSpaceFree(void);
-void PortDiagEvent(const char *event, const char *detail);
 
 static PortStreamPurgeState gPurgeState;
 static unsigned int gHeapGuardFrames;

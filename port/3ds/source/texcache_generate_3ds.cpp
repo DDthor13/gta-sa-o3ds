@@ -20,15 +20,11 @@
 
 #include "diagnostics_3ds.h"
 #include "memory_3ds.h"
+#include "paths_3ds.h"
 #include "progress_screen_3ds.h"
 #include "suspend_3ds.h"
 #include "texcache_generate_3ds.h"
 #include "threads_3ds.h"
-
-bool PortTestTexCacheRequested();
-bool PortTestTexCacheCore1Requested();
-bool PortTestCore0Requested();
-bool PortTestTexCacheOffRequested();
 
 namespace {
 

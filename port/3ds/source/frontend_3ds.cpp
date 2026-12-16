@@ -10,6 +10,8 @@
 #include "frame_limit_3ds.h"
 #include "frontend_3ds.h"
 #include "memory_3ds.h"
+#include "paths_public_3ds.h"
+#include "registry_3ds.h"
 #include "render_3ds.h"
 #include "ui_typography_3ds.h"
 #include "updater_3ds.h"
@@ -37,10 +39,6 @@
 #include "Text/text.h"
 #include "skeleton/skeleton.h"
 #include "win/osw.h"
-
-bool ReadRegistryNumber(const char *name, int32 *value);
-LONG WriteRegistryString(const char *name, const char *value);
-bool PortStatPath(const char *path, struct stat *info);
 
 namespace {
 

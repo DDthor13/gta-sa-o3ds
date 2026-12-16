@@ -8,8 +8,7 @@
 #include "diagnostics_3ds.h"
 #include "diagnostics_screen_3ds.h"
 #include "memory_3ds.h"
-
-bool PortTestCore0Requested();
+#include "paths_3ds.h"
 
 namespace {
 

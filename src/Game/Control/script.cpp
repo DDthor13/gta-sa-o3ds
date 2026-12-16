@@ -94,8 +94,8 @@ void EmptyScriptFunction2() // real name unknown: an empty function nothing call
 #include <string.h>
 #include "../Core/ModelIds.h"
 #ifdef PLATFORM_3DS
+#include "diag_hooks_3ds.h"
 #include "startup_3ds.h"
-void PortDiagFailure(const char *operation, const char *path, int error);
 #endif
 
 // The numbers left bare in this file (#4452) are Android's literals too: the mission cleanup's defaults (fires spread

@@ -80,22 +80,6 @@
 #include "Vehicles/Vehicle.h"
 #include "skeleton/skeleton.h"
 
-void PortEtc1Bench();
-void PortRenderSetDirectDraws(bool enabled);
-void PortRenderSetWorldApart(bool apart);
-void PortRenderSetIm2DBuffer(bool enabled);
-void PortRenderCompareIm2D(bool im2d);
-void PortRenderCompareFrame(int label, bool directPath);
-void PortRenderSetCommandParts(bool enabled);
-void PortRenderSetCommandChecksum(bool enabled);
-void PortRenderSetFarVerify(bool enabled);
-void PortRenderSetFarList(int mode);
-void PortRenderCompareParts(bool enabled);
-void PortRenderSetPartTail(bool enabled);
-void PortRenderSetViewSide(unsigned thousandths);
-void PortRenderSetFillScreens(int screens);
-bool PortRenderSetWorldVariant(int variant);
-
 namespace {
 
 bool testNewGame;

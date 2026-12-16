@@ -27,6 +27,9 @@ struct PortAudioStatsSnapshot {
 extern "C" {
 #endif
 
+void PortAudioStreamReadEnter(void);
+void PortAudioStreamReadLeave(void);
+bool PortAudioStreamReading(void);
 void PortAudioStatsInit(bool silentFallback, bool openDspFallback);
 void PortAudioStatsOutputPrimed();
 unsigned long long PortAudioStatsNow();

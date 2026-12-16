@@ -3,8 +3,8 @@
 
 #include <stddef.h>
 
-void PortDiagEvent(const char *event, const char *detail = NULL);
-void PortDiagFailure(const char *operation, const char *path, int error);
+#include "diag_hooks_3ds.h"
+
 // Writes a single event line immediately and syncs it from any thread.
 // - flushes waiting buffered lines first without screen output or deduplication
 void PortDiagEventNow(const char *event, const char *detail);

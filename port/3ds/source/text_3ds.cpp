@@ -1,5 +1,6 @@
 #include "platform/platform.h"
 #include "diagnostics_3ds.h"
+#include "paths_3ds.h"
 #include "startup_3ds.h"
 
 #include <errno.h>
@@ -7,9 +8,6 @@
 #include <string.h>
 
 #undef fopen
-
-// Open a path directly without a prior stat check.
-FILE *PortOpenPath(const char *path, const char *mode);
 
 namespace {
 
