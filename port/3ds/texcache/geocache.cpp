@@ -11,8 +11,10 @@ const char MAGIC[8] = {'S', 'A', '3', 'D', 'S', 'G', 'E', 'O'};
 const char ENTRY_MAGIC[4] = {'G', 'E', 'O', '1'};
 const uint32_t IMG_HEADER_BYTES = 8;
 const uint32_t IMG_ENTRY_BYTES = 32;
-// Slots written per chunk at creation
+// Stack fallback chunk size when bulk heap allocation is unavailable.
 const uint32_t SLOT_CHUNK = 64;
+// Heap chunk size for sequential slot table reads and writes.
+const uint32_t BULK_SLOT_CHUNK = 2048;
 
 const char *const REASON_TEXT[REASON_COUNT] = {
     "valid",
@@ -123,16 +125,33 @@ bool FileBytes(FILE *file, uint64_t *bytes)
 
 bool WriteZeros(FILE *file, uint64_t offset, uint64_t bytes)
 {
-    static const uint8_t zeros[256] = {0};
+    static const uint8_t zeros[TexCache::SECTOR_BYTES] = {0};
     if (!Seek(file, offset))
         return false;
+    if (bytes == 0)
+        return true;
+    uint8_t *bulkZeros = NULL;
+    size_t bufBytes = sizeof(zeros);
+    if (bytes > sizeof(zeros)) {
+        size_t want = (size_t)BULK_SLOT_CHUNK * TexCache::SLOT_BYTES;
+        if (bytes < want)
+            want = (size_t)bytes;
+        bulkZeros = (uint8_t *)calloc(1, want);
+        if (bulkZeros)
+            bufBytes = want;
+    }
+    const uint8_t *src = bulkZeros ? bulkZeros : zeros;
+    bool ok = true;
     while (bytes) {
-        size_t chunk = bytes < sizeof(zeros) ? (size_t)bytes : sizeof(zeros);
-        if (fwrite(zeros, 1, chunk, file) != chunk)
-            return false;
+        size_t chunk = bytes < bufBytes ? (size_t)bytes : bufBytes;
+        if (fwrite(src, 1, chunk, file) != chunk) {
+            ok = false;
+            break;
+        }
         bytes -= chunk;
     }
-    return true;
+    free(bulkZeros);
+    return ok;
 }
 
 void WriteFileHeader(const TexCache::PackHeader &header, uint8_t *output)
@@ -283,10 +302,19 @@ int Create(FILE *file, const Archive *archives, uint32_t count, uint16_t generat
                      TexCache::SECTION_BYTES);
     }
     // Slots in chunks: name, position, size
-    uint8_t chunk[SLOT_CHUNK * TexCache::SLOT_BYTES];
+    uint32_t maxSectionSlots = 0;
+    for (uint32_t i = 0; i < count; i++) {
+        if (sections[i].slotCount > maxSectionSlots)
+            maxSectionSlots = sections[i].slotCount;
+    }
+    uint32_t wantSlots = maxSectionSlots < BULK_SLOT_CHUNK ? maxSectionSlots : BULK_SLOT_CHUNK;
+    uint8_t *heapChunk = wantSlots > SLOT_CHUNK ? (uint8_t *)malloc((size_t)wantSlots * TexCache::SLOT_BYTES) : NULL;
+    uint8_t fallbackChunk[SLOT_CHUNK * TexCache::SLOT_BYTES];
+    uint8_t *chunk = heapChunk ? heapChunk : fallbackChunk;
+    uint32_t chunkSlots = heapChunk ? wantSlots : SLOT_CHUNK;
     for (uint32_t i = 0; ok && i < count; i++) {
-        for (uint32_t first = 0; ok && first < sections[i].slotCount; first += SLOT_CHUNK) {
-            uint32_t n = sections[i].slotCount - first < SLOT_CHUNK ? sections[i].slotCount - first : SLOT_CHUNK;
+        for (uint32_t first = 0; ok && first < sections[i].slotCount; first += chunkSlots) {
+            uint32_t n = sections[i].slotCount - first < chunkSlots ? sections[i].slotCount - first : chunkSlots;
             for (uint32_t k = 0; k < n; k++) {
                 const uint8_t *source = archives[i].directory + IMG_HEADER_BYTES + (first + k) * IMG_ENTRY_BYTES;
                 TexCache::PackSlot slot;
@@ -299,9 +327,10 @@ int Create(FILE *file, const Archive *archives, uint32_t count, uint16_t generat
                 slot.state = TexCache::SLOT_EMPTY;
                 TexCache::WriteSlot(slot, chunk + k * TexCache::SLOT_BYTES);
             }
-            ok = WriteAt(file, SlotOffset(*cache, (int)i, first), chunk, n * TexCache::SLOT_BYTES);
+            ok = WriteAt(file, SlotOffset(*cache, (int)i, first), chunk, (size_t)n * TexCache::SLOT_BYTES);
         }
     }
+    free(heapChunk);
     // Commit header last so any crash before table completion fails Open.
     WriteFileHeader(header, record);
     ok = ok && fflush(file) == 0 && WriteAt(file, 0, record, sizeof(record)) && fflush(file) == 0;
@@ -391,6 +420,8 @@ int OpenOrCreate(const char *path, const Archive *archives, uint32_t count, uint
         return REASON_MISSING;
     FILE *file = fopen(path, "r+b");
     if (file) {
+        // Disable stdio buffering so each seek and read issues one raw transfer.
+        setvbuf(file, NULL, _IONBF, 0);
         int status = Open(file, cache);
         if (status == REASON_OK && MatchesArchives(*cache, archives, count)) {
             *outFile = file;
@@ -402,6 +433,7 @@ int OpenOrCreate(const char *path, const Archive *archives, uint32_t count, uint
     file = fopen(path, "w+b");
     if (!file)
         return REASON_IO;
+    setvbuf(file, NULL, _IONBF, 0);
     int status = Create(file, archives, count, generator, cache);
     if (status != REASON_OK) {
         Release(cache);
@@ -445,13 +477,21 @@ int ReadSlots(FILE *file, const Cache &cache, int section, uint32_t first, uint3
     uint32_t slotCount = cache.sections[section].slotCount;
     if (first > slotCount || count > slotCount - first)
         return REASON_NO_SLOT;
-    uint8_t chunk[SLOT_CHUNK * TexCache::SLOT_BYTES];
+    if (count == 0)
+        return REASON_OK;
+    uint32_t wantSlots = count < BULK_SLOT_CHUNK ? count : BULK_SLOT_CHUNK;
+    uint8_t *heapChunk = wantSlots > SLOT_CHUNK ? (uint8_t *)malloc((size_t)wantSlots * TexCache::SLOT_BYTES) : NULL;
+    uint8_t fallbackChunk[SLOT_CHUNK * TexCache::SLOT_BYTES];
+    uint8_t *chunk = heapChunk ? heapChunk : fallbackChunk;
+    uint32_t chunkSlots = heapChunk ? wantSlots : SLOT_CHUNK;
     uint32_t offset = 0;
     while (offset < count) {
-        uint32_t n = count - offset < SLOT_CHUNK ? count - offset : SLOT_CHUNK;
-        int status = ReadAt(file, SlotOffset(cache, section, first + offset), chunk, n * TexCache::SLOT_BYTES);
-        if (status != REASON_OK)
+        uint32_t n = count - offset < chunkSlots ? count - offset : chunkSlots;
+        int status = ReadAt(file, SlotOffset(cache, section, first + offset), chunk, (size_t)n * TexCache::SLOT_BYTES);
+        if (status != REASON_OK) {
+            free(heapChunk);
             return status;
+        }
         for (uint32_t k = 0; k < n; k++) {
             TexCache::PackSlot *out = &slots[offset + k];
             memset(out, 0, sizeof(*out));
@@ -461,6 +501,7 @@ int ReadSlots(FILE *file, const Cache &cache, int section, uint32_t first, uint3
         }
         offset += n;
     }
+    free(heapChunk);
     return REASON_OK;
 }
 

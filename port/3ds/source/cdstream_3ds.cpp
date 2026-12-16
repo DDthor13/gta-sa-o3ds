@@ -147,6 +147,8 @@ FILE *AcquireImageFile(int image)
         LightLock_Unlock(&filesLock);
         return NULL;
     }
+    // Disable stdio buffering so sector reads issue one aligned card transfer.
+    setvbuf(file, NULL, _IONBF, 0);
     imageFiles[image] = file;
     imageLru[image] = ++lruCounter;
     openImageCount++;
@@ -380,6 +382,8 @@ int CdStreamOpen(const char *filename, bool)
         PortDiagFailure("cd open", filename, err);
         return 0;
     }
+    // Disable stdio buffering so sector reads issue one aligned card transfer.
+    setvbuf(file, NULL, _IONBF, 0);
     if (i == 0) {
         struct stat info;
         gta3ImgSizeBytes = fstat(fileno(file), &info) == 0 ? (uint32_t)info.st_size : 0;

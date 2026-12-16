@@ -75,7 +75,7 @@ extern "C" FILE *gtasa_fopen(const char *name, const char *mode)
     }
     if (strchr(mode, 'b') || strchr(mode, 'w') || strchr(mode, 'a') || strchr(mode, '+'))
         return file;
-    // Attach a 32 KiB read buffer for SD card streaming.
+    // Attach a 64 KiB read buffer for SD card streaming.
     PortReadBuffered(file);
     TextReader *reader = new TextReader;
     reader->file = file;

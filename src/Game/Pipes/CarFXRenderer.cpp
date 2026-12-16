@@ -11,6 +11,10 @@
 // FAKEMATCH (#4966): fxManager.h is read here only for its IL: the unit's functions then come after the precompiled
 // CCustomCarEnvMapPipeline::SetEnvMapLightingMult and GetEnvMapLightingMult (5d5aa0, 5d5ab0), as the original's do
 #include "../Effects/fxManager.h"
+#ifdef PLATFORM_3DS
+#include <stdlib.h>
+#include <string.h>
+#endif
 
 // The numbers left bare in this file (#4452) are Android's literals too: the dirt textures' white (255) and alpha
 // byte (+ 3), and RemapDirt's 16 materials (PC's loop; Android has 64) next to the GTA_FIXES block's 32 (all of
@@ -110,6 +114,66 @@ RwBool CCarFXRenderer::InitialiseDirtTexture()
     const int32 drDepth = 4;
     const int32 drWidth = RwRasterGetWidth(pOldDirtRaster);
     const int32 drHeight = RwRasterGetHeight(pOldDirtRaster);
+
+#ifdef PLATFORM_3DS
+    if (drWidth > 0 && drHeight > 0)
+    {
+        uint32 format = pOldDirtRaster->cFormat & ~((rwRASTERFORMATAUTOMIPMAP | rwRASTERFORMATMIPMAP) >> 8);
+        size_t pixelCount = (size_t)drWidth * (size_t)drHeight;
+        size_t bufferBytes = pixelCount * (size_t)drDepth;
+        RwUInt8 *pSrcPixels = (RwUInt8 *)malloc(bufferBytes);
+        RwUInt8 *pSrcLocked = pSrcPixels ? RwRasterLock(pOldDirtRaster, 0, rwRASTERLOCKREAD) : NULL;
+        if (pSrcLocked)
+        {
+            memcpy(pSrcPixels, pSrcLocked, bufferBytes);
+            RwRasterUnlock(pOldDirtRaster);
+
+            // Read back the base grunge raster once and swizzle each blended dirt level once.
+            for (int32 i = 0; i < NUM_DIRT_TEXTURES; i++)
+            {
+                RwRaster *pDirtRaster = RwRasterCreate(
+                    drWidth, drHeight, pOldDirtRaster->depth,
+                    (format << 8) | rwRASTERTYPETEXTURE | rwRASTERDONTALLOCATE);
+                if (pDirtRaster)
+                    pDirtRaster->cFlags &= ~rwRASTERDONTALLOCATE;
+
+                RwUInt8 *pPixelData = pDirtRaster
+                    ? RwRasterLock(pDirtRaster, 0, rwRASTERLOCKWRITE | rwRASTERLOCKNOFETCH)
+                    : NULL;
+                if (pPixelData)
+                {
+                    const int32 whiteAdd = (NUM_DIRT_TEXTURES - i) * 255 / NUM_DIRT_TEXTURES;
+                    for (size_t p = 0; p < pixelCount; p++)
+                    {
+                        size_t pixelIndex = p * (size_t)drDepth;
+                        pPixelData[pixelIndex] =
+                            (RwUInt8)(pSrcPixels[pixelIndex] * i / NUM_DIRT_TEXTURES + whiteAdd);
+                        pPixelData[pixelIndex + 1] =
+                            (RwUInt8)(pSrcPixels[pixelIndex + 1] * i / NUM_DIRT_TEXTURES + whiteAdd);
+                        pPixelData[pixelIndex + 2] =
+                            (RwUInt8)(pSrcPixels[pixelIndex + 2] * i / NUM_DIRT_TEXTURES + whiteAdd);
+                        pPixelData[pixelIndex + 3] = pSrcPixels[pixelIndex + 3];
+                    }
+                    RwRasterUnlock(pDirtRaster);
+                }
+
+                ms_aDirtTextures[i] = RwTextureCreate(pDirtRaster);
+                if (ms_aDirtTextures[i])
+                {
+                    RwTextureSetFilterMode(ms_aDirtTextures[i], rwFILTERLINEAR);
+                    RwTextureSetAddressingU(ms_aDirtTextures[i], RwTextureGetAddressingU(pDirtTex));
+                    RwTextureSetAddressingV(ms_aDirtTextures[i], RwTextureGetAddressingV(pDirtTex));
+                    RwTextureSetName(ms_aDirtTextures[i], "vehiclegrunge256");
+                }
+            }
+
+            free(pSrcPixels);
+            CTxdStore::PopCurrentTxd();
+            return TRUE;
+        }
+        free(pSrcPixels);
+    }
+#endif
 
     for (int32 i = 0; i < NUM_DIRT_TEXTURES; i++)
     {

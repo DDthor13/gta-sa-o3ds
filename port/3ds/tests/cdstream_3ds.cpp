@@ -687,6 +687,63 @@ void DelegatedImageZeroLru()
     rmdir(dir.c_str());
 }
 
+// Verify unbuffered sector reads across EOF padding and post-eviction reopen paths.
+void UnbufferedTailAndReopenReads()
+{
+    const int ARCHIVE_COUNT = 6;
+    const unsigned TAIL_ARCHIVE_SECTORS = 5;
+    std::string dir = MakeTempDir("unbuf");
+    std::vector<std::string> paths(ARCHIVE_COUNT);
+    std::vector<int> handles(ARCHIVE_COUNT);
+
+    for (int i = 0; i < ARCHIVE_COUNT; i++) {
+        paths[i] = dir + "/" + ArchiveName(i);
+        WriteArchive(paths[i], i, TAIL_ARCHIVE_SECTORS);
+    }
+
+    CdStreamInit(2);
+    for (int i = 0; i < ARCHIVE_COUNT; i++) {
+        handles[i] = CdStreamOpen(paths[i].c_str(), false);
+        CHECK(handles[i] == (i << CDSTREAM_IMAGE_SHIFT));
+    }
+    CHECK(PortCdStreamOpenCount() == 5);
+    CHECK(!PortCdStreamIsOpen(1));
+
+    // Reopen evicted slot 1 and read across its end to verify zero-padded tail bytes.
+    std::vector<unsigned char> tailBuf(4 * CDSTREAM_SECTOR_SIZE, 0x55);
+    CHECK(CdStreamRead(0, &tailBuf[0], (unsigned int)handles[1] | 3u, 4) == 1);
+    CHECK(CdStreamSync(0) == 0);
+    CHECK(PortCdStreamIsOpen(1));
+
+    unsigned base = 3u * CDSTREAM_SECTOR_SIZE;
+    for (size_t i = 0; i < 2 * CDSTREAM_SECTOR_SIZE; i++) {
+        unsigned char expected = (unsigned char)((1 * 31 + (base + (unsigned)i) * 7) % 251);
+        if (tailBuf[i] != expected) {
+            CHECK(tailBuf[i] == expected);
+            break;
+        }
+    }
+    for (size_t i = 2 * CDSTREAM_SECTOR_SIZE; i < tailBuf.size(); i++) {
+        if (tailBuf[i] != 0) {
+            CHECK(tailBuf[i] == 0);
+            break;
+        }
+    }
+
+    // Confirm subsequent backward seek on the same reopened unbuffered handle reads cleanly.
+    std::vector<unsigned char> fullBuf(TAIL_ARCHIVE_SECTORS * CDSTREAM_SECTOR_SIZE, 0xaa);
+    CHECK(CdStreamRead(0, &fullBuf[0], (unsigned int)handles[1], TAIL_ARCHIVE_SECTORS) == 1);
+    CHECK(CdStreamSync(0) == 0);
+    CheckArchiveBytes(fullBuf, 1, 0);
+
+    CdStreamShutdown();
+    CheckFreed();
+
+    for (int i = 0; i < ARCHIVE_COUNT; i++)
+        remove(paths[i].c_str());
+    rmdir(dir.c_str());
+}
+
 }  // namespace
 
 int main()
@@ -699,6 +756,7 @@ int main()
     ChdirAfterOpen();
     SuspendAndResume();
     DelegatedImageZeroLru();
+    UnbufferedTailAndReopenReads();
     remove(imagePath.c_str());
     if (failures) {
         printf("%d failure(s)\n", failures);

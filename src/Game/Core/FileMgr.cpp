@@ -136,7 +136,7 @@ s_native CFileMgr::OpenFile(const char *pFilename, const char *pReadString)
     FILE *fp = fopen(pFilename, pReadString);
     if (!fp)
         snprintf(gUnopenedName, sizeof(gUnopenedName), "%s", pFilename ? pFilename : "");
-    // Buffer read-only binary files in 32 KiB chunks to reduce SD card read overhead.
+    // Buffer read-only binary files in 64 KiB chunks; text files buffer in gtasa_fopen.
     if (fp && pReadString[0] == 'r' && strchr(pReadString, 'b') && !strchr(pReadString, '+'))
         PortReadBuffered(fp);
     return FILE_HANDLE(fp);

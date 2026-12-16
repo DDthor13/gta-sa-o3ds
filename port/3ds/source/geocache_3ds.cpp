@@ -32,7 +32,8 @@ namespace {
 
 const int MAX_ARCHIVES = 8;
 const int MAX_MODELS = 20000;
-const uint32_t SCAN_CHUNK = 64;
+const uint32_t SCAN_CHUNK = 2048;
+const uint32_t SCAN_FALLBACK_CHUNK = 64;
 const size_t WORKER_STACK_BYTES = 32 * 1024;
 const int WORKER_PRIORITY = 0x34;
 const uint64_t PROGRESS_INTERVAL_MS = 5000;
@@ -325,12 +326,33 @@ void ScanCachedSlots()
             if (globalSlot < totalSlots)
                 slotToModel[globalSlot] = m;
         }
-        TexCache::PackSlot packSlots[SCAN_CHUNK];
-        int statuses[SCAN_CHUNK];
+        uint32_t maxSectionSlots = 0;
+        for (uint32_t s = 0; s < geoCache.sectionCount; s++) {
+            if (geoCache.sections[s].slotCount > maxSectionSlots)
+                maxSectionSlots = geoCache.sections[s].slotCount;
+        }
+        uint32_t wantChunk = maxSectionSlots < SCAN_CHUNK ? maxSectionSlots : SCAN_CHUNK;
+        TexCache::PackSlot *heapSlots = NULL;
+        int *heapStatuses = NULL;
+        if (wantChunk > SCAN_FALLBACK_CHUNK) {
+            heapSlots = (TexCache::PackSlot *)malloc((size_t)wantChunk * sizeof(TexCache::PackSlot));
+            heapStatuses = (int *)malloc((size_t)wantChunk * sizeof(int));
+            if (!heapSlots || !heapStatuses) {
+                free(heapSlots);
+                free(heapStatuses);
+                heapSlots = NULL;
+                heapStatuses = NULL;
+            }
+        }
+        TexCache::PackSlot fallbackSlots[SCAN_FALLBACK_CHUNK];
+        int fallbackStatuses[SCAN_FALLBACK_CHUNK];
+        TexCache::PackSlot *packSlots = heapSlots ? heapSlots : fallbackSlots;
+        int *statuses = heapStatuses ? heapStatuses : fallbackStatuses;
+        uint32_t chunkSize = heapSlots ? wantChunk : SCAN_FALLBACK_CHUNK;
         for (uint32_t s = 0; s < geoCache.sectionCount; s++) {
             const TexCache::PackSection &section = geoCache.sections[s];
-            for (uint32_t first = 0; first < section.slotCount; first += SCAN_CHUNK) {
-                uint32_t n = section.slotCount - first < SCAN_CHUNK ? section.slotCount - first : SCAN_CHUNK;
+            for (uint32_t first = 0; first < section.slotCount; first += chunkSize) {
+                uint32_t n = section.slotCount - first < chunkSize ? section.slotCount - first : chunkSize;
                 if (GeoCache::ReadSlots(cacheFile, geoCache, (int)s, first, n, packSlots, statuses) !=
                     GeoCache::REASON_OK)
                     break;
@@ -347,6 +369,8 @@ void ScanCachedSlots()
                 }
             }
         }
+        free(heapSlots);
+        free(heapStatuses);
         free(slotToModel);
         return;
     }

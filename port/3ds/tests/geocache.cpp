@@ -1057,6 +1057,122 @@ void TestCapturePauseGating()
     CHECK(!PortGeoCacheCaptureAllowed(true, true, false, false, true));
 }
 
+void TestBulkSlotScanAndUnbufferedOpen()
+{
+    const uint32_t TOTAL_SLOTS = 2600;
+    std::vector<uint8_t> dir(8 + TOTAL_SLOTS * 32, 0);
+    memcpy(&dir[0], "VER2", 4);
+    TexCache::Write32(&dir[0] + 4, TOTAL_SLOTS);
+    for (uint32_t i = 0; i < TOTAL_SLOTS; i++) {
+        uint8_t *entry = &dir[0] + 8 + i * 32;
+        TexCache::Write32(entry, 100u + i * 4u);
+        TexCache::Write16(entry + 4, (uint16_t)(1u + (i % 7u)));
+        char name[24];
+        snprintf(name, sizeof(name), "bulk_%04u.dff", (unsigned)i);
+        strncpy((char *)entry + 8, name, 23);
+    }
+
+    GeoCache::Archive archives[1] = {
+        {ARCHIVE, &dir[0], (uint32_t)dir.size()},
+    };
+    remove(CACHE_PATH);
+
+    FILE *file = NULL;
+    bool rebuilt = false;
+    GeoCache::Cache cache;
+    GeoCache::Init(&cache);
+    CHECK_REASON(GeoCache::OpenOrCreate(CACHE_PATH, archives, 1, TexCache::GENERATOR_CONSOLE, &cache, &file, &rebuilt),
+                 GeoCache::REASON_OK);
+    CHECK(rebuilt);
+    CHECK(file != NULL);
+    CHECK(cache.header.slotCount == TOTAL_SLOTS);
+
+    const uint32_t writtenIndices[] = {0u, 63u, 64u, 2047u, 2048u, 2599u};
+    const uint32_t writtenCount = (uint32_t)(sizeof(writtenIndices) / sizeof(writtenIndices[0]));
+    for (uint32_t w = 0; w < writtenCount; w++) {
+        uint32_t idx = writtenIndices[w];
+        Model model;
+        MakeModel(&model, (int)(w + 1));
+        TexCache::Buffer entry;
+        CHECK(Build(model, &entry));
+        char name[24];
+        snprintf(name, sizeof(name), "bulk_%04u.dff", (unsigned)idx);
+        CHECK_REASON(GeoCache::AppendEntry(file, &cache, 0, idx, name, 100u + idx * 4u, 1u + (idx % 7u),
+                                           entry.Data(), (uint32_t)entry.Size()),
+                     GeoCache::REASON_OK);
+    }
+    GeoCache::Release(&cache);
+    if (file)
+        fclose(file);
+
+    // Reopen through OpenOrCreate (unbuffered) and scan all 2600 slots across chunk boundaries.
+    rebuilt = true;
+    CHECK_REASON(GeoCache::OpenOrCreate(CACHE_PATH, archives, 1, TexCache::GENERATOR_CONSOLE, &cache, &file, &rebuilt),
+                 GeoCache::REASON_OK);
+    CHECK(!rebuilt);
+    CHECK(file != NULL);
+
+    std::vector<TexCache::PackSlot> slots(TOTAL_SLOTS);
+    std::vector<int> statuses(TOTAL_SLOTS, -1);
+    CHECK_REASON(GeoCache::ReadSlots(file, cache, 0, 0, 0, NULL, NULL), GeoCache::REASON_OK);
+    CHECK_REASON(GeoCache::ReadSlots(file, cache, 0, 0, TOTAL_SLOTS, &slots[0], &statuses[0]), GeoCache::REASON_OK);
+
+    for (uint32_t i = 0; i < TOTAL_SLOTS; i++) {
+        CHECK(statuses[i] == GeoCache::REASON_OK);
+        bool expectWritten = false;
+        for (uint32_t w = 0; w < writtenCount; w++) {
+            if (writtenIndices[w] == i)
+                expectWritten = true;
+        }
+        char expectedName[24];
+        snprintf(expectedName, sizeof(expectedName), "bulk_%04u.dff", (unsigned)i);
+        int checkReason = GeoCache::CheckSlot(slots[i], expectedName, 100u + i * 4u, 1u + (i % 7u));
+        if (expectWritten) {
+            CHECK(slots[i].state == TexCache::SLOT_CONVERTED);
+            CHECK_REASON(checkReason, GeoCache::REASON_OK);
+        } else {
+            CHECK(slots[i].state == TexCache::SLOT_EMPTY);
+            CHECK_REASON(checkReason, GeoCache::REASON_EMPTY);
+        }
+    }
+
+    // Read a slice straddling the 2048-slot bulk boundary and confirm lookup integrity.
+    TexCache::PackSlot sliceSlots[20];
+    int sliceStatuses[20];
+    CHECK_REASON(GeoCache::ReadSlots(file, cache, 0, 2040, 20, sliceSlots, sliceStatuses), GeoCache::REASON_OK);
+    CHECK(sliceStatuses[7] == GeoCache::REASON_OK && sliceSlots[7].state == TexCache::SLOT_CONVERTED);
+    CHECK(sliceStatuses[8] == GeoCache::REASON_OK && sliceSlots[8].state == TexCache::SLOT_CONVERTED);
+    CHECK(sliceStatuses[9] == GeoCache::REASON_OK && sliceSlots[9].state == TexCache::SLOT_EMPTY);
+
+    TexCache::Buffer lookedUp;
+    CHECK_REASON(GeoCache::Lookup(file, cache, ARCHIVE, 2047u, "bulk_2047.dff", 100u + 2047u * 4u, 1u + (2047u % 7u),
+                                  &lookedUp),
+                 GeoCache::REASON_OK);
+    CHECK_REASON(GeoCache::Lookup(file, cache, ARCHIVE, 2599u, "bulk_2599.dff", 100u + 2599u * 4u, 1u + (2599u % 7u),
+                                  &lookedUp),
+                 GeoCache::REASON_OK);
+
+    // Flip one byte inside slot 2048 and confirm bulk ReadSlots isolates that checksum error.
+    uint64_t badSlotOffset = (uint64_t)cache.header.slotTableSector * TexCache::SECTOR_BYTES +
+                             (uint64_t)2048u * TexCache::SLOT_BYTES + 12u;
+    CHECK(fseek(file, (long)badSlotOffset, SEEK_SET) == 0);
+    uint8_t byte = 0;
+    CHECK(fread(&byte, 1, 1, file) == 1);
+    byte ^= 0x40u;
+    CHECK(fseek(file, (long)badSlotOffset, SEEK_SET) == 0);
+    CHECK(fwrite(&byte, 1, 1, file) == 1);
+    CHECK(fflush(file) == 0);
+
+    CHECK_REASON(GeoCache::ReadSlots(file, cache, 0, 0, TOTAL_SLOTS, &slots[0], &statuses[0]), GeoCache::REASON_OK);
+    CHECK(statuses[2047] == GeoCache::REASON_OK && slots[2047].state == TexCache::SLOT_CONVERTED);
+    CHECK(statuses[2048] == GeoCache::REASON_SLOT_CHECKSUM);
+    CHECK(statuses[2599] == GeoCache::REASON_OK && slots[2599].state == TexCache::SLOT_CONVERTED);
+
+    GeoCache::Release(&cache);
+    if (file)
+        fclose(file);
+}
+
 }  // namespace
 
 int main()
@@ -1075,6 +1191,7 @@ int main()
     TestUnlinkCrossArchiveChains();
     TestWriteRingWraparoundFullAndInFlight();
     TestCapturePauseGating();
+    TestBulkSlotScanAndUnbufferedOpen();
     remove(CACHE_PATH);
     if (failures) {
         fprintf(stderr, "%d geocache check(s) failed\n", failures);

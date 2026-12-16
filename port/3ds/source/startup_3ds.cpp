@@ -12,7 +12,7 @@
 namespace {
 
 // Override stdio's default 1 KiB read buffer to reduce card IPC calls.
-const size_t READ_BUFFER_BYTES = 32 * 1024;
+const size_t READ_BUFFER_BYTES = 64 * 1024;
 // Buttons that skip the fades; not the touch screen
 const u32 SPLASH_SKIP_KEYS = KEY_A | KEY_B | KEY_X | KEY_Y | KEY_L | KEY_R | KEY_ZL | KEY_ZR | KEY_START |
                              KEY_SELECT | KEY_DUP | KEY_DDOWN | KEY_DLEFT | KEY_DRIGHT;
@@ -102,7 +102,7 @@ void PortReadBuffered(void *file)
         }
         // Seeks inside the buffer stay free
         // - setvbuf turns that off for a size not st_blksize
-        // - refills start on 32 KiB boundaries
+        // - refills start on 64 KiB boundaries
         stream->_flags = (stream->_flags & ~__SNPT) | __SOPT;
         stream->_blksize = READ_BUFFER_BYTES;
         slot.file = file;
