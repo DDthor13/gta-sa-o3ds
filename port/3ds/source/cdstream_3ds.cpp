@@ -46,7 +46,7 @@ const size_t READ_CHUNK_BYTES = 64 * 1024;
 const int AUDIO_YIELD_MAX_WAITS = 30;
 const s64 AUDIO_YIELD_STEP_NS = 1000000LL;
 #endif
-// Above the 0x30 main thread
+// Below audio stream decoding and above the 0x30 main thread.
 const int READER_PRIORITY = 0x2f;
 
 FILE *imageFiles[MAX_CDIMAGES];

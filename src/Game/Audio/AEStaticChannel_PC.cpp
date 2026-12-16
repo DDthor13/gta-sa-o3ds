@@ -339,7 +339,7 @@ void CAEStaticChannel::Stop()
     }
 
     if (m_pDirectSoundBuffer)
-        g_numSoundChannelsUsed--;
+        DecrementSoundChannelsUsed();
 
     if (m_pDirectSoundBuffer)
         m_pDirectSoundBuffer->Release();

@@ -16,6 +16,9 @@ static const u32 opendsp_cdc_size = sizeof(opendsp_cdc);
 #endif
 
 #include <math.h>
+#ifndef __3DS__
+#include <sched.h>
+#endif
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -958,6 +961,20 @@ unsigned int SnapshotBuffers(Buffer *snapshot[MAX_BUFFERS])
 
 class Device;
 Device *activeDevice;
+PortAudioMixerTickFn mixerTickCallback;
+void *mixerTickContext;
+volatile uint32_t mixerTickInFlight;
+
+void RunMixerTick()
+{
+    if (!__atomic_load_n(&mixerTickCallback, __ATOMIC_ACQUIRE))
+        return;
+    __atomic_add_fetch(&mixerTickInFlight, 1u, __ATOMIC_SEQ_CST);
+    PortAudioMixerTickFn tick = __atomic_load_n(&mixerTickCallback, __ATOMIC_SEQ_CST);
+    if (tick)
+        tick(__atomic_load_n(&mixerTickContext, __ATOMIC_RELAXED));
+    __atomic_sub_fetch(&mixerTickInFlight, 1u, __ATOMIC_RELEASE);
+}
 
 class Device : public IDirectSound8 {
     volatile LONG refs;
@@ -1010,6 +1027,7 @@ class Device : public IDirectSound8 {
             }
             if (!PortSuspendExiting()) {
                 unsigned long long start = PortThreadsNow();
+                RunMixerTick();
                 ServiceOutput();
                 PortThreadsBusy(PORT_THREAD_MIXER, start);
             }
@@ -1310,6 +1328,22 @@ void PortAudioResume()
 {
     if (activeDevice)
         activeDevice->ResumeMixer();
+}
+
+extern "C" void PortAudioSetMixerTickCallback(PortAudioMixerTickFn callback, void *context)
+{
+    __atomic_store_n(&mixerTickCallback, (PortAudioMixerTickFn)NULL, __ATOMIC_SEQ_CST);
+    // Wait until any in-flight mixer tick finishes before changing callback state.
+    while (__atomic_load_n(&mixerTickInFlight, __ATOMIC_SEQ_CST) != 0u) {
+#ifdef __3DS__
+        svcSleepThread(100000LL);
+#else
+        sched_yield();
+#endif
+    }
+    __atomic_store_n(&mixerTickContext, context, __ATOMIC_RELAXED);
+    if (callback)
+        __atomic_store_n(&mixerTickCallback, callback, __ATOMIC_RELEASE);
 }
 
 extern "C" bool PortAudioReuseStaticBuffer(IDirectSoundBuffer *buffer, LPCDSBUFFERDESC desc, int has3D)

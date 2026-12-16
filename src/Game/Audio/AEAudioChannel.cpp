@@ -56,7 +56,13 @@ CAEAudioChannel::CAEAudioChannel(IDirectSound *pDirectSound, UInt16 channelID, U
 CAEAudioChannel::~CAEAudioChannel()
 {
     if (m_pDirectSoundBuffer)
+    {
+#ifdef PLATFORM_3DS
+        __atomic_fetch_sub(&g_numSoundChannelsUsed, 1, __ATOMIC_RELAXED);
+#else
         g_numSoundChannelsUsed--;
+#endif
+    }
 
     if (m_pDirectSoundBuffer)
         m_pDirectSoundBuffer->Release();

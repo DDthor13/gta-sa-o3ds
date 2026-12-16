@@ -408,6 +408,36 @@ void TestStarvation()
     CHECK(!device.streamBuffer->playing);
 }
 
+class TestAudioChannel : public CAEAudioChannel {
+public:
+    TestAudioChannel(IDirectSound *device, IDirectSoundBuffer *buffer) : CAEAudioChannel(device, 1, 44100, 16)
+    {
+        m_pDirectSoundBuffer = buffer;
+    }
+    void Service() {}
+    Bool8 IsSoundPlaying() { return false; }
+    long int GetPlayTime() { return -1; }
+    long int GetLength() { return 0; }
+    void Play(Int16, Int8, float) {}
+    void SynchPlayback() {}
+    void Stop() {}
+};
+
+void TestChannelCountDecrement()
+{
+    g_numSoundChannelsUsed = 10;
+    MockDevice device;
+    {
+        TestAudioChannel empty(&device, NULL);
+    }
+    CHECK(g_numSoundChannelsUsed == 10);
+
+    {
+        TestAudioChannel active(&device, new MockBuffer(64, 44100));
+    }
+    CHECK(g_numSoundChannelsUsed == 9);
+}
+
 }  // namespace
 
 CAEStreamThread::CAEStreamThread() {}
@@ -456,6 +486,7 @@ int main()
     TestNextTrackRateSwitch();
     TestCursorAndPlayTime();
     TestStarvation();
+    TestChannelCountDecrement();
     if (failures) {
         printf("%d checks failed\n", failures);
         return 1;

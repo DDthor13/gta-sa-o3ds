@@ -16,9 +16,13 @@ bool new3ds = true;
 Result new3dsResult = 0;
 bool markerPresent;
 int markerReads;
-// threadCreate model: refuse core 2, refuse all
+// threadCreate model: refuse core 1, refuse core 2, refuse all
+bool refuseCore1;
 bool refuseCore2;
 bool refuseAll;
+int core1LimitCalls;
+uint32_t lastCore1LimitPercent;
+int core1LimitResult;
 int createCalls;
 int createCores[4];
 size_t createStacks[4];
@@ -45,6 +49,13 @@ int lockDepth;
 #define CHECK(condition) do { if (!(condition)) { printf("FAIL line %d: %s\n", __LINE__, #condition); failures++; } } while (0)
 
 void Entry(void *) {}
+
+int FakeCore1Limit(uint32_t percent)
+{
+    core1LimitCalls++;
+    lastCore1LimitPercent = percent;
+    return core1LimitResult;
+}
 
 void Reset()
 {
@@ -128,7 +139,7 @@ extern "C" Thread threadCreate(ThreadFunc, void *, size_t stack_size, int prio, 
         createDetached[createCalls] = detached;
     }
     createCalls++;
-    if (refuseAll || (refuseCore2 && core_id == 2))
+    if (refuseAll || (refuseCore1 && core_id == 1) || (refuseCore2 && core_id == 2))
         return NULL;
     return FAKE_THREAD;
 }
@@ -175,12 +186,16 @@ namespace {
 void OldConsole()
 {
     Reset();
+    core1LimitCalls = 0;
+    core1LimitResult = 0;
+    PortThreadsSetHostCore1Limit(FakeCore1Limit);
     new3ds = false;
     PortWorkerStackWatermark watermark;
     Thread thread = PortThreadCreate(PORT_THREAD_READER, Entry, NULL, 0x10000, 0x2f, false, &watermark);
     CHECK(thread == FAKE_THREAD);
     CHECK(createCalls == 1);
     CHECK(createCores[0] == 0);
+    CHECK(core1LimitCalls == 0);
     CHECK(prepareCalls == 0);
     CHECK(markerReads == 0);
     CHECK(PortThreadCore(PORT_THREAD_READER) == 0);
@@ -194,6 +209,7 @@ void OldConsole()
     PortThreadCreate(PORT_THREAD_READER, Entry, NULL, 0x10000, 0x2f, false, &watermark);
     CHECK(createCalls == 1);
     CHECK(createCores[0] == 0);
+    CHECK(core1LimitCalls == 0);
     CHECK(markerReads == 0);
     new3dsResult = 0;
 }
@@ -201,38 +217,146 @@ void OldConsole()
 void Granted()
 {
     Reset();
+    core1LimitCalls = 0;
+    lastCore1LimitPercent = 0;
+    core1LimitResult = 0;
+    PortThreadsSetHostCore1Limit(FakeCore1Limit);
     new3ds = true;
     PortWorkerStackWatermark watermark;
-    Thread thread = PortThreadCreate(PORT_THREAD_MIXER, Entry, &watermark, 0x4000, 0x2f, false, &watermark);
+    Thread thread = PortThreadCreate(PORT_THREAD_MIXER, Entry, &watermark, 0x4000, 0x2d, false, &watermark);
     CHECK(thread == FAKE_THREAD);
     CHECK(createCalls == 1);
     CHECK(createCores[0] == 2);
     CHECK(createStacks[0] == 0x4000);
-    CHECK(createPriorities[0] == 0x2f);
+    CHECK(createPriorities[0] == 0x2d);
     CHECK(!createDetached[0]);
+    CHECK(core1LimitCalls == 0);
     CHECK(prepareCalls == 0);
     CHECK(markerReads == 1);
     CHECK(PortThreadCore(PORT_THREAD_MIXER) == 2);
-    CHECK(strcmp(lastEvent, "thread: mixer on core 2 priority 0x2f") == 0);
+    CHECK(strcmp(lastEvent, "thread: mixer on core 2 priority 0x2d") == 0);
     CHECK(strcmp(screenText, "cores: mix 2 cd 0 ogg - sk -") == 0);
 
-    // A lower priority stays on core 2
+    // Reader requests Core 1 with 30% limit once on New 3DS.
     Reset();
-    PortThreadCreate(PORT_THREAD_STREAM, Entry, NULL, 0x20000, 0x31, true, &watermark);
-    CHECK(createCores[0] == 2);
+    thread = PortThreadCreate(PORT_THREAD_READER, Entry, NULL, 0x10000, 0x2f, false, &watermark);
+    CHECK(thread == FAKE_THREAD);
+    CHECK(createCalls == 1);
+    CHECK(createCores[0] == 1);
+    CHECK(createPriorities[0] == 0x2f);
+    CHECK(core1LimitCalls == 1);
+    CHECK(lastCore1LimitPercent == 30u);
+    CHECK(PortThreadCore(PORT_THREAD_READER) == 1);
+    CHECK(strcmp(lastEvent, "thread: reader on core 1 priority 0x2f") == 0);
+    CHECK(strcmp(screenText, "cores: mix 2 cd 1 ogg - sk -") == 0);
+
+    // Stream reuses the cached Core 1 grant without re-calling APT.
+    Reset();
+    thread = PortThreadCreate(PORT_THREAD_STREAM, Entry, NULL, 0x20000, 0x31, true, &watermark);
+    CHECK(thread == FAKE_THREAD);
+    CHECK(createCalls == 1);
+    CHECK(createCores[0] == 1);
     CHECK(createPriorities[0] == 0x31);
-    CHECK(strcmp(lastEvent, "thread: stream on core 2 priority 0x31") == 0);
-    // A higher one is kept on core 0
+    CHECK(core1LimitCalls == 1);
+    CHECK(PortThreadCore(PORT_THREAD_STREAM) == 1);
+    CHECK(strcmp(lastEvent, "thread: stream on core 1 priority 0x31") == 0);
+    CHECK(strcmp(screenText, "cores: mix 2 cd 1 ogg 1 sk -") == 0);
+
+    // A higher priority is kept on core 0 on Old 3DS.
     Reset();
     new3ds = false;
     PortThreadCreate(PORT_THREAD_STREAM, Entry, NULL, 0x20000, 0x28, true, &watermark);
+    CHECK(createCores[0] == 0);
     CHECK(createPriorities[0] == 0x28);
     new3ds = true;
+}
+
+void Core1Fallback()
+{
+    PortWorkerStackWatermark watermark;
+
+    // Limit denied: skip Core 1 creation and fall back cleanly to Core 2.
+    Reset();
+    core1LimitCalls = 0;
+    lastCore1LimitPercent = 0;
+    core1LimitResult = -1;
+    PortThreadsSetHostCore1Limit(FakeCore1Limit);
+    Thread thread = PortThreadCreate(PORT_THREAD_STREAM, Entry, NULL, 0x20000, 0x2e, true, &watermark);
+    CHECK(thread == FAKE_THREAD);
+    CHECK(core1LimitCalls == 1);
+    CHECK(lastCore1LimitPercent == 30u);
+    CHECK(createCalls == 1);
+    CHECK(createCores[0] == 2);
+    CHECK(createPriorities[0] == 0x2e);
+    CHECK(prepareCalls == 0);
+    CHECK(PortThreadCore(PORT_THREAD_STREAM) == 2);
+    CHECK(strcmp(lastEvent, "thread: stream on core 2 priority 0x2e, core 1 limit refused") == 0);
+
+    // Cached limit denial avoids retrying APT on subsequent Core 1 requests.
+    Reset();
+    thread = PortThreadCreate(PORT_THREAD_READER, Entry, NULL, 0x10000, 0x2f, false, &watermark);
+    CHECK(thread == FAKE_THREAD);
+    CHECK(core1LimitCalls == 1);
+    CHECK(createCalls == 1);
+    CHECK(createCores[0] == 2);
+    CHECK(PortThreadCore(PORT_THREAD_READER) == 2);
+    CHECK(strcmp(lastEvent, "thread: reader on core 2 priority 0x2f, core 1 limit refused") == 0);
+
+    // Limit granted but Core 1 threadCreate refused: re-arm watermark and retry on Core 2.
+    Reset();
+    core1LimitCalls = 0;
+    core1LimitResult = 0;
+    refuseCore1 = true;
+    PortThreadsSetHostCore1Limit(FakeCore1Limit);
+    thread = PortThreadCreate(PORT_THREAD_READER, Entry, NULL, 0x10000, 0x2f, false, &watermark);
+    CHECK(thread == FAKE_THREAD);
+    CHECK(core1LimitCalls == 1);
+    CHECK(createCalls == 2);
+    CHECK(createCores[0] == 1);
+    CHECK(createCores[1] == 2);
+    CHECK(createPriorities[1] == 0x2f);
+    CHECK(prepareCalls == 1);
+    CHECK(prepareAtCall == 1);
+    CHECK(prepareBytes == 0x10000);
+    CHECK(prepareWatermark == &watermark);
+    CHECK(PortThreadCore(PORT_THREAD_READER) == 2);
+    CHECK(strcmp(lastEvent, "thread: reader on core 2 priority 0x2f, core 1 refused") == 0);
+
+    // Without a watermark, retrying on Core 2 does not call prepare.
+    Reset();
+    thread = PortThreadCreate(PORT_THREAD_STREAM, Entry, NULL, 0x20000, 0x2e, true, NULL);
+    CHECK(thread == FAKE_THREAD);
+    CHECK(createCalls == 2);
+    CHECK(createCores[0] == 1);
+    CHECK(createCores[1] == 2);
+    CHECK(prepareCalls == 0);
+
+    // Both Core 1 and Core 2 refused: fall back to Core 0 with priority cap.
+    Reset();
+    refuseCore2 = true;
+    thread = PortThreadCreate(PORT_THREAD_STREAM, Entry, NULL, 0x20000, 0x31, true, &watermark);
+    CHECK(thread == FAKE_THREAD);
+    CHECK(createCalls == 3);
+    CHECK(createCores[0] == 1);
+    CHECK(createCores[1] == 2);
+    CHECK(createCores[2] == 0);
+    CHECK(createPriorities[0] == 0x31);
+    CHECK(createPriorities[1] == 0x31);
+    CHECK(createPriorities[2] == 0x2f);
+    CHECK(prepareCalls == 2);
+    CHECK(prepareAtCall == 2);
+    CHECK(PortThreadCore(PORT_THREAD_STREAM) == 0);
+    CHECK(strcmp(lastEvent, "thread: stream on core 0 priority 0x2f, core 2 refused") == 0);
+
+    refuseCore1 = false;
+    refuseCore2 = false;
 }
 
 void Refused()
 {
     Reset();
+    core1LimitResult = -1;
+    PortThreadsSetHostCore1Limit(FakeCore1Limit);
     refuseCore2 = true;
     PortWorkerStackWatermark watermark;
     Thread thread = PortThreadCreate(PORT_THREAD_STREAM, Entry, NULL, 0x20000, 0x31, true, &watermark);
@@ -260,20 +384,46 @@ void Refused()
     PortThreadCreate(PORT_THREAD_STREAM, Entry, NULL, 0x20000, 0x31, true, NULL);
     CHECK(createCalls == 2);
     CHECK(prepareCalls == 0);
+
+    // Mixer also falls back directly from Core 2 to Core 0 without touching Core 1.
+    Reset();
+    core1LimitCalls = 0;
+    core1LimitResult = 0;
+    PortThreadsSetHostCore1Limit(FakeCore1Limit);
+    thread = PortThreadCreate(PORT_THREAD_MIXER, Entry, NULL, 0x4000, 0x2d, false, &watermark);
+    CHECK(thread == FAKE_THREAD);
+    CHECK(core1LimitCalls == 0);
+    CHECK(createCalls == 2);
+    CHECK(createCores[0] == 2);
+    CHECK(createCores[1] == 0);
+    CHECK(PortThreadCore(PORT_THREAD_MIXER) == 0);
+
     refuseCore2 = false;
+    // Restore mixer on Core 2 and reader on Core 1 for subsequent tests.
+    Reset();
+    PortThreadCreate(PORT_THREAD_MIXER, Entry, NULL, 0x4000, 0x2d, false, &watermark);
+    PortThreadCreate(PORT_THREAD_READER, Entry, NULL, 0x10000, 0x2f, false, &watermark);
 }
 
 void Failed()
 {
     Reset();
+    core1LimitResult = 0;
+    PortThreadsSetHostCore1Limit(FakeCore1Limit);
     refuseAll = true;
     PortWorkerStackWatermark watermark;
     Thread thread = PortThreadCreate(PORT_THREAD_STREAM, Entry, NULL, 0x20000, 0x31, true, &watermark);
     CHECK(thread == NULL);
-    CHECK(createCalls == 2);
+    CHECK(createCalls == 3);
+    CHECK(createCores[0] == 1);
+    CHECK(createCores[1] == 2);
+    CHECK(createCores[2] == 0);
     CHECK(PortThreadCore(PORT_THREAD_STREAM) == -1);
     CHECK(strcmp(lastEvent, "thread: stream not started") == 0);
-    CHECK(strcmp(screenText, "cores: mix 2 cd 0 ogg - sk -") == 0);
+    CHECK(strcmp(screenText, "cores: mix 2 cd 1 ogg - sk -") == 0);
+    // Out-of-range thread ids fail cleanly without array indexing.
+    CHECK(PortThreadCreate(PORT_THREADS, Entry, NULL, 0x4000, 0x30, false, &watermark) == NULL);
+    CHECK(PortThreadCore(PORT_THREADS) == -1);
     refuseAll = false;
 }
 
@@ -297,7 +447,7 @@ void Core2Only()
     CHECK(createCores[0] == 2);
     CHECK(PortThreadCore(PORT_THREAD_SKIN) == -1);
     CHECK(strcmp(lastEvent, "thread: skin not started, core 2 refused") == 0);
-    CHECK(strcmp(screenText, "cores: mix 2 cd 0 ogg - sk -") == 0);
+    CHECK(strcmp(screenText, "cores: mix 2 cd 1 ogg - sk -") == 0);
     refuseCore2 = false;
 
     // Granted: core 2, priority kept
@@ -309,7 +459,7 @@ void Core2Only()
     CHECK(createPriorities[0] == 0x30);
     CHECK(PortThreadCore(PORT_THREAD_SKIN) == 2);
     CHECK(strcmp(lastEvent, "thread: skin on core 2 priority 0x30") == 0);
-    CHECK(strcmp(screenText, "cores: mix 2 cd 0 ogg - sk 2") == 0);
+    CHECK(strcmp(screenText, "cores: mix 2 cd 1 ogg - sk 2") == 0);
 }
 
 void Busy()
@@ -330,24 +480,26 @@ void Busy()
     start = PortThreadsNow();
     hostTick += SYSCLOCK_ARM11 / 250;
     PortThreadsBusy(PORT_THREAD_SKIN, start);
+    // Out-of-range id is safely ignored.
+    PortThreadsBusy(PORT_THREADS, start);
 
     lastReport[0] = '\0';
     PortThreadsInterval(SYSCLOCK_ARM11, false);
-    CHECK(strcmp(screenText, "cores: mix 2 cd 0 ogg - sk 2\nbusy %: mix 0.9 cd 0.1 ogg 0.0 sk 0.3") == 0);
+    CHECK(strcmp(screenText, "cores: mix 2 cd 1 ogg - sk 2\nbusy %: mix 0.9 cd 0.1 ogg 0.0 sk 0.3") == 0);
     CHECK(lastReport[0] == '\0');
 
     // Drained: the next interval starts at zero
     PortThreadsInterval(SYSCLOCK_ARM11, true);
-    CHECK(strcmp(screenText, "cores: mix 2 cd 0 ogg - sk 2\nbusy %: mix 0.0 cd 0.0 ogg 0.0 sk 0.0") == 0);
+    CHECK(strcmp(screenText, "cores: mix 2 cd 1 ogg - sk 2\nbusy %: mix 0.0 cd 0.0 ogg 0.0 sk 0.0") == 0);
     // Two seconds: per-second figures halve
-    CHECK(strcmp(lastReport, "threads: mixer core=2 busy=4999us/s wakes=1.0/s; reader core=0 busy=999us/s "
+    CHECK(strcmp(lastReport, "threads: mixer core=2 busy=4999us/s wakes=1.0/s; reader core=1 busy=999us/s "
                              "wakes=0.5/s; stream core=-1 busy=0us/s wakes=0.0/s; skin core=2 busy=1999us/s "
                              "wakes=0.5/s") == 0);
 
     // The log sums restart after a log line
     lastReport[0] = '\0';
     PortThreadsInterval(SYSCLOCK_ARM11, true);
-    CHECK(strcmp(lastReport, "threads: mixer core=2 busy=0us/s wakes=0.0/s; reader core=0 busy=0us/s "
+    CHECK(strcmp(lastReport, "threads: mixer core=2 busy=0us/s wakes=0.0/s; reader core=1 busy=0us/s "
                              "wakes=0.0/s; stream core=-1 busy=0us/s wakes=0.0/s; skin core=2 busy=0us/s "
                              "wakes=0.0/s") == 0);
 }
@@ -457,6 +609,9 @@ void FreeAfterEnd()
 void Marker()
 {
     Reset();
+    core1LimitCalls = 0;
+    core1LimitResult = 0;
+    PortThreadsSetHostCore1Limit(FakeCore1Limit);
     new3ds = true;
     markerPresent = true;
     PortWorkerStackWatermark watermark;
@@ -468,6 +623,7 @@ void Marker()
     CHECK(strcmp(lastEvent, "thread: mixer on core 0 priority 0x2f, core0-only test switch") == 0);
     PortThreadCreate(PORT_THREAD_READER, Entry, NULL, 0x10000, 0x2f, false, &watermark);
     CHECK(createCores[1] == 0);
+    CHECK(core1LimitCalls == 0);
     CHECK(markerReads == 1);
     // Verify core0-only marker prevents core-2-only skinning worker creation
     CHECK(PortThreadCreateCore2Only(PORT_THREAD_SKIN, Entry, NULL, 0x4000, 0x30, false, &watermark) == NULL);
@@ -485,6 +641,7 @@ int main(int argc, char **argv)
     } else {
         OldConsole();
         Granted();
+        Core1Fallback();
         Refused();
         Failed();
         Core2Only();

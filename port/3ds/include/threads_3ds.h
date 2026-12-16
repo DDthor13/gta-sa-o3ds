@@ -8,7 +8,7 @@ struct PortWorkerStackWatermark;
 // libctru's Thread is a struct Thread_tag pointer
 struct Thread_tag;
 
-// Port worker threads scheduled on core 2 with per-thread busy-time accounting.
+// Port worker threads scheduled across cores 1 and 2 with per-thread busy-time accounting.
 enum PortThread {
     PORT_THREAD_MIXER,
     PORT_THREAD_READER,
@@ -18,12 +18,13 @@ enum PortThread {
     PORT_THREADS
 };
 
-// Main thread: threadCreate on core 2, else core 0
-// - core 2 only on a New 3DS
-// - core 0 when core 2 is refused
+// Main thread: places I/O workers on core 1, mixer on core 2, with fallback:
+// - core 1 requests a 30% app CPU time limit once on New 3DS
+// - reader and stream fall back from core 1 to core 2, then core 0
+// - mixer falls back from core 2 to core 0
 // - on core 0 at most priority 0x2f
-// - the user/core0-only marker skips core 2
-// - re-arms the stack watermark for the retry
+// - the user/core0-only marker skips cores 1 and 2
+// - re-arms the stack watermark before each retry
 // - logs and shows the core it got
 struct Thread_tag *PortThreadCreate(PortThread which, void (*entry)(void *), void *argument, size_t stackBytes,
                                     int priority, bool detached, PortWorkerStackWatermark *watermark);
@@ -33,6 +34,21 @@ struct Thread_tag *PortThreadCreateCore2Only(PortThread which, void (*entry)(voi
                                              PortWorkerStackWatermark *watermark);
 // Core the thread runs on, -1 before creation
 int PortThreadCore(PortThread which);
+
+typedef void (*PortAudioMixerTickFn)(void *context);
+#ifdef __cplusplus
+extern "C" {
+#endif
+// Register or clear the callback invoked on each mixer service wake.
+void PortAudioSetMixerTickCallback(PortAudioMixerTickFn callback, void *context);
+#ifdef __cplusplus
+}
+#endif
+
+#ifndef __3DS__
+// Install a host-test hook overriding Core 1 limit requests and reset state.
+void PortThreadsSetHostCore1Limit(int (*hook)(uint32_t percent));
+#endif
 
 // Enqueue a finished non-detached thread for deferred freeing by another thread:
 // - avoids libctru's detached exit freeing its own active stack

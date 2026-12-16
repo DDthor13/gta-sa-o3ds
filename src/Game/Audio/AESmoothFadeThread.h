@@ -49,7 +49,7 @@ class CAESmoothFadeThread
     UInt32 m_currentTime;
     bool m_bSmoothFadesDisabled;
     int m_nSmoothFades;
-#if defined(PLATFORM_3DS) || defined(PLATFORM_LINUX)
+#if defined(PLATFORM_LINUX) && !defined(PLATFORM_3DS)
     HANDLE m_wakeSemaphore;
 #endif
 
@@ -68,11 +68,18 @@ public:
     void SetSmoothFadeLimit(int nSmoothFades) { m_nSmoothFades = nSmoothFades; }
     // libGTASA's DWARF declares this (AESmoothFadeThread.h:88); no libGTASA unit defines it
     uint64 GetTimeInMilliseconds();
+#ifdef PLATFORM_3DS
+    void PortTickFromMixer();
+    void PortShiftActiveFadeTimes(UInt32 pauseDelta, UInt32 resumedAt);
+#endif
 
 private:
     void InitialiseRequestSlots();
+#ifndef PLATFORM_3DS
     static DWORD SmoothFadeProc(LPVOID param);
+#endif
     bool Service();
+    bool ServiceLocked();
 };
 
 extern CAESmoothFadeThread AESmoothFadeThread;

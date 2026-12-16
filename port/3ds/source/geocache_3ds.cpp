@@ -627,10 +627,15 @@ void PortGeoCacheDirectoriesLoaded()
         return;
     }
     workerStackReserved = true;
-    int core = PortThreadCore(PORT_THREAD_READER) == 2 ? 2 : -2;
+    int readerCore = PortThreadCore(PORT_THREAD_READER);
+    int core = (readerCore == 1 || readerCore == 2) ? readerCore : -2;
     LightLock_Lock(&workerGate);
     PortMemoryWorkerStackPrepare(&workerWatermark, WORKER_STACK_BYTES);
     workerThread = threadCreate(WorkerMain, NULL, WORKER_STACK_BYTES, WORKER_PRIORITY, core, false);
+    if (!workerThread && core == 1) {
+        PortMemoryWorkerStackPrepare(&workerWatermark, WORKER_STACK_BYTES);
+        workerThread = threadCreate(WorkerMain, NULL, WORKER_STACK_BYTES, WORKER_PRIORITY, 2, false);
+    }
     if (!workerThread && core != -2) {
         PortMemoryWorkerStackPrepare(&workerWatermark, WORKER_STACK_BYTES);
         workerThread = threadCreate(WorkerMain, NULL, WORKER_STACK_BYTES, WORKER_PRIORITY, -2, false);

@@ -12,6 +12,9 @@
 
 namespace {
 
+// System core shared under the application CPU time limit.
+const int CORE_1 = 1;
+const u32 CORE_1_CPU_LIMIT = 30;
 // Second application core of a New 3DS
 const int CORE_2 = 2;
 // Core 0 cap: above the polling 0x30 main thread
@@ -23,12 +26,36 @@ const char *const LABELS[PORT_THREADS] = {"mix", "cd", "ogg", "sk"};
 int cores[PORT_THREADS] = {-1, -1, -1, -1};
 // Marker state: 0 unread, 1 absent, 2 present
 int core0Marker;
+// Core 1 time-limit state: 0 unrequested, 1 denied, 2 granted.
+int core1LimitState;
+#ifndef __3DS__
+int (*hostCore1LimitHook)(uint32_t percent);
+#endif
 
 bool Core0Forced()
 {
     if (!core0Marker)
         core0Marker = PortTestCore0Requested() ? 2 : 1;
     return core0Marker == 2;
+}
+
+bool PrefersCore1(PortThread which)
+{
+    return which == PORT_THREAD_READER || which == PORT_THREAD_STREAM;
+}
+
+bool RequestCore1Limit()
+{
+    if (core1LimitState)
+        return core1LimitState == 2;
+    Result result;
+#ifdef __3DS__
+    result = APT_SetAppCpuTimeLimit(CORE_1_CPU_LIMIT);
+#else
+    result = hostCore1LimitHook ? (Result)hostCore1LimitHook(CORE_1_CPU_LIMIT) : -1;
+#endif
+    core1LimitState = R_SUCCEEDED(result) ? 2 : 1;
+    return core1LimitState == 2;
 }
 
 // Cores row, then the busy row if given
@@ -47,11 +74,14 @@ void Show(const char *busy)
     PortDiagScreenThreads(text);
 }
 
-// core0: retry on core 0 when core 2 fails
+// Try core 1 when requested, fall back to core 2, then optionally core 0.
 Thread Create(PortThread which, ThreadFunc entry, void *argument, size_t stackBytes, int priority, bool detached,
-              PortWorkerStackWatermark *watermark, bool core0)
+              PortWorkerStackWatermark *watermark, bool allowCore1, bool allowCore0)
 {
-    // Why core 2 was not used
+    if ((unsigned)which >= (unsigned)PORT_THREADS)
+        return NULL;
+
+    // Why the preferred off-main core was not used.
     const char *reason = NULL;
     bool new3ds = false;
     if (R_FAILED(APT_CheckNew3DS(&new3ds)) || !new3ds)
@@ -60,17 +90,35 @@ Thread Create(PortThread which, ThreadFunc entry, void *argument, size_t stackBy
         reason = "core0-only test switch";
 
     Thread thread = NULL;
+    int core = CORE_2;
     if (!reason) {
-        thread = threadCreate(entry, argument, stackBytes, priority, CORE_2, detached);
+        if (allowCore1) {
+            if (RequestCore1Limit()) {
+                thread = threadCreate(entry, argument, stackBytes, priority, CORE_1, detached);
+                if (thread) {
+                    core = CORE_1;
+                } else {
+                    reason = "core 1 refused";
+                    // Each failed try consumes the pending stack paint request.
+                    if (watermark)
+                        PortMemoryWorkerStackPrepare(watermark, stackBytes);
+                }
+            } else {
+                reason = "core 1 limit refused";
+            }
+        }
         if (!thread) {
-            reason = "core 2 refused";
-            // The failed try consumed the paint request
-            if (watermark)
-                PortMemoryWorkerStackPrepare(watermark, stackBytes);
+            thread = threadCreate(entry, argument, stackBytes, priority, CORE_2, detached);
+            if (thread) {
+                core = CORE_2;
+            } else {
+                reason = "core 2 refused";
+                if (watermark)
+                    PortMemoryWorkerStackPrepare(watermark, stackBytes);
+            }
         }
     }
-    int core = CORE_2;
-    if (!thread && core0) {
+    if (!thread && allowCore0) {
         core = 0;
         if (priority > CORE_0_PRIORITY)
             priority = CORE_0_PRIORITY;
@@ -78,14 +126,14 @@ Thread Create(PortThread which, ThreadFunc entry, void *argument, size_t stackBy
     }
 
     char detail[96];
-    if (!thread && !core0 && reason)
+    if (!thread && !allowCore0 && reason)
         snprintf(detail, sizeof(detail), "%s not started, %s", NAMES[which], reason);
     else if (!thread)
         snprintf(detail, sizeof(detail), "%s not started", NAMES[which]);
     else if (reason)
-        snprintf(detail, sizeof(detail), "%s on core 0 priority 0x%x, %s", NAMES[which], priority, reason);
+        snprintf(detail, sizeof(detail), "%s on core %d priority 0x%x, %s", NAMES[which], core, priority, reason);
     else
-        snprintf(detail, sizeof(detail), "%s on core 2 priority 0x%x", NAMES[which], priority);
+        snprintf(detail, sizeof(detail), "%s on core %d priority 0x%x", NAMES[which], core, priority);
     cores[which] = thread ? core : -1;
     PortDiagEvent("thread", detail);
     Show(NULL);
@@ -97,19 +145,29 @@ Thread Create(PortThread which, ThreadFunc entry, void *argument, size_t stackBy
 Thread PortThreadCreate(PortThread which, ThreadFunc entry, void *argument, size_t stackBytes, int priority,
                         bool detached, PortWorkerStackWatermark *watermark)
 {
-    return Create(which, entry, argument, stackBytes, priority, detached, watermark, true);
+    return Create(which, entry, argument, stackBytes, priority, detached, watermark, PrefersCore1(which), true);
 }
 
 Thread PortThreadCreateCore2Only(PortThread which, ThreadFunc entry, void *argument, size_t stackBytes, int priority,
                                  bool detached, PortWorkerStackWatermark *watermark)
 {
-    return Create(which, entry, argument, stackBytes, priority, detached, watermark, false);
+    return Create(which, entry, argument, stackBytes, priority, detached, watermark, false, false);
 }
 
 int PortThreadCore(PortThread which)
 {
+    if ((unsigned)which >= (unsigned)PORT_THREADS)
+        return -1;
     return cores[which];
 }
+
+#ifndef __3DS__
+void PortThreadsSetHostCore1Limit(int (*hook)(uint32_t percent))
+{
+    hostCore1LimitHook = hook;
+    core1LimitState = 0;
+}
+#endif
 
 namespace {
 
@@ -220,6 +278,8 @@ unsigned long long PortThreadsNow()
 
 void PortThreadsBusy(PortThread which, unsigned long long start)
 {
+    if ((unsigned)which >= (unsigned)PORT_THREADS)
+        return;
     __sync_fetch_and_add(&threadStats[which].busyUs, (unsigned)TicksToUs(svcGetSystemTick() - start));
     __sync_fetch_and_add(&threadStats[which].wakes, 1u);
 }

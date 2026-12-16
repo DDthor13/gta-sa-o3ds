@@ -7,15 +7,46 @@
 #ifdef PLATFORM_3DS
 #include <3ds.h>
 #include "suspend_3ds.h"
-#include "win32_threads_3ds.h"
-static LightEvent s_fadePausedEvent;
-static LightEvent s_fadeResumeEvent;
-static bool s_fadeEventsReady = false;
-static volatile bool s_fadePauseRequested = false;
-static volatile uint32_t s_fadePauseEpoch = 0;
-static volatile uint32_t s_fadePausedEpoch = 0;
-static volatile bool s_fadeRunning = false;
-static HANDLE s_fadeWakeSemaphore = NULL;
+#include "threads_3ds.h"
+
+static LightLock s_fadeRequestsLock;
+static volatile bool s_fadePaused = false;
+static UInt32 s_fadePausedAt = 0;
+static bool s_fadeHasServiced = false;
+static UInt32 s_fadeLastServiceMs = 0;
+static CAESmoothFadeThread *s_fadeInstance = NULL;
+static const UInt32 FADE_TICK_INTERVAL_MS = 10;
+
+static inline void InitFadeRequestsLock()
+{
+    LightLock_Init(&s_fadeRequestsLock);
+}
+
+static inline void LockFadeRequests()
+{
+    LightLock_Lock(&s_fadeRequestsLock);
+}
+
+static inline bool TryLockFadeRequests()
+{
+#ifdef __3DS__
+    return LightLock_TryLock(&s_fadeRequestsLock) == 0;
+#else
+    LightLock_Lock(&s_fadeRequestsLock);
+    return true;
+#endif
+}
+
+static inline void UnlockFadeRequests()
+{
+    LightLock_Unlock(&s_fadeRequestsLock);
+}
+
+static void SmoothFadeMixerTick(void *context)
+{
+    if (context)
+        static_cast<CAESmoothFadeThread *>(context)->PortTickFromMixer();
+}
 
 static inline void IncrementSoundChannelsUsed()
 {
@@ -61,7 +92,24 @@ static inline void DecrementSoundChannelsUsed() { g_numSoundChannelsUsed--; }
 // - two threads' requests could take the same free slot, one overwriting the other (its AddRef leaked).
 // The fade thread's pass and every look at the requests now hold this lock, taken for microseconds. It's set up with
 // the object, as SetBufferVolume is called before Initialise
+#ifndef PLATFORM_3DS
 static CRITICAL_SECTION FadeRequestsLock;
+
+static inline void InitFadeRequestsLock()
+{
+    InitializeCriticalSection(&FadeRequestsLock);
+}
+
+static inline void LockFadeRequests()
+{
+    EnterCriticalSection(&FadeRequestsLock);
+}
+
+static inline void UnlockFadeRequests()
+{
+    LeaveCriticalSection(&FadeRequestsLock);
+}
+#endif
 static int sActiveFadeCount;
 static int sNonIdleFadeCount;
 static uint64_t sActiveFadeMask;
@@ -125,13 +173,13 @@ CAESmoothFadeThread::CAESmoothFadeThread()
       m_bActive(false),
       m_numRequests(0),
       m_lastRequest(0)
-#if defined(PLATFORM_3DS) || defined(PLATFORM_LINUX)
+#if defined(PLATFORM_LINUX) && !defined(PLATFORM_3DS)
       , m_wakeSemaphore(NULL)
 #endif
 {
     m_currentTime = 0;
     m_nSmoothFades = 0;
-    InitializeCriticalSection(&FadeRequestsLock);
+    InitFadeRequestsLock();
     sActiveFadeMask = 0;
     sNonIdleFadeMask = 0;
     StoreFadeCount(&sActiveFadeCount, 0);
@@ -141,9 +189,12 @@ CAESmoothFadeThread::CAESmoothFadeThread()
 CAESmoothFadeThread::~CAESmoothFadeThread()
 {
 #ifdef PLATFORM_3DS
-    __atomic_store_n(&s_fadeWakeSemaphore, (HANDLE)NULL, __ATOMIC_RELEASE);
-#endif
-#if defined(PLATFORM_3DS) || defined(PLATFORM_LINUX)
+    if (s_fadeInstance == this)
+    {
+        PortAudioSetMixerTickCallback(NULL, NULL);
+        s_fadeInstance = NULL;
+    }
+#elif defined(PLATFORM_LINUX)
     if (m_wakeSemaphore)
     {
         CloseHandle(m_wakeSemaphore);
@@ -154,7 +205,7 @@ CAESmoothFadeThread::~CAESmoothFadeThread()
 
 void CAESmoothFadeThread::InitialiseRequestSlots()
 {
-    EnterCriticalSection(&FadeRequestsLock);
+    LockFadeRequests();
     for (int i = 0; i < MAX_SMOOTH_FADE_REQUESTS; i++)
     {
         m_fadeRequests[i].state = AE_FADE_STATE_IDLE;
@@ -164,27 +215,28 @@ void CAESmoothFadeThread::InitialiseRequestSlots()
     sNonIdleFadeMask = 0;
     StoreFadeCount(&sActiveFadeCount, 0);
     StoreFadeCount(&sNonIdleFadeCount, 0);
-    LeaveCriticalSection(&FadeRequestsLock);
+    UnlockFadeRequests();
 }
 
 void CAESmoothFadeThread::Start()
 {
     StoreFadeActive(&m_bActive, true);
 #ifdef PLATFORM_3DS
-    __atomic_store_n(&s_fadeRunning, true, __ATOMIC_RELEASE);
-#endif
+    s_fadeInstance = this;
+    s_fadeHasServiced = false;
+    PortAudioSetMixerTickCallback(SmoothFadeMixerTick, this);
+#else
     ResumeThread(m_Thread);
+#endif
 }
 
 void CAESmoothFadeThread::Stop()
 {
     StoreFadeActive(&m_bActive, false);
 #ifdef PLATFORM_3DS
-    __atomic_store_n(&s_fadePauseRequested, false, __ATOMIC_RELEASE);
-    if (s_fadeEventsReady)
-        LightEvent_Signal(&s_fadeResumeEvent);
-#endif
-#if defined(PLATFORM_3DS) || defined(PLATFORM_LINUX)
+    __atomic_store_n(&s_fadePaused, false, __ATOMIC_RELEASE);
+    PortAudioSetMixerTickCallback(NULL, NULL);
+#elif defined(PLATFORM_LINUX)
     if (m_wakeSemaphore)
         ReleaseSemaphore(m_wakeSemaphore, 1, NULL);
 #endif
@@ -192,22 +244,24 @@ void CAESmoothFadeThread::Stop()
 
 void CAESmoothFadeThread::WaitForExit()
 {
+#ifdef PLATFORM_3DS
+    StoreFadeActive(&m_bActive, false);
+    PortAudioSetMixerTickCallback(NULL, NULL);
+    s_fadeInstance = NULL;
+#else
     if (m_Thread && m_Thread != INVALID_HANDLE_VALUE)
     {
         WaitForSingleObject(m_Thread, INFINITE);
         CloseHandle(m_Thread);
         m_Thread = INVALID_HANDLE_VALUE;
     }
-#ifdef PLATFORM_3DS
-    __atomic_store_n(&s_fadeRunning, false, __ATOMIC_RELEASE);
-    __atomic_store_n(&s_fadeWakeSemaphore, (HANDLE)NULL, __ATOMIC_RELEASE);
-#endif
-#if defined(PLATFORM_3DS) || defined(PLATFORM_LINUX)
+#ifdef PLATFORM_LINUX
     if (m_wakeSemaphore)
     {
         CloseHandle(m_wakeSemaphore);
         m_wakeSemaphore = NULL;
     }
+#endif
 #endif
     m_bInitialised = false;
 }
@@ -217,7 +271,7 @@ void CAESmoothFadeThread::CancelFade(IDirectSoundBuffer *oalSource)
     if (m_bSmoothFadesDisabled)
         return;
 
-    EnterCriticalSection(&FadeRequestsLock);
+    LockFadeRequests();
     uint64_t active = sActiveFadeMask;
     while (active)
     {
@@ -230,7 +284,7 @@ void CAESmoothFadeThread::CancelFade(IDirectSoundBuffer *oalSource)
             StoreFadeCount(&sActiveFadeCount, sActiveFadeCount - 1);
         }
     }
-    LeaveCriticalSection(&FadeRequestsLock);
+    UnlockFadeRequests();
 }
 
 // volDiff's difference is bracketed: without the brackets cl stores it right after the switch's first compare, where
@@ -263,7 +317,7 @@ bool CAESmoothFadeThread::RequestFade(IDirectSoundBuffer *oalSource, float finis
         return true;
     }
 
-    EnterCriticalSection(&FadeRequestsLock);
+    LockFadeRequests();
     // Refresh timestamp when waking from idle so new fades keep full duration.
     if (!sActiveFadeMask)
         m_currentTime = (UInt32)CAEAudioUtility::GetCurrentTimeInMilliseconds();
@@ -312,7 +366,7 @@ bool CAESmoothFadeThread::RequestFade(IDirectSoundBuffer *oalSource, float finis
         {
             if (m_fadeRequests[slot].shouldStop)
             {
-                LeaveCriticalSection(&FadeRequestsLock);
+                UnlockFadeRequests();
                 return true;
             }
         }
@@ -361,8 +415,8 @@ bool CAESmoothFadeThread::RequestFade(IDirectSoundBuffer *oalSource, float finis
         }
     }
 
-    LeaveCriticalSection(&FadeRequestsLock);
-#if defined(PLATFORM_3DS) || defined(PLATFORM_LINUX)
+    UnlockFadeRequests();
+#if defined(PLATFORM_LINUX) && !defined(PLATFORM_3DS)
     if (foundSlot && m_wakeSemaphore)
         ReleaseSemaphore(m_wakeSemaphore, 1, NULL);
 #endif
@@ -371,7 +425,7 @@ bool CAESmoothFadeThread::RequestFade(IDirectSoundBuffer *oalSource, float finis
 
 void CAESmoothFadeThread::SetBufferVolume(IDirectSoundBuffer *oalSource, float volume)
 {
-    EnterCriticalSection(&FadeRequestsLock);
+    LockFadeRequests();
     if (!m_bSmoothFadesDisabled && sActiveFadeMask)
     {
         uint64_t active = sActiveFadeMask;
@@ -384,7 +438,7 @@ void CAESmoothFadeThread::SetBufferVolume(IDirectSoundBuffer *oalSource, float v
                 if (m_fadeRequests[i].shouldStop || volume == m_fadeRequests[i].finishVol ||
                     CMaths::Eq(m_fadeRequests[i].finishVol, volume, 0.01f))
                 {
-                    LeaveCriticalSection(&FadeRequestsLock);
+                    UnlockFadeRequests();
                     return;
                 }
 
@@ -397,23 +451,16 @@ void CAESmoothFadeThread::SetBufferVolume(IDirectSoundBuffer *oalSource, float v
     }
 
     oalSource->SetVolume((LONG)(volume * 100.0f));
-    LeaveCriticalSection(&FadeRequestsLock);
+    UnlockFadeRequests();
 }
 
-bool CAESmoothFadeThread::Service()
+bool CAESmoothFadeThread::ServiceLocked()
 {
     float currentVol;
     LONG volume = 0;
 
-    if (LoadFadeCount(&sNonIdleFadeCount) == 0)
-        return false;
-
-    EnterCriticalSection(&FadeRequestsLock);
     if (!sNonIdleFadeMask)
-    {
-        LeaveCriticalSection(&FadeRequestsLock);
         return false;
-    }
 
     m_currentTime = (UInt32)CAEAudioUtility::GetCurrentTimeInMilliseconds();
 
@@ -491,59 +538,76 @@ bool CAESmoothFadeThread::Service()
             StoreFadeCount(&sNonIdleFadeCount, sNonIdleFadeCount - 1);
         }
     }
-    bool hasActive = (sActiveFadeMask != 0);
-    LeaveCriticalSection(&FadeRequestsLock);
+    return (sActiveFadeMask != 0);
+}
+
+bool CAESmoothFadeThread::Service()
+{
+    if (LoadFadeCount(&sNonIdleFadeCount) == 0)
+        return false;
+
+    LockFadeRequests();
+    bool hasActive = ServiceLocked();
+    UnlockFadeRequests();
     return hasActive;
 }
 
+#ifdef PLATFORM_3DS
+void CAESmoothFadeThread::PortTickFromMixer()
+{
+    if (!LoadFadeActive(&m_bActive) || __atomic_load_n(&s_fadePaused, __ATOMIC_ACQUIRE) || PortSuspendExiting())
+        return;
+    if (LoadFadeCount(&sNonIdleFadeCount) == 0)
+    {
+        s_fadeHasServiced = false;
+        return;
+    }
+    UInt32 now = (UInt32)CAEAudioUtility::GetCurrentTimeInMilliseconds();
+    if (s_fadeHasServiced && (UInt32)(now - s_fadeLastServiceMs) < FADE_TICK_INTERVAL_MS)
+        return;
+    // Skip this wake instead of stalling the high-priority audio mixer on contention.
+    if (!TryLockFadeRequests())
+        return;
+    if (!LoadFadeActive(&m_bActive) || __atomic_load_n(&s_fadePaused, __ATOMIC_ACQUIRE) || PortSuspendExiting())
+    {
+        UnlockFadeRequests();
+        return;
+    }
+    bool hasActive = ServiceLocked();
+    UInt32 servicedAt = m_currentTime;
+    UnlockFadeRequests();
+    if (hasActive)
+    {
+        s_fadeLastServiceMs = servicedAt;
+        s_fadeHasServiced = true;
+    }
+    else
+    {
+        s_fadeHasServiced = false;
+    }
+}
+
+void CAESmoothFadeThread::PortShiftActiveFadeTimes(UInt32 pauseDelta, UInt32 resumedAt)
+{
+    uint64_t active = sActiveFadeMask;
+    while (active)
+    {
+        int i = FirstSetFadeBit(active);
+        active &= active - 1;
+        if (m_fadeRequests[i].state == AE_FADE_STATE_ACTIVE)
+            m_fadeRequests[i].timeRequested += pauseDelta;
+    }
+    m_currentTime = resumedAt;
+}
+#else
 DWORD CAESmoothFadeThread::SmoothFadeProc(LPVOID param)
 {
     // the thread's parameter is the object (the DWARF's name for it)
     CAESmoothFadeThread *_this = (CAESmoothFadeThread *)param;
 
-#if defined(PLATFORM_3DS) || defined(PLATFORM_LINUX)
+#ifdef PLATFORM_LINUX
     while (LoadFadeActive(&_this->m_bActive))
     {
-#ifdef PLATFORM_3DS
-        if (__atomic_load_n(&s_fadePauseRequested, __ATOMIC_ACQUIRE))
-        {
-            UInt32 pausedAt = (UInt32)CAEAudioUtility::GetCurrentTimeInMilliseconds();
-            while (__atomic_load_n(&s_fadePauseRequested, __ATOMIC_ACQUIRE) &&
-                   LoadFadeActive(&_this->m_bActive))
-            {
-                uint32_t epoch = __atomic_load_n(&s_fadePauseEpoch, __ATOMIC_ACQUIRE);
-                if (__atomic_load_n(&s_fadePausedEpoch, __ATOMIC_RELAXED) != epoch)
-                {
-                    __atomic_store_n(&s_fadePausedEpoch, epoch, __ATOMIC_RELEASE);
-                    LightEvent_Signal(&s_fadePausedEvent);
-                }
-                LightEvent_Wait(&s_fadeResumeEvent);
-            }
-            if (!LoadFadeActive(&_this->m_bActive))
-                break;
-            if (PortSuspendExiting())
-                continue;
-            if (__atomic_load_n(&s_fadePauseRequested, __ATOMIC_ACQUIRE))
-                continue;
-            // Shift active fade start times forward so HOME pauses do not snap fades.
-            UInt32 resumedAt = (UInt32)CAEAudioUtility::GetCurrentTimeInMilliseconds();
-            UInt32 pauseDelta = resumedAt - pausedAt;
-            if (pauseDelta > 0 && LoadFadeCount(&sActiveFadeCount) > 0)
-            {
-                EnterCriticalSection(&FadeRequestsLock);
-                uint64_t active = sActiveFadeMask;
-                while (active)
-                {
-                    int i = FirstSetFadeBit(active);
-                    active &= active - 1;
-                    if (_this->m_fadeRequests[i].state == AE_FADE_STATE_ACTIVE)
-                        _this->m_fadeRequests[i].timeRequested += pauseDelta;
-                }
-                _this->m_currentTime = resumedAt;
-                LeaveCriticalSection(&FadeRequestsLock);
-            }
-        }
-#endif
         if (_this->m_wakeSemaphore)
         {
             while (WaitForSingleObject(_this->m_wakeSemaphore, 0) == WAIT_OBJECT_0)
@@ -552,20 +616,11 @@ DWORD CAESmoothFadeThread::SmoothFadeProc(LPVOID param)
         }
         if (!LoadFadeActive(&_this->m_bActive))
             break;
-#ifdef PLATFORM_3DS
-        if (__atomic_load_n(&s_fadePauseRequested, __ATOMIC_ACQUIRE))
-            continue;
-#endif
         bool hasActive = _this->Service();
         if (hasActive || !_this->m_wakeSemaphore)
             Sleep(8);
-#ifdef PLATFORM_3DS
-        else if (LoadFadeActive(&_this->m_bActive) && !__atomic_load_n(&s_fadePauseRequested, __ATOMIC_ACQUIRE))
-            WaitForSingleObject(_this->m_wakeSemaphore, INFINITE);
-#else
         else if (LoadFadeActive(&_this->m_bActive))
             WaitForSingleObject(_this->m_wakeSemaphore, INFINITE);
-#endif
     }
 #else
     while (LoadFadeActive(&_this->m_bActive))
@@ -575,19 +630,26 @@ DWORD CAESmoothFadeThread::SmoothFadeProc(LPVOID param)
     }
 #endif
 
-#ifdef PLATFORM_3DS
-    __atomic_store_n(&s_fadeRunning, false, __ATOMIC_RELEASE);
-    if (s_fadeEventsReady)
-        LightEvent_Signal(&s_fadePausedEvent);
-#endif
     return 0;
 }
+#endif
 
 bool CAESmoothFadeThread::Initialise()
 {
     InitialiseRequestSlots();
 
-#if defined(PLATFORM_3DS) || defined(PLATFORM_LINUX)
+#ifdef PLATFORM_3DS
+    m_Thread = INVALID_HANDLE_VALUE;
+    s_fadeInstance = this;
+    __atomic_store_n(&s_fadePaused, false, __ATOMIC_RELEASE);
+    s_fadePausedAt = 0;
+    s_fadeHasServiced = false;
+    s_fadeLastServiceMs = 0;
+    m_bSmoothFadesDisabled = false;
+    m_bInitialised = true;
+    return true;
+#else
+#ifdef PLATFORM_LINUX
     if (!m_wakeSemaphore)
     {
         m_wakeSemaphore = CreateSemaphoreA(NULL, 0, 1, NULL);
@@ -599,31 +661,11 @@ bool CAESmoothFadeThread::Initialise()
     }
 #endif
 
-#ifdef PLATFORM_3DS
-    if (!s_fadeEventsReady)
-    {
-        LightEvent_Init(&s_fadePausedEvent, RESET_ONESHOT);
-        LightEvent_Init(&s_fadeResumeEvent, RESET_ONESHOT);
-        s_fadeEventsReady = true;
-    }
-    __atomic_store_n(&s_fadePauseRequested, false, __ATOMIC_RELEASE);
-    __atomic_store_n(&s_fadePauseEpoch, 0u, __ATOMIC_RELEASE);
-    __atomic_store_n(&s_fadePausedEpoch, 0u, __ATOMIC_RELEASE);
-    __atomic_store_n(&s_fadeRunning, false, __ATOMIC_RELEASE);
-    __atomic_store_n(&s_fadeWakeSemaphore, m_wakeSemaphore, __ATOMIC_RELEASE);
-    // Run fades on Core 2 below skinning, with Core 0 fallback below main.
-    m_Thread = PortCreateThreadCore2Fallback(16 * 1024, (LPTHREAD_START_ROUTINE)SmoothFadeProc, this, CREATE_SUSPENDED,
-                                             &unk_4, 0x31, 0x31);
-#else
     m_Thread = CreateThread(NULL, 0, (LPTHREAD_START_ROUTINE)SmoothFadeProc, this, CREATE_SUSPENDED, &unk_4);
-#endif
     if (!m_Thread || m_Thread == INVALID_HANDLE_VALUE)
     {
         m_Thread = INVALID_HANDLE_VALUE;
-#ifdef PLATFORM_3DS
-        __atomic_store_n(&s_fadeWakeSemaphore, (HANDLE)NULL, __ATOMIC_RELEASE);
-#endif
-#if defined(PLATFORM_3DS) || defined(PLATFORM_LINUX)
+#ifdef PLATFORM_LINUX
         if (m_wakeSemaphore)
         {
             CloseHandle(m_wakeSemaphore);
@@ -634,37 +676,42 @@ bool CAESmoothFadeThread::Initialise()
         return false;
     }
 
-#ifndef PLATFORM_3DS
     SetThreadPriority(m_Thread, THREAD_PRIORITY_NORMAL);
-#endif
     m_bSmoothFadesDisabled = false;
     m_bInitialised = true;
     return true;
+#endif
 }
 
 #ifdef PLATFORM_3DS
 void PortSmoothFadeSuspend()
 {
-    if (!s_fadeEventsReady || !__atomic_load_n(&s_fadeRunning, __ATOMIC_ACQUIRE))
+    if (__atomic_load_n(&s_fadePaused, __ATOMIC_ACQUIRE))
         return;
-    uint32_t target = __atomic_add_fetch(&s_fadePauseEpoch, 1, __ATOMIC_ACQ_REL);
-    __atomic_store_n(&s_fadePauseRequested, true, __ATOMIC_SEQ_CST);
-    while (__atomic_load_n(&s_fadePausedEpoch, __ATOMIC_ACQUIRE) != target &&
-           __atomic_load_n(&s_fadeRunning, __ATOMIC_ACQUIRE))
-    {
-        LightEvent_Signal(&s_fadeResumeEvent);
-        HANDLE wakeSem = __atomic_load_n(&s_fadeWakeSemaphore, __ATOMIC_ACQUIRE);
-        if (wakeSem)
-            ReleaseSemaphore(wakeSem, 1, NULL);
-        LightEvent_WaitTimeout(&s_fadePausedEvent, 100000000LL);
-    }
+    __atomic_store_n(&s_fadePaused, true, __ATOMIC_SEQ_CST);
+    // Wait for any active mixer fade step to leave the lock before suspend continues.
+    LockFadeRequests();
+    s_fadePausedAt = (UInt32)CAEAudioUtility::GetCurrentTimeInMilliseconds();
+    UnlockFadeRequests();
 }
 
 void PortSmoothFadeResume()
 {
-    if (!s_fadeEventsReady)
+    LockFadeRequests();
+    if (!__atomic_load_n(&s_fadePaused, __ATOMIC_RELAXED))
+    {
+        UnlockFadeRequests();
         return;
-    __atomic_store_n(&s_fadePauseRequested, false, __ATOMIC_RELEASE);
-    LightEvent_Signal(&s_fadeResumeEvent);
+    }
+    if (!PortSuspendExiting() && s_fadeInstance && sActiveFadeMask)
+    {
+        // Shift active fade start times forward so HOME pauses do not snap fades.
+        UInt32 resumedAt = (UInt32)CAEAudioUtility::GetCurrentTimeInMilliseconds();
+        UInt32 pauseDelta = resumedAt - s_fadePausedAt;
+        if (pauseDelta > 0)
+            s_fadeInstance->PortShiftActiveFadeTimes(pauseDelta, resumedAt);
+    }
+    __atomic_store_n(&s_fadePaused, false, __ATOMIC_RELEASE);
+    UnlockFadeRequests();
 }
 #endif

@@ -569,10 +569,15 @@ bool PortPlayerCacheSaveAsync(const char *parent, const char *dir, const void *k
     LightEvent_Init(&saveDoneEvent, RESET_ONESHOT);
     __atomic_store_n(&saveRetired, false, __ATOMIC_RELEASE);
     __atomic_store_n(&saveDone, false, __ATOMIC_RELEASE);
-    int core = PortThreadCore(PORT_THREAD_READER) == 2 ? 2 : -2;
+    int readerCore = PortThreadCore(PORT_THREAD_READER);
+    int core = (readerCore == 1 || readerCore == 2) ? readerCore : -2;
     LightLock_Lock(&saveGate);
     PortMemoryWorkerStackPrepare(&saveWatermark, SAVE_STACK_BYTES);
     saveThread = threadCreate(SaveMain, job, SAVE_STACK_BYTES, SAVE_PRIORITY, core, false);
+    if (!saveThread && core == 1) {
+        PortMemoryWorkerStackPrepare(&saveWatermark, SAVE_STACK_BYTES);
+        saveThread = threadCreate(SaveMain, job, SAVE_STACK_BYTES, SAVE_PRIORITY, 2, false);
+    }
     if (!saveThread && core != -2) {
         PortMemoryWorkerStackPrepare(&saveWatermark, SAVE_STACK_BYTES);
         saveThread = threadCreate(SaveMain, job, SAVE_STACK_BYTES, SAVE_PRIORITY, -2, false);

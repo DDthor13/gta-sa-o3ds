@@ -208,10 +208,15 @@ bool EnsureWorker()
     LightEvent_Init(&workEvent, RESET_ONESHOT);
     LightEvent_Init(&doneEvent, RESET_ONESHOT);
     workerQuit = false;
-    // Place the worker on core 2 when the reader runs there.
-    int core = PortThreadCore(PORT_THREAD_READER) == 2 ? 2 : -2;
+    // Place the worker alongside the reader on core 1 or core 2.
+    int readerCore = PortThreadCore(PORT_THREAD_READER);
+    int core = (readerCore == 1 || readerCore == 2) ? readerCore : -2;
     PortMemoryWorkerStackPrepare(&workerWatermark, LOG_STACK_BYTES);
     workerThread = threadCreate(WorkerMain, NULL, LOG_STACK_BYTES, LOG_PRIORITY, core, false);
+    if (!workerThread && core == 1) {
+        PortMemoryWorkerStackPrepare(&workerWatermark, LOG_STACK_BYTES);
+        workerThread = threadCreate(WorkerMain, NULL, LOG_STACK_BYTES, LOG_PRIORITY, 2, false);
+    }
     if (!workerThread && core != -2) {
         PortMemoryWorkerStackPrepare(&workerWatermark, LOG_STACK_BYTES);
         workerThread = threadCreate(WorkerMain, NULL, LOG_STACK_BYTES, LOG_PRIORITY, -2, false);
