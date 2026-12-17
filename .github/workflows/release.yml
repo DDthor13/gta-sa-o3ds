@@ -354,7 +354,7 @@ jobs:
   texcache-windows:
     name: build texcache-convert (Windows x64)
     needs: [version]
-    runs-on: windows-2022
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
       VERSION: ${{ needs.version.outputs.version }}
@@ -364,36 +364,57 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
-      - name: Configure and build texcache-convert
-        shell: pwsh
+      - name: Configure and build texcache-convert for Windows x64
         run: |
-          cmake -S port/3ds/tools/texcache -B build/texcache -A x64
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cmake --build build/texcache --config Release --target texcache-convert
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $exe = "build/texcache/Release/texcache-convert.exe"
-          if (-not (Test-Path -Path $exe -PathType Leaf)) {
-            throw "Missing built binary: $exe"
-          }
-          $prevEap = $ErrorActionPreference
-          $ErrorActionPreference = 'Continue'
-          $usage = & $exe 2>&1 | Out-String
-          $ErrorActionPreference = $prevEap
-          $global:LASTEXITCODE = 0
-          if ($usage -notmatch "texcache-convert") {
-            throw "Unexpected texcache-convert output: $usage"
-          }
+          tmpdir=$(mktemp -d)
+          trap 'rm -rf "$tmpdir"' EXIT
+
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$tmpdir/zig.tar.xz" \
+            "https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz"
+          echo "3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a  $tmpdir/zig.tar.xz" | sha256sum -c -
+          tar -xJf "$tmpdir/zig.tar.xz" -C "$tmpdir"
+          zig_bin="$tmpdir/zig-x86_64-linux-0.17.1/zig"
+
+          cat > "$tmpdir/zig-cxx" <<EOF
+          #!/usr/bin/env bash
+          exec "$zig_bin" c++ -target x86_64-windows-gnu "\$@"
+          EOF
+          cat > "$tmpdir/zig-ar" <<EOF
+          #!/usr/bin/env bash
+          exec "$zig_bin" ar "\$@"
+          EOF
+          cat > "$tmpdir/zig-ranlib" <<EOF
+          #!/usr/bin/env bash
+          exec "$zig_bin" ranlib "\$@"
+          EOF
+          chmod +x "$tmpdir/zig-cxx" "$tmpdir/zig-ar" "$tmpdir/zig-ranlib"
+
+          cmake -S port/3ds/tools/texcache -B build/texcache \
+            -DCMAKE_SYSTEM_NAME=Windows \
+            -DCMAKE_SYSTEM_PROCESSOR=AMD64 \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_CXX_COMPILER="$tmpdir/zig-cxx" \
+            -DCMAKE_AR="$tmpdir/zig-ar" \
+            -DCMAKE_RANLIB="$tmpdir/zig-ranlib" \
+            -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY
+          cmake --build build/texcache --target texcache-convert -j "$(nproc)"
+          test -s build/texcache/texcache-convert.exe
+          bin_info=$(file build/texcache/texcache-convert.exe)
+          echo "$bin_info"
+          grep -q "PE32+ executable" <<< "$bin_info"
+          grep -q "x86-64" <<< "$bin_info"
+          dlls=$(objdump -p build/texcache/texcache-convert.exe | grep "DLL Name:" || true)
+          echo "$dlls"
+          ! grep -Eiq "libstdc\+\+|libgcc|winpthread|libc\+\+" <<< "$dlls"
 
       - name: Package Windows archive
-        shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force -Path dist-texcache-windows | Out-Null
-          $archive = "dist-texcache-windows/texcache-convert-$($env:VERSION)-windows-x64.zip"
-          Compress-Archive -Path "build/texcache/Release/texcache-convert.exe" -DestinationPath $archive -Force
-          if (-not (Test-Path -Path $archive -PathType Leaf) -or (Get-Item $archive).Length -eq 0) {
-            throw "Archive missing or empty: $archive"
-          }
-          Get-ChildItem dist-texcache-windows
+          mkdir -p dist-texcache-windows
+          archive="dist-texcache-windows/texcache-convert-${VERSION}-windows-x64.zip"
+          zip -j "$archive" build/texcache/texcache-convert.exe
+          test -s "$archive"
+          unzip -l "$archive"
+          ls -lh dist-texcache-windows
 
       - uses: actions/upload-artifact@v7
         with:
