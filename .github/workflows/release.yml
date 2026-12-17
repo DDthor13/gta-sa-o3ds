@@ -287,8 +287,8 @@ jobs:
   texcache-macos:
     name: build texcache-convert (macOS arm64)
     needs: [version]
-    runs-on: macos-latest
-    timeout-minutes: 45
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
     env:
       VERSION: ${{ needs.version.outputs.version }}
     steps:
@@ -297,15 +297,45 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
-      - name: Configure and build texcache-convert
+      - name: Configure and build texcache-convert for macOS arm64
         run: |
+          tmpdir=$(mktemp -d)
+          trap 'rm -rf "$tmpdir"' EXIT
+
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$tmpdir/zig.tar.xz" \
+            "https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz"
+          echo "3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a  $tmpdir/zig.tar.xz" | sha256sum -c -
+          tar -xJf "$tmpdir/zig.tar.xz" -C "$tmpdir"
+          zig_bin="$tmpdir/zig-x86_64-linux-0.17.1/zig"
+
+          cat > "$tmpdir/zig-cxx" <<EOF
+          #!/usr/bin/env bash
+          exec "$zig_bin" c++ -target aarch64-macos.11 "\$@"
+          EOF
+          cat > "$tmpdir/zig-ar" <<EOF
+          #!/usr/bin/env bash
+          exec "$zig_bin" ar "\$@"
+          EOF
+          cat > "$tmpdir/zig-ranlib" <<EOF
+          #!/usr/bin/env bash
+          exec "$zig_bin" ranlib "\$@"
+          EOF
+          chmod +x "$tmpdir/zig-cxx" "$tmpdir/zig-ar" "$tmpdir/zig-ranlib"
+
           cmake -S port/3ds/tools/texcache -B build/texcache \
+            -DCMAKE_SYSTEM_NAME=Darwin \
+            -DCMAKE_SYSTEM_PROCESSOR=arm64 \
             -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0
-          cmake --build build/texcache --target texcache-convert -j "$(sysctl -n hw.ncpu)"
+            -DCMAKE_CXX_COMPILER="$tmpdir/zig-cxx" \
+            -DCMAKE_AR="$tmpdir/zig-ar" \
+            -DCMAKE_RANLIB="$tmpdir/zig-ranlib" \
+            -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY
+          cmake --build build/texcache --target texcache-convert -j "$(nproc)"
           test -x build/texcache/texcache-convert
-          usage=$(build/texcache/texcache-convert 2>&1 || true)
-          grep -q "texcache-convert" <<< "$usage"
+          bin_info=$(file build/texcache/texcache-convert)
+          echo "$bin_info"
+          grep -q "Mach-O 64-bit" <<< "$bin_info"
+          grep -q "arm64" <<< "$bin_info"
 
       - name: Package macOS archive
         run: |
