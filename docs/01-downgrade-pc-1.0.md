@@ -2,13 +2,22 @@
 
 The New Nintendo 3DS port requires clean **PC US 1.0** game files from _Grand Theft Auto: San Andreas_. Version `1.01`, Rockstar Games Launcher (RGL), and un-downgraded Steam installations are not supported directly because their executables, `main.scm` and `script.img` mission scripts, and audio lookup tables differ from the PC 1.0 layout expected by the engine.
 
-## Recommended: `gta-sa-multiplatform-downgrader`
+## GUI downgrader: `gtasa-open-downgrader` (Windows and Linux, Steam)
 
-[haritos90/gta-sa-multiplatform-downgrader](https://github.com/haritos90/gta-sa-multiplatform-downgrader) is the primary recommended downgrader for Rockstar Games Launcher (RGL) and Steam installations on Windows, macOS, and Linux. It reads the installed game folder without modifying it, automatically restores all 10 cut PC 1.0 audio and radio music streams (`audio/CONFIG/TrakLkup.dat`, `BEATS`, `CUTSCENE`, `CH`, `CR`, `DS`, `MH`, `MR`, `RE`, and `RG`) together with the 5 patched script, animation, and model archives (`anim.img`, `main.scm`, `script.img`, `gta_int.img`, and `gta3.img`) in one pass, and verifies every output digest. Its `--3ds` mode outputs an SD-card-ready directory tree without PC executables, DLLs, FMV movies, or patch backup files.
+[xxanqw/gtasa-open-downgrader](https://github.com/xxanqw/gtasa-open-downgrader) provides a graphical interface on Windows and Linux for downgrading Steam (`NewSteam R2`) installations to **v1.0 US**:
 
-### 1. Obtain the downgrader
+1. Copy your Steam _Grand Theft Auto: San Andreas_ folder to a separate working directory (for example `C:\gtasa-1.0`) so Steam stays untouched.
+2. Download the Windows `.exe` or Linux `.AppImage` from [gtasa-open-downgrader Releases](https://github.com/xxanqw/gtasa-open-downgrader/releases) and select the copied folder.
+3. Apply the downgrade to **v1.0 US** and let file verification finish.
+4. Skip optional mods, CLEO/ASI plugins, and multiplayer add-ons, and do not copy the tool's `backups/` directory onto the 3DS SD card.
 
-- **Prebuilt archive (recommended):** Download the archive for Windows, macOS, or Linux from [gta-sa-multiplatform-downgrader Releases](https://github.com/haritos90/gta-sa-multiplatform-downgrader/releases) and extract the `gta-sa-downgrader` binary.
+## Cross-platform CLI alternative: `gta-sa-multiplatform-downgrader` (Windows, macOS, and Linux, RGL and Steam)
+
+[haritos90/gta-sa-multiplatform-downgrader](https://github.com/haritos90/gta-sa-multiplatform-downgrader) is a command-line alternative for Windows, macOS, and Linux supporting both **Rockstar Games Launcher (RGL)** and **Steam** installations. It reads the installed game folder without modifying it, restores all 10 cut PC 1.0 audio and radio music streams (`audio/CONFIG/TrakLkup.dat`, `BEATS`, `CUTSCENE`, `CH`, `CR`, `DS`, `MH`, `MR`, `RE`, and `RG`) together with the 5 patched script, animation, and model archives (`anim.img`, `main.scm`, `script.img`, `gta_int.img`, and `gta3.img`) in one pass, and verifies every output digest. Its `--3ds` mode outputs an SD-card-ready directory tree without PC executables, DLLs, FMV movies, or patch backup files.
+
+### 1. Obtain the CLI downgrader
+
+- **Prebuilt archive:** Download the archive for Windows, macOS, or Linux from [gta-sa-multiplatform-downgrader Releases](https://github.com/haritos90/gta-sa-multiplatform-downgrader/releases) and extract the `gta-sa-downgrader` binary.
 - **Build from source with Go:**
 
 ```sh
@@ -27,15 +36,6 @@ go build -o gta-sa-downgrader .
 ```
 
 No separate music downgrade step is required. The `--3ds` output directory contains the restored PC US 1.0 folders and INI files needed by the New Nintendo 3DS (`anim/`, `audio/`, `data/`, `models/`, `text/`, `stream.ini`, and `gta3.ini` when present), ready for [`texcache-convert`](02-texcache-convert.md) and copying to `sdmc:/3ds/gtasa/`.
-
-## Secondary alternative: Windows community downgrader
-
-If using the legacy Windows-only community downgrader (`gtasa_downgrader` / GTA SA Downgrader) instead:
-
-1. Copy the Rockstar Games Launcher or Steam (`steamapps/common/Grand Theft Auto San Andreas`) folder to a separate working directory (for example `C:\gtasa-1.0`).
-2. Run the downgrader against that copy targeting **v1.0 US**, with original 1.0 script and audio restoration enabled.
-3. Disable all optional gameplay, visual, or scripting add-ons (skip CLEO, ModLoader, and ASI plugins).
-4. Delete all leftover patch backup files matching `*.jpb`, `*.bak`, `*.orig`, `*.old`, and `*~` from the working directory before running `texcache-convert` or copying files to the SD card.
 
 ## Verifying baseline hashes
 
