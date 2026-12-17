@@ -214,6 +214,11 @@ void CAEStreamThread::Stop()
     // delete tests the pointer itself: an explicit test, as Android has, saves edi after the branch
     if (m_bInitialised)
         delete m_pTrackLoader;
+    m_pTrackLoader = NULL;
+    m_pStreamingChannel = NULL;
+    StoreStreamActive(&m_bInvalidTrack, true);
+    StoreStreamInt(&m_activeTrackID, -1);
+    StoreStreamInt(&m_playingTrackID, -1);
     m_bInitialised = false;
 }
 
@@ -362,6 +367,9 @@ DWORD WINAPI CAEStreamThread::MainLoop(void *pData)
 void CAEStreamThread::PlayTrack(unsigned int TrackID, int NextTrackID, unsigned int StartOffsetMs, char TrackFlags,
                                 bool bUserTrack, bool bUserNextTrack)
 {
+    if (!m_bInitialised || !m_pStreamingChannel)
+        return;
+
     EnterCriticalSection(&m_mutex);
 
     if (m_pStreamingChannel->GetPlayTime() == STREAM_STATUS_READY)
@@ -769,7 +777,7 @@ void CAEStreamThread::Service()
 // unlike Android's, it doesn't test for the streaming channel
 long int CAEStreamThread::GetTrackPlayTime()
 {
-    if (!LoadStreamActive(&m_bInvalidTrack))
+    if (!LoadStreamActive(&m_bInvalidTrack) && m_pStreamingChannel)
         return m_pStreamingChannel->GetPlayTime();
     return STREAM_STATUS_NO_TRACK;
 }
@@ -791,6 +799,9 @@ int CAEStreamThread::GetPlayingTrackID()
 
 void CAEStreamThread::StopTrack()
 {
+    if (!m_bInitialised)
+        return;
+
 #if defined(PLATFORM_3DS) || defined(PLATFORM_LINUX)
     EnterCriticalSection(&m_mutex);
     m_bShouldStop = true;

@@ -251,6 +251,27 @@ int main()
     AEAudioHardware.Terminate();
     CHECK(trackLoaderInstances == 0);
 
+    // Post-Terminate calls from world teardown must return safely without crashing.
+    CHECK(!AEAudioHardware.IsSoundBankLoaded(0, 0));
+    CHECK(AEAudioHardware.GetSoundBankLoadingStatus(0, 0) == 0);
+    CHECK(AEAudioHardware.GetSoundHeadroom(0, 0) == 0.0f);
+    CHECK(!AEAudioHardware.IsSoundLoaded(0, 0, 0));
+    CHECK(AEAudioHardware.GetSoundLoadingStatus(0, 0, 0) == 0);
+    CHECK(!AEAudioHardware.IsStreamingFromDVD());
+    CHECK(AEAudioHardware.GetDVDDriveLetter() == 0);
+    CHECK(!AEAudioHardware.CheckDVD());
+    AEAudioHardware.LoadSoundBank(0, 0);
+    AEAudioHardware.LoadSound(0, 0, 0);
+    AEAudioHardware.PlaySound(0, 0, 0, 0, 0, 0, 1.0f);
+    AEAudioHardware.PlayTrack(0, -1, 0, 0, false, false);
+    AEAudioHardware.StartTrackPlayback();
+    AEAudioHardware.StopTrack();
+    AEAudioHardware.SetBassSetting(0, 0.0f);
+    AEAudioHardware.DisableBassEq();
+    AEAudioHardware.EnableBassEq();
+    AEAudioHardware.Service();
+    AEAudioHardware.PauseAllSounds();
+
     if (failures)
         return 1;
     printf("beat cache ok\n");
