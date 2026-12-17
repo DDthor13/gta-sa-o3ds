@@ -3310,6 +3310,8 @@ void CMenuManager::UserInput()
 #endif
 
     LeftRight = 0;
+    const bool8 frontEndRight = CheckFrontEndRightInput();
+    const bool8 frontEndLeft = CheckFrontEndLeftInput();
 
     if (CurrentScreen == SCR_CONTROLLER_REDEFINE)
     {
@@ -3390,10 +3392,8 @@ void CMenuManager::UserInput()
         }
 #endif
 
-        if (CPad::GetPad(0)->GetLeftMouseButtonJustDown() || CPad::GetPad(0)->GetLeftArrowJustDown() ||
-            CPad::GetPad(0)->GetRightArrowJustDown() || CPad::GetPad(0)->DPadLeftJustDown() ||
-            CPad::GetPad(0)->DPadRightJustDown() || CPad::GetPad(0)->GetAnaloguePadLeft() ||
-            CPad::GetPad(0)->GetAnaloguePadRight() || CPad::GetPad(0)->GetMouseWheelForwardJustDown() ||
+        if (CPad::GetPad(0)->GetLeftMouseButtonJustDown() || frontEndLeft || frontEndRight ||
+            CPad::GetPad(0)->GetMouseWheelForwardJustDown() ||
             CPad::GetPad(0)->GetMouseWheelBackwardJustDown())
         {
             switch (aScreens[CurrentScreen].m_aEntries[CurrentOption].m_nAction)
@@ -3436,6 +3436,9 @@ void CMenuManager::UserInput()
     // Android calls LIB_KeyboardIsDown for the arrow keys here. Both arrows are read through GetPad(0), as
     // ControllerConfig.cpp reads the keys: the original has no copy of an inline CPad::GetLeftArrow (#3901, #811)
     if (CPad::GetPad(0)->NewKeyState.kLEFT || CPad::GetPad(0)->GetPad(0)->GetPedWalkLeftRight() < 0 ||
+#ifdef PLATFORM_3DS
+        CPad::GetPad(0)->NewState.LeftStickX < -PAD_ANALOGUE_PAD_PRESS ||
+#endif
         CPad::GetPad(0)->DPadLeftDown())
     {
         static UInt32 LastKeyPress;
@@ -3460,6 +3463,9 @@ void CMenuManager::UserInput()
         }
     }
     else if (CPad::GetPad(0)->NewKeyState.kRIGHT || CPad::GetPad(0)->GetPad(0)->GetPedWalkLeftRight() > 0 ||
+#ifdef PLATFORM_3DS
+             CPad::GetPad(0)->NewState.LeftStickX > PAD_ANALOGUE_PAD_PRESS ||
+#endif
              CPad::GetPad(0)->DPadRightDown())
     {
         static UInt32 LastKeyPress;
@@ -3497,12 +3503,12 @@ void CMenuManager::UserInput()
     }
 #endif
 
-    if (CheckFrontEndRightInput())
+    if (frontEndRight)
     {
         DisplayTheMouse = false;
         LeftRight = 1;
     }
-    else if (CheckFrontEndLeftInput())
+    else if (frontEndLeft)
     {
         DisplayTheMouse = false;
         LeftRight = -1;
