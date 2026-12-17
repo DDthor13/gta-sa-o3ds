@@ -47,7 +47,9 @@ Running a full PC open-world engine on New Nintendo 3DS hardware required substa
 
 Follow the five guides in order:
 
-1. [Downgrade to clean PC 1.0 (`01-downgrade-pc-1.0.md`)](docs/01-downgrade-pc-1.0.md) — Use the [xxanqw/gtasa-open-downgrader](https://github.com/xxanqw/gtasa-open-downgrader) GUI (Windows/Linux, Steam) or the [haritos90/gta-sa-multiplatform-downgrader](https://github.com/haritos90/gta-sa-multiplatform-downgrader) CLI (`--3ds`, Windows/macOS/Linux, Rockstar Games Launcher and Steam) to downgrade and verify baseline digests.
+1. [Downgrade to clean PC 1.0 (`01-downgrade-pc-1.0.md`)](docs/01-downgrade-pc-1.0.md) — Downgrade the game files and verify baseline digests using either option:
+   - **GUI:** [xxanqw/gtasa-open-downgrader](https://github.com/xxanqw/gtasa-open-downgrader) (Windows/Linux, Steam) — graphical interface.
+   - **CLI (command-line interface — no GUI; run from a terminal or command prompt):** [haritos90/gta-sa-multiplatform-downgrader](https://github.com/haritos90/gta-sa-multiplatform-downgrader) (`--3ds`, Windows/macOS/Linux, Rockstar Games Launcher and Steam).
 2. [Offline texture cache conversion (`02-texcache-convert.md`)](docs/02-texcache-convert.md) — Precompute `textures.cache` on Windows, macOS, or Linux with prebuilt `texcache-convert` binaries (strongly recommended: console generation **TAKES APPROXIMATELY 8.4–14 HOURS ON HARDWARE**).
 3. [SD card game data layout (`03-game-data.md`)](docs/03-game-data.md) — Copy PC US 1.0 folders and `textures.cache` onto the SD card and review the `sdmc:/3ds/gtasa/` tree and `user/sa.ini`.
 4. [Install and update on New Nintendo 3DS (`04-install-cia.md`)](docs/04-install-cia.md) — Install the `.cia` title via FBI Remote Install QR code or local `.cia`, dump optional `dspfirm.cdc`, and apply in-menu or custom-CIA updates.
