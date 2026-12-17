@@ -28,14 +28,31 @@
 #include "PadGlyphs.h"
 #ifdef PLATFORM_3DS
 #include "font_snap_3ds.h"
+#include "render_hooks_3ds.h"
 
-static void FontSnapMetrics3ds(float *scaleX, float *originX)
+static void FontSnapMetrics3ds(float *scaleX, float *edgeScaleX, float *originX)
 {
     float left = 0.0f;
     float right = (float)RsGlobal.screenWidth;
-    PortHudSqueezeRange((float)RsGlobal.screenWidth, (float)RsGlobal.screenHeight, PortHudFrontendActive(), &left,
-                        &right);
-    *scaleX = PortFontPixelScaleX((float)RsGlobal.screenWidth, left, right);
+    float physWidth = (float)PortRenderPhysical2DWidth();
+    if (PortRenderIsBottomPass())
+    {
+        left = 0.0f;
+        right = 320.0f;
+        physWidth = 320.0f;
+    }
+    else
+    {
+        PortHudSqueezeRange((float)RsGlobal.screenWidth, (float)RsGlobal.screenHeight, PortHudFrontendActive(), &left,
+                            &right);
+    }
+    if (scaleX)
+        *scaleX = PortFontPixelScaleX(physWidth, left, right);
+    if (edgeScaleX)
+    {
+        float visualWidth = physWidth > 400.0f ? 400.0f : physWidth;
+        *edgeScaleX = PortFontPixelScaleX(visualWidth, left, right);
+    }
     if (originX)
         *originX = left;
 }
@@ -220,7 +237,7 @@ float CFont::GetCharacterSizeFromScript(uint8 Character)
     float fWidth = Size[new_font].NonProportionalWidth;
 #ifdef PLATFORM_3DS
     float scaleX;
-    FontSnapMetrics3ds(&scaleX, NULL);
+    FontSnapMetrics3ds(&scaleX, NULL, NULL);
     return PortFontSnapMonospaceSpan((fWidth + edge) * scale, scaleX);
 #else
     return (fWidth + edge) * scale;
@@ -241,7 +258,7 @@ float CFont::GetCharacterSize(uint8 Character)
         return ((float)Size[Details.Style].x[Character] + Details.EdgeAmount) * Details.ScaleX;
 #ifdef PLATFORM_3DS
     float scaleX;
-    FontSnapMetrics3ds(&scaleX, NULL);
+    FontSnapMetrics3ds(&scaleX, NULL, NULL);
     return PortFontSnapMonospaceSpan(((float)Size[Details.Style].NonProportionalWidth + Details.EdgeAmount) *
                                          Details.ScaleX,
                                      scaleX);
@@ -390,16 +407,19 @@ void CFont::PrintChar(float x, float y, uint8 Character)
         float tallHeight = HALF_GLYPH_HEIGHT(RenderState.ScaleY, FONT_TALL_GLYPH_HEIGHT);
         float propWidth = Width * charWidth;
 #ifdef PLATFORM_3DS
-        if (!RenderState.Proportional && RenderState.Slope == 0.0f)
+        if (RenderState.Slope == 0.0f)
         {
             float scaleX, originX;
-            FontSnapMetrics3ds(&scaleX, &originX);
+            FontSnapMetrics3ds(&scaleX, NULL, &originX);
             x = PortFontSnapToPixelGrid(x, scaleX, originX);
             y = PortFontSnapToPixelGrid(y, 1.0f, 0.0f);
-            charWidth = PortFontSnapMonospaceSpan(charWidth, scaleX);
-            shortHeight = PortFontSnapMonospaceSpan(shortHeight, 1.0f);
-            tallHeight = PortFontSnapMonospaceSpan(tallHeight, 1.0f);
-            propWidth = PortFontSnapMonospaceSpan(propWidth, scaleX);
+            if (!RenderState.Proportional)
+            {
+                charWidth = PortFontSnapMonospaceSpan(charWidth, scaleX);
+                shortHeight = PortFontSnapMonospaceSpan(shortHeight, 1.0f);
+                tallHeight = PortFontSnapMonospaceSpan(tallHeight, 1.0f);
+                propWidth = PortFontSnapMonospaceSpan(propWidth, scaleX);
+            }
         }
 #endif
 
@@ -550,7 +570,7 @@ void CFont::RenderFontBuffer()
             if (!RenderState.Proportional)
             {
                 float scaleX, originX;
-                FontSnapMetrics3ds(&scaleX, &originX);
+                FontSnapMetrics3ds(&scaleX, NULL, &originX);
                 x += PortFontSnapMonospaceSpan(charAdvance, scaleX);
                 if (ThisChar == 0)
                     x += RenderState.PixelsToAdd;
@@ -598,6 +618,18 @@ void CFont::RenderString(float x, float y, char *pCharacterStart, char *pCharact
         RenderState.Style = Details.Style;
     }
 
+#ifdef PLATFORM_3DS
+    float snapScaleX = 1.0f;
+    float snapEdgeScaleX = 1.0f;
+    float snapOriginX = 0.0f;
+    if (Details.Slope == 0.0f)
+    {
+        FontSnapMetrics3ds(&snapScaleX, &snapEdgeScaleX, &snapOriginX);
+        x = PortFontSnapToPixelGrid(x, snapScaleX, snapOriginX);
+        y = PortFontSnapToPixelGrid(y, 1.0f, 0.0f);
+    }
+#endif
+
     if (Details.DropAmount != 0.0f)
     {
         Details.Shadow = true;
@@ -608,14 +640,23 @@ void CFont::RenderString(float x, float y, char *pCharacterStart, char *pCharact
         Details.Color = Details.DropColor;
         Details.DropAmount = 0;
 
+        float dropX = SCALE_HUD_X(dropAmount);
+        float dropY = SCALE_HUD_Y(dropAmount);
+#ifdef PLATFORM_3DS
+        if (Details.Slope == 0.0f)
+        {
+            dropX = PortFontSnapEdgeOffset(dropX, snapEdgeScaleX);
+            dropY = PortFontSnapEdgeOffset(dropY, 1.0f);
+        }
+#endif
+
         if (Details.Slope != 0.0f)
         {
-            Details.SlopeRefX += SCALE_HUD_X(dropAmount);
-            Details.SlopeRefY += SCALE_HUD_Y(dropAmount);
+            Details.SlopeRefX += dropX;
+            Details.SlopeRefY += dropY;
         }
 
-        RenderString(x + SCALE_HUD_X(dropAmount),
-                     y + SCALE_HUD_Y(dropAmount), pCharacterStart, pCharacterEnd, PixelsToAdd);
+        RenderString(x + dropX, y + dropY, pCharacterStart, pCharacterEnd, PixelsToAdd);
 
         Details.Color = colour;
         Details.DropAmount = dropAmount;
@@ -631,29 +672,31 @@ void CFont::RenderString(float x, float y, char *pCharacterStart, char *pCharact
         Details.Color = Details.DropColor;
         Details.EdgeAmount = 0;
 
+        float edgeX = SCALE_HUD_X(edgeAmount);
+        float edgeY = SCALE_HUD_Y(edgeAmount);
+#ifdef PLATFORM_3DS
+        if (Details.Slope == 0.0f)
+        {
+            edgeX = PortFontSnapEdgeOffset(edgeX, snapEdgeScaleX);
+            edgeY = PortFontSnapEdgeOffset(edgeY, 1.0f);
+        }
+#endif
+
         if (Details.Slope != 0.0f)
         {
-            Details.SlopeRefX += SCALE_HUD_X(edgeAmount);
-            Details.SlopeRefY += SCALE_HUD_Y(edgeAmount);
+            Details.SlopeRefX += edgeX;
+            Details.SlopeRefY += edgeY;
         }
 
-        RenderString(x + SCALE_HUD_X(edgeAmount),
-                     y - SCALE_HUD_Y(edgeAmount), pCharacterStart, pCharacterEnd, PixelsToAdd);
-        RenderString(x - SCALE_HUD_X(edgeAmount),
-                     y - SCALE_HUD_Y(edgeAmount), pCharacterStart, pCharacterEnd, PixelsToAdd);
-        RenderString(x + SCALE_HUD_X(edgeAmount),
-                     y + SCALE_HUD_Y(edgeAmount), pCharacterStart, pCharacterEnd, PixelsToAdd);
-        RenderString(x - SCALE_HUD_X(edgeAmount),
-                     y + SCALE_HUD_Y(edgeAmount), pCharacterStart, pCharacterEnd, PixelsToAdd);
+        RenderString(x + edgeX, y - edgeY, pCharacterStart, pCharacterEnd, PixelsToAdd);
+        RenderString(x - edgeX, y - edgeY, pCharacterStart, pCharacterEnd, PixelsToAdd);
+        RenderString(x + edgeX, y + edgeY, pCharacterStart, pCharacterEnd, PixelsToAdd);
+        RenderString(x - edgeX, y + edgeY, pCharacterStart, pCharacterEnd, PixelsToAdd);
 
-        RenderString(x + SCALE_HUD_X(edgeAmount), y, pCharacterStart, pCharacterEnd,
-                     PixelsToAdd);
-        RenderString(x - SCALE_HUD_X(edgeAmount), y, pCharacterStart, pCharacterEnd,
-                     PixelsToAdd);
-        RenderString(x, y + SCALE_HUD_Y(edgeAmount), pCharacterStart, pCharacterEnd,
-                     PixelsToAdd);
-        RenderString(x, y - SCALE_HUD_Y(edgeAmount), pCharacterStart, pCharacterEnd,
-                     PixelsToAdd);
+        RenderString(x + edgeX, y, pCharacterStart, pCharacterEnd, PixelsToAdd);
+        RenderString(x - edgeX, y, pCharacterStart, pCharacterEnd, PixelsToAdd);
+        RenderString(x, y + edgeY, pCharacterStart, pCharacterEnd, PixelsToAdd);
+        RenderString(x, y - edgeY, pCharacterStart, pCharacterEnd, PixelsToAdd);
 
         Details.Color = colour;
         Details.EdgeAmount = edgeAmount;
@@ -663,16 +706,6 @@ void CFont::RenderString(float x, float y, char *pCharacterStart, char *pCharact
     // Android's 26 counts its 16-bit characters: PC's text is 8-bit, and the original keeps 52 bytes free
     if (pFontBufferPosn >= &fontBuffer[FONT_BUFFER_SIZE] - (pCharacterEnd - pCharacterStart + 52))
         RenderFontBuffer();
-
-#ifdef PLATFORM_3DS
-    if (!Details.Proportional)
-    {
-        float scaleX, originX;
-        FontSnapMetrics3ds(&scaleX, &originX);
-        x = PortFontSnapToPixelGrid(x, scaleX, originX);
-        y = PortFontSnapToPixelGrid(y, 1.0f, 0.0f);
-    }
-#endif
 
     CFontRenderState *pFontRenderState = (CFontRenderState *)pFontBufferPosn;
     pFontRenderState->x = x;

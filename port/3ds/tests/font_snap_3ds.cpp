@@ -80,6 +80,72 @@ static void CheckSqueezedFrontendSnap()
     CHECK(Near(physWidth, 7.0f));
 }
 
+static void CheckWideModeAndSymmetricEdges()
+{
+    PortHudLayoutSetMode(1);
+    float left = 0.0f;
+    float right = 400.0f;
+    PortHudSqueezeRange(400.0f, 240.0f, true, &left, &right);
+
+    // 800x240 squeezed frontend: 1.6 physical wide cols per virtual unit, 0.8 visual px per unit.
+    float wideScaleX = PortFontPixelScaleX(800.0f, left, right);
+    float edgeScaleX = PortFontPixelScaleX(400.0f, left, right);
+    CHECK(Near(wideScaleX, 1.6f));
+    CHECK(Near(edgeScaleX, 0.8f));
+
+    // Edge=1 (SCALE_HUD_X(1) = 0.625) snaps to 1 visual px (= 2 wide columns = 1.25 virtual units).
+    float edgeX = PortFontSnapEdgeOffset(0.625f, edgeScaleX);
+    float edgeY = PortFontSnapEdgeOffset(240.0f / 448.0f, 1.0f);
+    CHECK(Near(edgeX, 1.25f));
+    CHECK(Near(edgeY, 1.0f));
+
+    // Proportional and monospace base positions keep exact symmetric left/right physical outline offsets.
+    float baseX = PortFontSnapToPixelGrid(117.3f, wideScaleX, left);
+    float leftPhys = (PortFontSnapToPixelGrid(baseX - edgeX, wideScaleX, left) - left) * wideScaleX;
+    float midPhys = (baseX - left) * wideScaleX;
+    float rightPhys = (PortFontSnapToPixelGrid(baseX + edgeX, wideScaleX, left) - left) * wideScaleX;
+    CHECK(Near(midPhys - leftPhys, 2.0f));
+    CHECK(Near(rightPhys - midPhys, 2.0f));
+
+    // Bottom 320x240 clock/cash: SCALE_HUD_X(1) = 0.50 must not collapse the left outline to zero.
+    float bottomEdgeX = PortFontSnapEdgeOffset(0.5f, 1.0f);
+    CHECK(Near(bottomEdgeX, 1.0f));
+    CHECK(Near(PortFontSnapToPixelGrid(100.0f - bottomEdgeX, 1.0f, 0.0f), 99.0f));
+    CHECK(Near(PortFontSnapToPixelGrid(100.0f + bottomEdgeX, 1.0f, 0.0f), 101.0f));
+    CHECK(Near(PortFontSnapEdgeOffset(-0.3f, 1.0f), -1.0f));
+    CHECK(Near(PortFontSnapEdgeOffset(0.0f, 1.0f), 0.0f));
+}
+
+static void CheckAlphaNormalizationAndMipDownsample()
+{
+    // font1 peak alpha 221 normalizes cleanly to 255 while keeping zero transparent.
+    uint8_t font1[4] = {0, 110, 170, 221};
+    CHECK(PortFontNormalizeAlpha(font1, 4) == 221);
+    CHECK(font1[0] == 0);
+    CHECK(font1[1] == 127);
+    CHECK(font1[2] == 196);
+    CHECK(font1[3] == 255);
+
+    // Already-full alpha atlas stays untouched.
+    uint8_t font2[3] = {0, 128, 255};
+    CHECK(PortFontNormalizeAlpha(font2, 3) == 255);
+    CHECK(font2[1] == 128);
+
+    // 2x2 coverage-preserving downsample boosts thin vertical strokes without bloating empty/faint fringes.
+    const uint8_t src[16] = {
+        255, 0,   0,   0,
+        255, 0,   0,   32,
+        255, 255, 255, 255,
+        255, 255, 128, 0,
+    };
+    uint8_t dst[4] = {0, 0, 0, 0};
+    PortFontDownsampleAlphaMip(src, 4, 4, dst);
+    CHECK(dst[0] == 152);  // Thin stroke (avg 128, max 255) boosted crisply above pure box average.
+    CHECK(dst[1] == 8);    // Faint corner (avg 8 < 24) stays unboosted.
+    CHECK(dst[2] == 255);  // Solid fill remains 255.
+    CHECK(dst[3] == 178);  // Anti-aliased edge (avg 160, max 255) preserves crisp contrast.
+}
+
 static void CheckEdgeCases()
 {
     CHECK(Near(PortFontPixelScaleX(0.0f, 0.0f, 400.0f), 1.0f));
@@ -93,6 +159,8 @@ int main()
 {
     CheckHudMoneyPlacement();
     CheckSqueezedFrontendSnap();
+    CheckWideModeAndSymmetricEdges();
+    CheckAlphaNormalizationAndMipDownsample();
     CheckEdgeCases();
     return failures ? 1 : 0;
 }

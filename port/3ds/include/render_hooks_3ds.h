@@ -2,6 +2,7 @@
 #define GTASA_3DS_RENDER_HOOKS_H
 
 #include <rwplcore.h>
+#include <stdint.h>
 
 struct RpAtomic;
 struct RwRaster;
@@ -19,9 +20,14 @@ void PortRenderSetStereoEnabled(bool enabled);
 bool PortRenderStereoActive();
 float PortRenderGetFps();
 
-// Configure bottom-screen scissor bounds for isolated radar and touch drawing.
+// Configure bottom-screen scissor bounds and query active 2D render target dimensions.
 void PortRenderSetBottomScissor(int x0, int y0, int x1, int y1);
 void PortRenderClearBottomScissor();
+int PortRenderPhysical2DWidth();
+bool PortRenderIsBottomPass();
+
+// Create a lossless GPU_A8 font atlas raster from row-major alpha texels.
+RwRaster *PortRenderCreateAlphaFontRaster(int width, int height, const uint8_t *alphaPixels, bool nearestOnly);
 
 // Submit and drain compact far-LOD atomic records for background core replay.
 bool PortRenderFarCanSubmitAtomic();

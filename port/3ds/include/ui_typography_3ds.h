@@ -3,7 +3,7 @@
 
 // Aspect-preserving typography helpers for the 3DS 400x240 top screen.
 // CFont::PrintChar draws width = ScaleX * 32 and height = 0.5 * ScaleY * cellH
-// where cellH = 32 for SPACEAGE/HEADING short glyphs and 40 for BANK/STANDARD.
+// where cellH = 32 for glyph indices >= 192 (SPACEAGE) and 40 for indices < 192 (BANK/STANDARD/HEADING).
 
 enum PortUiFrontendTier {
     PORT_UI_TIER_TITLE,

@@ -2659,6 +2659,16 @@ void PortRenderClearBottomScissor()
     ApplyScissor(mainContext, false);
 }
 
+int PortRenderPhysical2DWidth()
+{
+    return bottomPassActive ? 320 : PortTop2DTargetHeight(activeTop2DMode);
+}
+
+bool PortRenderIsBottomPass()
+{
+    return bottomPassActive;
+}
+
 // Quiesce GPU frames, GX queue, display latches, and wide mode before suspend.
 void PortRenderSuspend(bool isHomeSuspend)
 {

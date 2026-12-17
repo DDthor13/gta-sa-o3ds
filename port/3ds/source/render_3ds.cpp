@@ -1344,7 +1344,7 @@ bool FogStage(RenderContext &c)
     return c.state.fog && PortDrawPassOn(PORT_PASS_FOG);
 }
 
-void ApplyCombiner(RenderContext &c, bool fog, bool world, bool opaqueTex = false)
+void ApplyCombiner(RenderContext &c, bool fog, bool world, bool opaqueTex = false, bool alphaOnly = false)
 {
     bool offscreenShadow = c.view.offscreenTarget != NULL && world;
     if (offscreenShadow)
@@ -1352,7 +1352,8 @@ void ApplyCombiner(RenderContext &c, bool fog, bool world, bool opaqueTex = fals
     RwUInt32 fogColor = fog ? c.state.fogColor : 0;
     // Debug modes differ per program: no cache
     if (!RENDER_DEBUG && c.native.fixedValid && c.native.fog == fog && c.native.fogColor == fogColor &&
-        c.native.opaqueTex == opaqueTex && c.native.offscreenShadow == offscreenShadow) {
+        c.native.opaqueTex == opaqueTex && c.native.alphaOnly == alphaOnly &&
+        c.native.offscreenShadow == offscreenShadow) {
         // World draws: ApplyPass keeps or restores
         if (c.passStages && !world)
             RestoreBaseStages(c);
@@ -1366,6 +1367,12 @@ void ApplyCombiner(RenderContext &c, bool fog, bool world, bool opaqueTex = fals
         C3D_TexEnvSrc(environment, C3D_Both, GPU_CONSTANT, GPU_CONSTANT, GPU_CONSTANT);
         C3D_TexEnvFunc(environment, C3D_Both, GPU_REPLACE);
         C3D_TexEnvColor(environment, 0xffffffff);
+    } else if (alphaOnly) {
+        // Sample GPU_A8 font alpha while taking glyph RGB directly from vertex color.
+        C3D_TexEnvSrc(environment, C3D_RGB, GPU_PRIMARY_COLOR, GPU_PRIMARY_COLOR, GPU_PRIMARY_COLOR);
+        C3D_TexEnvFunc(environment, C3D_RGB, GPU_REPLACE);
+        C3D_TexEnvSrc(environment, C3D_Alpha, GPU_TEXTURE0, GPU_PRIMARY_COLOR, GPU_PRIMARY_COLOR);
+        C3D_TexEnvFunc(environment, C3D_Alpha, GPU_MODULATE);
     } else if (opaqueTex) {
         C3D_TexEnvSrc(environment, C3D_RGB, GPU_TEXTURE0, GPU_PRIMARY_COLOR, GPU_PRIMARY_COLOR);
         C3D_TexEnvFunc(environment, C3D_RGB, GPU_MODULATE);
@@ -1409,6 +1416,7 @@ void ApplyCombiner(RenderContext &c, bool fog, bool world, bool opaqueTex = fals
     c.native.fog = fog;
     c.native.fogColor = fogColor;
     c.native.opaqueTex = opaqueTex;
+    c.native.alphaOnly = alphaOnly;
     c.native.offscreenShadow = offscreenShadow;
     c.native.fixedValid = true;
     c.native.pedCombinerValid = false;
@@ -1515,7 +1523,7 @@ void ApplyResolvedRenderState(RenderContext &c, const ResolvedTexture &texture, 
 {
     ApplyTexture(c, texture);
     if (applyCombiner)
-        ApplyCombiner(c, fog, world, texture.opaqueTex);
+        ApplyCombiner(c, fog, world, texture.opaqueTex, texture.alphaOnly);
     ApplyCull(c, cull);
 
     bool blend = c.state.vertexAlpha || texture.alpha;
@@ -3338,6 +3346,7 @@ void ResolveTexture(const DrawTexture &source, ResolvedTexture &resolved)
         resolved.alpha = data->alpha;
         resolved.allocated = true;
         resolved.opaqueTex = data->cameraCopy && !data->alpha;
+        resolved.alphaOnly = data->alphaOnly;
         bool linear = source.filter == rwFILTERLINEAR || source.filter == rwFILTERMIPLINEAR ||
                       source.filter == rwFILTERLINEARMIPLINEAR;
         bool mipLinear = source.filter == rwFILTERLINEARMIPNEAREST || source.filter == rwFILTERLINEARMIPLINEAR;
@@ -3345,6 +3354,17 @@ void ResolveTexture(const DrawTexture &source, ResolvedTexture &resolved)
         GPU_TEXTURE_FILTER_PARAM mipFilt = mipLinear ? GPU_LINEAR : GPU_NEAREST;
         GPU_TEXTURE_WRAP_PARAM wrapS = data->cameraCopy ? WrapMode(source.addressV) : WrapMode(source.addressU);
         GPU_TEXTURE_WRAP_PARAM wrapT = data->cameraCopy ? WrapMode(source.addressU) : WrapMode(source.addressV);
+        if (data->nearestOnly) {
+            filt = GPU_NEAREST;
+            mipFilt = GPU_NEAREST;
+            wrapS = GPU_CLAMP_TO_EDGE;
+            wrapT = GPU_CLAMP_TO_EDGE;
+        } else if (data->alphaOnly) {
+            if (data->levels > 1 && linear)
+                mipFilt = GPU_LINEAR;
+            wrapS = GPU_CLAMP_TO_EDGE;
+            wrapT = GPU_CLAMP_TO_EDGE;
+        }
         resolved.border = tex->border;
         resolved.dim = tex->dim;
         resolved.param = ComputeTexParam(data->baseParam, filt, filt, mipFilt, wrapS, wrapT);
@@ -3356,6 +3376,7 @@ void ResolveTexture(const DrawTexture &source, ResolvedTexture &resolved)
         resolved.alpha = data && data->alpha;
         resolved.allocated = false;
         resolved.opaqueTex = false;
+        resolved.alphaOnly = false;
         resolved.border = whiteTexture.border;
         resolved.dim = whiteTexture.dim;
         resolved.param = whiteTexture.param;

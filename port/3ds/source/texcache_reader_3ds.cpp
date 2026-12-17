@@ -453,7 +453,8 @@ RwStream *OpenCachedTxd(const char *path)
         return NULL;
     }
     const char *relative = normalized + prefix;
-    if (TexCache::IsExcludedSource(relative))
+    // Decode fonts.txd directly so font atlases keep lossless GPU_A8 and mipmaps.
+    if (TexCache::IsExcludedSource(relative) || strcmp(relative, "models/fonts.txd") == 0)
         return NULL;
     int index = FindSection(relative, TexCache::SECTION_LOOSE);
     if (index < 0) {

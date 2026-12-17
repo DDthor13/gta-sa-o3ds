@@ -363,7 +363,7 @@ void DrawProgressHeader(const char *title, float fraction)
     }
 
     float badgeSx = 0.0f, badgeSy = 0.0f;
-    PortUiDirectFontScale(false, 16.0f, 1.0f, &badgeSx, &badgeSy);
+    PortUiDirectFontScale(true, 16.0f, 1.0f, &badgeSx, &badgeSy);
     ResetCommonFont(0.0f, SCREEN_W, SCREEN_W, 1);
     CFont::SetFontStyle(FO_FONT_STYLE_HEADING);
     CFont::SetScale(badgeSx, badgeSy);

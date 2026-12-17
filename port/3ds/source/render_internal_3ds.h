@@ -91,6 +91,9 @@ struct RasterData {
     size_t pixelBytes;
     bool allocated;
     bool alpha;
+    // Alpha-only GPU_A8 font atlas and forced point sampling flags.
+    bool alphaOnly;
+    bool nearestOnly;
     // VRAM backing and layout state for camera-raster GPU copies
     bool vram;
     bool cameraCopy;
@@ -182,6 +185,7 @@ struct NativeState {
     RwUInt32 pedCombinerFogColor;
     bool fog;
     bool opaqueTex;
+    bool alphaOnly;
     bool offscreenShadow;
     bool blended;
     bool alphaTest;
@@ -696,6 +700,8 @@ struct ResolvedTexture {
     bool allocated;
     // Replaces texture alpha with primary alpha for opaque RGBA8 camera-raster copies
     bool opaqueTex;
+    // Replaces texture RGB with vertex color when sampling GPU_A8 font atlases.
+    bool alphaOnly;
 };
 
 struct ResolvedDraw {

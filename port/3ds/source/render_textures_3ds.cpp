@@ -2,12 +2,15 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <strings.h>
 
 #include "decoded_tex_3ds.h"
 #include "diagnostics_3ds.h"
 #include "dxt_3ds.h"
+#include "font_snap_3ds.h"
 #include "gpu_release_3ds.h"
 #include "raster_texels_3ds.h"
+#include "render_hooks_3ds.h"
 #include "suspend_3ds.h"
 #include "texcache.h"
 #include "texcache_reader_3ds.h"
@@ -40,6 +43,8 @@ uint32_t refuseEtcWarpMs;
 
 // Temporarily overrides texture format during cached ETC1/ETC1A4 raster creation
 int pendingEtcFormat = -1;
+// Temporarily selects lossless GPU_A8 storage for monochrome font atlases.
+bool pendingAlphaOnly = false;
 // Re-entrant nesting depth forcing RGBA8 format for new textures
 int rgba8TextureDepth = 0;
 
@@ -645,6 +650,137 @@ void NoteDictionaryTexture(const NativeTextureHeader &header, const RasterData *
     PortDiagEvent("texture degraded", detail);
 }
 
+bool IsAlphaFontCandidate(const NativeTextureHeader &header, bool alpha)
+{
+    if (!alpha)
+        return false;
+    if (strcasecmp(header.name, "font1") != 0 && strcasecmp(header.name, "font2") != 0)
+        return false;
+    if (header.width < 64 || header.height < 64 || header.width > MAX_TEXTURE_SIZE || header.height > MAX_TEXTURE_SIZE)
+        return false;
+    if ((header.width & (header.width - 1)) != 0 || (header.height & (header.height - 1)) != 0)
+        return false;
+    return header.d3dFormat == D3DFMT_DXT3 || header.d3dFormat == D3DFMT_DXT5 || header.d3dFormat == D3DFMT_A8R8G8B8;
+}
+
+bool ExtractPureWhiteAlpha(const RwUInt8 *source, RwUInt32 size, RwUInt32 width, RwUInt32 height, RwUInt32 format,
+                           uint8_t *alphaOut)
+{
+    if (format == D3DFMT_DXT3 || format == D3DFMT_DXT5) {
+        RwUInt32 blocksX = (width + 3) / 4;
+        RwUInt32 blocksY = (height + 3) / 4;
+        if (size < blocksX * blocksY * 16)
+            return false;
+        for (RwUInt32 by = 0; by < blocksY; by++) {
+            for (RwUInt32 bx = 0; bx < blocksX; bx++) {
+                const RwUInt8 *block = source + (by * blocksX + bx) * 16;
+                RwUInt8 rgba[16][4];
+                DecodeColorBlock(block + 8, rgba, true, false);
+                DecodeAlphaBlock(block, format, rgba);
+                for (RwUInt32 py = 0; py < 4; py++) {
+                    for (RwUInt32 px = 0; px < 4; px++) {
+                        RwUInt32 x = bx * 4 + px;
+                        RwUInt32 y = by * 4 + py;
+                        if (x < width && y < height) {
+                            const RwUInt8 *c = rgba[py * 4 + px];
+                            if (c[3] >= 16 && (c[0] < 240 || c[1] < 240 || c[2] < 240))
+                                return false;
+                            alphaOut[(size_t)y * width + x] = c[3];
+                        }
+                    }
+                }
+            }
+        }
+        return true;
+    }
+    if (format == D3DFMT_A8R8G8B8) {
+        size_t count = (size_t)width * height;
+        if (size < count * 4)
+            return false;
+        for (size_t i = 0; i < count; i++) {
+            const RwUInt8 *c = source + i * 4;
+            if (c[3] >= 16 && (c[0] < 240 || c[1] < 240 || c[2] < 240))
+                return false;
+            alphaOut[i] = c[3];
+        }
+        return true;
+    }
+    return false;
+}
+
+void UploadAlphaLevelNoFlush(RasterData *data, RwUInt32 level, const uint8_t *alpha, RwUInt32 width, RwUInt32 height)
+{
+    u32 size = 0;
+    RwUInt8 *dst = (RwUInt8 *)C3D_Tex2DGetImagePtr(&data->texture, (int)level, &size);
+    RwUInt32 levelWidth = (RwUInt32)data->texture.width >> level;
+    RwUInt32 levelHeight = (RwUInt32)data->texture.height >> level;
+    for (RwUInt32 y = 0; y < levelHeight; y++) {
+        RwUInt32 sy = y < height ? y : height - 1;
+        const uint8_t *row = alpha + (size_t)sy * width;
+        RwUInt32 rowBase = TiledRowBase(y, levelWidth, levelHeight);
+        for (RwUInt32 x = 0; x < levelWidth; x++) {
+            RwUInt32 sx = x < width ? x : width - 1;
+            dst[rowBase + (x >> 3) * 64 + TiledXBits(x)] = row[sx];
+        }
+    }
+}
+
+RwRaster *CreateAlphaFontRaster(RwUInt32 width, RwUInt32 height, const uint8_t *level0Alpha, RwUInt32 levels,
+                                bool nearestOnly)
+{
+    if (!level0Alpha || width < 8 || height < 8 || width > MAX_TEXTURE_SIZE || height > MAX_TEXTURE_SIZE)
+        return NULL;
+    if ((width & (width - 1)) != 0 || (height & (height - 1)) != 0)
+        return NULL;
+    if (levels < 1)
+        levels = 1;
+    pendingAlphaOnly = true;
+    pendingDecodedLevels = levels;
+    suppressTextureDegrade = true;
+    RwRaster *raster = RwRasterCreate((RwInt32)width, (RwInt32)height, 32,
+                                      rwRASTERTYPETEXTURE | rwRASTERDONTALLOCATE |
+                                          (levels > 1 ? rwRASTERFORMATMIPMAP : 0) | rwRASTERFORMAT8888);
+    pendingAlphaOnly = false;
+    pendingDecodedLevels = 0;
+    suppressTextureDegrade = false;
+    if (!raster)
+        return NULL;
+    RasterData *data = GetRasterData(raster);
+    if (!data || !data->allocated || data->texture.fmt != GPU_A8) {
+        RwRasterDestroy(raster);
+        return NULL;
+    }
+    data->alphaOnly = true;
+    data->nearestOnly = nearestOnly;
+    UploadAlphaLevelNoFlush(data, 0, level0Alpha, width, height);
+    if (data->levels > 1) {
+        uint8_t *bufA = (uint8_t *)malloc((size_t)(width >> 1) * (height >> 1));
+        uint8_t *bufB = data->levels > 2 ? (uint8_t *)malloc((size_t)(width >> 2) * (height >> 2)) : NULL;
+        if (!bufA || (data->levels > 2 && !bufB)) {
+            free(bufA);
+            free(bufB);
+            RwRasterDestroy(raster);
+            return NULL;
+        }
+        const uint8_t *prev = level0Alpha;
+        RwUInt32 prevW = width;
+        RwUInt32 prevH = height;
+        for (RwUInt32 level = 1; level < data->levels; level++) {
+            uint8_t *dst = (level & 1u) ? bufA : bufB;
+            PortFontDownsampleAlphaMip(prev, prevW, prevH, dst);
+            prevW >>= 1;
+            prevH >>= 1;
+            UploadAlphaLevelNoFlush(data, level, dst, prevW, prevH);
+            prev = dst;
+        }
+        free(bufA);
+        free(bufB);
+    }
+    FlushForGpu(data->texture.data, C3D_TexCalcTotalSize(data->texture.size, data->texture.maxLevel));
+    TextureContentsChanged(mainContext, data);
+    return raster;
+}
+
 // Allocate a decoded texture raster, dropping top mip levels before degrading.
 RwRaster *CreateDecodedRaster(RwUInt32 srcWidth, RwUInt32 srcHeight, RwUInt32 srcLevels, bool alpha, bool isRadar,
                               bool allowSkip, RwUInt32 *outSkip)
@@ -996,6 +1132,8 @@ void ReleaseRaster(RasterData &data)
         data.offscreenTarget = NULL;
         data.offscreenBytes = 0;
         data.allocated = false;
+        data.alphaOnly = false;
+        data.nearestOnly = false;
         data.vram = false;
         data.cameraCopy = false;
         data.cameraCleared = false;
@@ -1009,6 +1147,8 @@ void ReleaseRaster(RasterData &data)
         else
             ReleaseTextureStorage(data.texture.data, data.gpuBytes);
         data.allocated = false;
+        data.alphaOnly = false;
+        data.nearestOnly = false;
         data.vram = false;
         data.cameraCopy = false;
         data.cameraCleared = false;
@@ -1131,6 +1271,9 @@ bool CreateGpuTexture(RwRaster *raster, RasterData *data, RwUInt32 levels, bool 
     if (pendingEtcFormat >= 0) {
         gpuFormat = (GPU_TEXCOLOR)pendingEtcFormat;
         level0 = gpuFormat == GPU_ETC1A4 ? width * height : width * height / 2;
+    } else if (pendingAlphaOnly) {
+        gpuFormat = GPU_A8;
+        level0 = width * height;
     } else if (rgba8TextureDepth > 0) {
         gpuFormat = GPU_RGBA8;
         level0 = width * height * 4;
@@ -1246,12 +1389,71 @@ RwBool NativeTextureRead(void *streamIn, void *textureOut, RwInt32)
     header.name[31] = header.mask[31] = '\0';
     bool alpha = NativeHasAlpha(header);
     RwUInt32 levels = header.numMipLevels ? header.numMipLevels : 1;
+    RwUInt8 *preReadLevel0 = NULL;
+    RwUInt32 preReadLevel0Size = 0;
+    if (IsAlphaFontCandidate(header, alpha)) {
+        RwUInt32 size0 = 0;
+        if (RwStreamRead(stream, &size0, sizeof(size0)) != sizeof(size0) || size0 > MAX_TEXTURE_SOURCE_BYTES)
+            return FALSE;
+        RwUInt8 *pixels0 = size0 ? (RwUInt8 *)malloc(size0) : NULL;
+        if (pixels0)
+            PortMemoryRasterAlloc(size0);
+        if (size0 && (!pixels0 || RwStreamRead(stream, pixels0, size0) != size0)) {
+            if (pixels0) {
+                PortMemoryRasterFree(size0);
+                free(pixels0);
+            }
+            return FALSE;
+        }
+        uint8_t *alphaBuf = pixels0 ? (uint8_t *)malloc((size_t)header.width * header.height) : NULL;
+        RwRaster *fontRaster = NULL;
+        if (alphaBuf && ExtractPureWhiteAlpha(pixels0, size0, header.width, header.height, header.d3dFormat, alphaBuf)) {
+            PortFontNormalizeAlpha(alphaBuf, (size_t)header.width * header.height);
+            RwUInt32 mipLevels = 1;
+            while (mipLevels < 4 && (header.width >> mipLevels) >= 64 && (header.height >> mipLevels) >= 64)
+                mipLevels++;
+            fontRaster = CreateAlphaFontRaster(header.width, header.height, alphaBuf, mipLevels, false);
+        }
+        free(alphaBuf);
+        if (fontRaster) {
+            PortMemoryRasterFree(size0);
+            free(pixels0);
+            for (RwUInt32 level = 1; level < levels; level++) {
+                RwUInt32 skipSize = 0;
+                if (RwStreamRead(stream, &skipSize, sizeof(skipSize)) != sizeof(skipSize) ||
+                    skipSize > MAX_TEXTURE_SOURCE_BYTES || !RwStreamSkip(stream, skipSize)) {
+                    RwRasterDestroy(fontRaster);
+                    return FALSE;
+                }
+            }
+            NoteDictionaryTexture(header, GetRasterData(fontRaster));
+            RwTexture *fontTexture = RwTextureCreate(fontRaster);
+            if (!fontTexture) {
+                RwRasterDestroy(fontRaster);
+                return FALSE;
+            }
+            RwTextureSetName(fontTexture, header.name);
+            RwTextureSetMaskName(fontTexture, header.mask);
+            RwTextureSetFilterMode(fontTexture, (RwTextureFilterMode)(header.filterAndAddress & 0xff));
+            RwTextureSetAddressingU(fontTexture, (RwTextureAddressMode)((header.filterAndAddress >> 8) & 0xf));
+            RwTextureSetAddressingV(fontTexture, (RwTextureAddressMode)((header.filterAndAddress >> 12) & 0xf));
+            *(RwTexture **)textureOut = fontTexture;
+            return TRUE;
+        }
+        preReadLevel0 = pixels0;
+        preReadLevel0Size = size0;
+    }
     bool mipFallback = !PortTexCacheIsActive();
     bool isRadar = mipFallback && TexCache::IsRadarTextureName(header.name);
     RwUInt32 skip = 0;
     RwRaster *raster = CreateDecodedRaster(header.width, header.height, levels, alpha, isRadar, mipFallback, &skip);
-    if (!raster)
+    if (!raster) {
+        if (preReadLevel0) {
+            PortMemoryRasterFree(preReadLevel0Size);
+            free(preReadLevel0);
+        }
         return FALSE;
+    }
     RasterData *data = GetRasterData(raster);
     NoteDictionaryTexture(header, data);
     if (data && !data->allocated)
@@ -1260,24 +1462,35 @@ RwBool NativeTextureRead(void *streamIn, void *textureOut, RwInt32)
     RwUInt32 height = header.height;
 
     for (RwUInt32 level = 0; level < levels; level++) {
-        RwUInt32 size;
-        if (RwStreamRead(stream, &size, sizeof(size)) != sizeof(size) || size > MAX_TEXTURE_SOURCE_BYTES) {
+        RwUInt32 size = 0;
+        RwUInt8 *pixels = NULL;
+        if (level == 0 && preReadLevel0) {
+            size = preReadLevel0Size;
+            pixels = preReadLevel0;
+            preReadLevel0 = NULL;
+        } else if (RwStreamRead(stream, &size, sizeof(size)) != sizeof(size) || size > MAX_TEXTURE_SOURCE_BYTES) {
+            if (preReadLevel0) {
+                PortMemoryRasterFree(preReadLevel0Size);
+                free(preReadLevel0);
+            }
             RwRasterDestroy(raster);
             return FALSE;
         }
         // Skip decoding and uploading mip levels outside the allocated GPU mip chain.
         if (level >= skip && (level - skip) < data->levels && size && data->allocated) {
             RwUInt32 dstLevel = level - skip;
-            RwUInt8 *pixels = (RwUInt8 *)malloc(size);
-            if (pixels)
-                PortMemoryRasterAlloc(size);
-            if (!pixels || RwStreamRead(stream, pixels, size) != size) {
-                if (pixels) {
-                    PortMemoryRasterFree(size);
-                    free(pixels);
+            if (!pixels) {
+                pixels = (RwUInt8 *)malloc(size);
+                if (pixels)
+                    PortMemoryRasterAlloc(size);
+                if (!pixels || RwStreamRead(stream, pixels, size) != size) {
+                    if (pixels) {
+                        PortMemoryRasterFree(size);
+                        free(pixels);
+                    }
+                    RwRasterDestroy(raster);
+                    return FALSE;
                 }
-                RwRasterDestroy(raster);
-                return FALSE;
             }
             if (header.d3dFormat == D3DFMT_DXT1 || header.d3dFormat == D3DFMT_DXT3 ||
                 header.d3dFormat == D3DFMT_DXT5) {
@@ -1296,6 +1509,9 @@ RwBool NativeTextureRead(void *streamIn, void *textureOut, RwInt32)
                 RwRasterDestroy(raster);
                 return FALSE;
             }
+            PortMemoryRasterFree(size);
+            free(pixels);
+        } else if (pixels) {
             PortMemoryRasterFree(size);
             free(pixels);
         } else if (!RwStreamSkip(stream, size)) {
@@ -1346,6 +1562,13 @@ bool PortRenderTextureAlpha(RwTexture *texture)
 {
     RasterData *data = texture ? GetRasterData(RwTextureGetRaster(texture)) : NULL;
     return data && data->alpha;
+}
+
+RwRaster *PortRenderCreateAlphaFontRaster(int width, int height, const uint8_t *alphaPixels, bool nearestOnly)
+{
+    if (width <= 0 || height <= 0 || !alphaPixels)
+        return NULL;
+    return CreateAlphaFontRaster((RwUInt32)width, (RwUInt32)height, alphaPixels, 1, nearestOnly);
 }
 
 // Expose level 0 tiled RGB565/RGBA4 storage for direct in-place CPU writes
