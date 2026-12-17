@@ -44,6 +44,7 @@
 #include "inifile.h"
 #include "ModelIndices.h"
 #ifdef PLATFORM_3DS
+#include "pixel_font_3ds.h"
 #include "raster_texels_3ds.h"
 #include "vfx_settings_3ds.h"
 #endif
@@ -742,6 +743,9 @@ void CFont::Initialise()
 
     // the pads' button glyphs (#5634): models/padbtns.txd, when it's there
     CPadGlyphs::Initialise();
+#ifdef PLATFORM_3DS
+    PortPixelFontInit();
+#endif
 }
 
 void CHud::Initialise()

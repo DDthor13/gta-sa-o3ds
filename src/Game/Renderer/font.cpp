@@ -28,6 +28,7 @@
 #include "PadGlyphs.h"
 #ifdef PLATFORM_3DS
 #include "font_snap_3ds.h"
+#include "pixel_font_3ds.h"
 #include "render_hooks_3ds.h"
 
 static void FontSnapMetrics3ds(float *scaleX, float *edgeScaleX, float *originX)
@@ -254,6 +255,18 @@ float CFont::GetCharacterSize(uint8 Character)
     else
         Character = RemapCharacterWithoutGraphic(Character);
 
+#ifdef PLATFORM_3DS
+    float visualScaleX = 1.0f;
+    FontSnapMetrics3ds(NULL, &visualScaleX, NULL);
+    int pixelTier = PortPixelFontReady()
+                        ? PortPixelFontSelectTier(Details.Style == FO_FONT_STYLE_STANDARD && !Details.ExtraFont,
+                                                  Details.Slope, Details.ScaleX, Details.ScaleY, visualScaleX)
+                        : -1;
+    if (pixelTier >= 0 && Character < PORT_PIXEL_FONT_GLYPH_COUNT)
+        return (float)PortPixelFontAdvancePx(pixelTier, Character, Details.Proportional != 0, Details.EdgeAmount) /
+               visualScaleX;
+#endif
+
     if (Details.Proportional)
         return ((float)Size[Details.Style].x[Character] + Details.EdgeAmount) * Details.ScaleX;
 #ifdef PLATFORM_3DS
@@ -341,6 +354,9 @@ void CFont::Shutdown()
     CTxdStore::RemoveTxdSlot(fontTxdId);
 
     CPadGlyphs::Shutdown();  // #5634
+#ifdef PLATFORM_3DS
+    PortPixelFontShutdown();
+#endif
 }
 
 // a button symbol's width at the current scale, as PrintChar draws it and RenderFontBuffer steps past it. Its own
@@ -401,6 +417,31 @@ void CFont::PrintChar(float x, float y, uint8 Character)
 
         if (RenderState.ExtraFont == true && Character == FONT_REPLACEMENT_SPACE_CHAR)
             Character = 0;
+
+#ifdef PLATFORM_3DS
+        if (!CharacterIsSpace && PortPixelFontReady())
+        {
+            float physScaleX = 1.0f;
+            float visualScaleX = 1.0f;
+            float originX = 0.0f;
+            FontSnapMetrics3ds(&physScaleX, &visualScaleX, &originX);
+            int pixelTier = PortPixelFontSelectTier(RenderState.Style == FO_FONT_STYLE_STANDARD && !RenderState.ExtraFont,
+                                                    RenderState.Slope, RenderState.ScaleX, RenderState.ScaleY,
+                                                    visualScaleX);
+            if (pixelTier >= 0 && Character < PORT_PIXEL_FONT_GLYPH_COUNT)
+            {
+                PortPixelFontQuadCoords quad;
+                if (PortPixelFontComputeQuad(pixelTier, Character, x, y, RenderState.ScaleY,
+                                             RenderState.Proportional != 0, physScaleX, visualScaleX, originX, &quad))
+                {
+                    CRect rect(quad.x0, quad.y0, quad.x1, quad.y1);
+                    CSprite2d::AddToBuffer(rect, RenderState.Colour, quad.u0, quad.v0, quad.u1, quad.v0, quad.u0,
+                                           quad.v1, quad.u1, quad.v1);
+                }
+                return;
+            }
+        }
+#endif
 
         float charWidth = RenderState.ScaleX * FONT_GLYPH_SIZE;
         float shortHeight = HALF_GLYPH_HEIGHT(RenderState.ScaleY, FONT_GLYPH_SIZE);
@@ -491,6 +532,19 @@ void CFont::RenderFontBuffer()
     char *pBufferPosn = fontBuffer;
     RenderState = *(CFontRenderState *)pBufferPosn;
 
+#ifdef PLATFORM_3DS
+    bool pixelFontBound = false;
+    float physScaleX = 1.0f;
+    float visualScaleX = 1.0f;
+    float snapOriginX = 0.0f;
+    FontSnapMetrics3ds(&physScaleX, &visualScaleX, &snapOriginX);
+    int statePixelTier =
+        PortPixelFontReady()
+            ? PortPixelFontSelectTier(RenderState.Style == FO_FONT_STYLE_STANDARD && !RenderState.ExtraFont,
+                                      RenderState.Slope, RenderState.ScaleX, RenderState.ScaleY, visualScaleX)
+            : -1;
+#endif
+
     float x = RenderState.x;
     float y = RenderState.y;
 
@@ -510,6 +564,14 @@ void CFont::RenderFontBuffer()
                 break;
 
             RenderState = *(CFontRenderState *)pBufferPosn;
+
+#ifdef PLATFORM_3DS
+            statePixelTier =
+                PortPixelFontReady()
+                    ? PortPixelFontSelectTier(RenderState.Style == FO_FONT_STYLE_STANDARD && !RenderState.ExtraFont,
+                                              RenderState.Slope, RenderState.ScaleX, RenderState.ScaleY, visualScaleX)
+                    : -1;
+#endif
 
             x = RenderState.x;
             y = RenderState.y;
@@ -548,6 +610,25 @@ void CFont::RenderFontBuffer()
         if (RenderState.Slope != 0.0f)
             y = RenderState.Slope * (RenderState.SlopeRefX - x) + RenderState.SlopeRefY;
 
+#ifdef PLATFORM_3DS
+        int charPixelTier = (!PS2Symbol && statePixelTier >= 0 && ThisChar < PORT_PIXEL_FONT_GLYPH_COUNT)
+                                ? statePixelTier
+                                : -1;
+        bool wantPixelFont = charPixelTier >= 0;
+        if (!PS2Symbol && wantPixelFont != pixelFontBound)
+        {
+            CSprite2d::RenderVertexBuffer();
+            if (wantPixelFont)
+                PortPixelFontSetRenderState();
+            else
+            {
+                Sprite[RenderState.Style].SetRenderState();
+                RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void *)TRUE);
+            }
+            pixelFontBound = wantPixelFont;
+        }
+#endif
+
         if (!PS2Symbol || !RenderState.Shadow)
             PrintChar(x, y, ThisChar);
 
@@ -565,24 +646,32 @@ void CFont::RenderFontBuffer()
         }
         else
         {
-            float charAdvance = (GetRenderedCharacterWidth(ThisChar) + RenderState.EdgeAmount) * RenderState.ScaleX;
 #ifdef PLATFORM_3DS
-            if (!RenderState.Proportional)
+            if (charPixelTier >= 0)
             {
-                float scaleX, originX;
-                FontSnapMetrics3ds(&scaleX, NULL, &originX);
-                x += PortFontSnapMonospaceSpan(charAdvance, scaleX);
+                x += (float)PortPixelFontAdvancePx(charPixelTier, ThisChar, RenderState.Proportional != 0,
+                                                   RenderState.EdgeAmount) /
+                     visualScaleX;
                 if (ThisChar == 0)
                     x += RenderState.PixelsToAdd;
-                x = PortFontSnapToPixelGrid(x, scaleX, originX);
+            }
+            else if (!RenderState.Proportional)
+            {
+                float charAdvance = (GetRenderedCharacterWidth(ThisChar) + RenderState.EdgeAmount) * RenderState.ScaleX;
+                x += PortFontSnapMonospaceSpan(charAdvance, physScaleX);
+                if (ThisChar == 0)
+                    x += RenderState.PixelsToAdd;
+                x = PortFontSnapToPixelGrid(x, physScaleX, snapOriginX);
             }
             else
             {
+                float charAdvance = (GetRenderedCharacterWidth(ThisChar) + RenderState.EdgeAmount) * RenderState.ScaleX;
                 x += charAdvance;
                 if (ThisChar == 0)
                     x += RenderState.PixelsToAdd;
             }
 #else
+            float charAdvance = (GetRenderedCharacterWidth(ThisChar) + RenderState.EdgeAmount) * RenderState.ScaleX;
             x += charAdvance;
             if (ThisChar == 0)
                 x += RenderState.PixelsToAdd;
@@ -595,7 +684,14 @@ void CFont::RenderFontBuffer()
         if (PS2Symbol)
         {
             PS2Symbol = FO_PS2_NONE;
+#ifdef PLATFORM_3DS
+            if (pixelFontBound)
+                PortPixelFontSetRenderState();
+            else
+                Sprite[RenderState.Style].SetRenderState();
+#else
             Sprite[RenderState.Style].SetRenderState();
+#endif
         }
     }
 

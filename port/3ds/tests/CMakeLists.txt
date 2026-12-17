@@ -431,6 +431,13 @@ set_property(TARGET font_snap_3ds_test PROPERTY CXX_STANDARD 98)
 target_include_directories(font_snap_3ds_test PRIVATE ../include)
 add_test(NAME font_snap_3ds COMMAND font_snap_3ds_test)
 
+# Verify 3-tier pixel-exact bitmap font atlas coverage, selection, and quad alignment
+add_executable(pixel_font_3ds_test pixel_font_3ds.cpp ../source/pixel_font_3ds.cpp)
+set_property(TARGET pixel_font_3ds_test PROPERTY CXX_STANDARD 98)
+target_compile_definitions(pixel_font_3ds_test PRIVATE GTASA_3DS_HOST_TEST=1)
+target_include_directories(pixel_font_3ds_test PRIVATE ../include ../source)
+add_test(NAME pixel_font_3ds COMMAND pixel_font_3ds_test)
+
 # Verify bottom screen map and touch HUD layouts, coordinates, and pointer state
 add_executable(bottom_ui_3ds_test bottom_ui_3ds.cpp ../source/bottom_ui_state_3ds.cpp)
 set_property(TARGET bottom_ui_3ds_test PROPERTY CXX_STANDARD 98)
