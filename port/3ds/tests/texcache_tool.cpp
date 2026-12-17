@@ -1,6 +1,7 @@
 #include "texcache.h"
 #include "texcache_generate.h"
 #include "texcache_host.h"
+#include "texcache_ui.h"
 
 #include <dirent.h>
 #include <stdio.h>
@@ -9,7 +10,11 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <atomic>
+#include <cctype>
+#include <limits>
 #include <map>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -813,6 +818,478 @@ void TestMissingGame()
     CHECK(stat(options.outputDirectory.c_str(), &info) != 0);
 }
 
+bool ContainsInvalidFloatText(const std::string &text)
+{
+    std::string lower = text;
+    for (char &c : lower)
+        c = (char)std::tolower((unsigned char)c);
+    return lower.find("nan") != std::string::npos || lower.find("inf") != std::string::npos;
+}
+
+void TestCleanUserPathAndJobsParsing()
+{
+    // Surrounding quotes, outer whitespace, PowerShell call prefix, POSIX escapes, and trailing slashes
+    CHECK(TexCacheUi::CleanUserPath("") == "");
+    CHECK(TexCacheUi::CleanUserPath("   \t\r\n ") == "");
+    CHECK(TexCacheUi::CleanUserPath("\"\"") == "");
+    CHECK(TexCacheUi::CleanUserPath("''") == "");
+    CHECK(TexCacheUi::CleanUserPath("  \"/Users/test/GTA San Andreas/\"  ") == "/Users/test/GTA San Andreas");
+    CHECK(TexCacheUi::CleanUserPath("'/Users/test/GTA San Andreas/'") == "/Users/test/GTA San Andreas");
+    CHECK(TexCacheUi::CleanUserPath("& 'C:\\Games\\GTA San Andreas\\'") == "C:\\Games\\GTA San Andreas");
+    CHECK(TexCacheUi::CleanUserPath("& \"/opt/gta sa/\"") == "/opt/gta sa");
+    CHECK(TexCacheUi::CleanUserPath("  &\t/tmp/gtasa/  ") == "/tmp/gtasa");
+    CHECK(TexCacheUi::CleanUserPath("  &   C:\\Games\\GTA\\  ") == "C:\\Games\\GTA");
+    CHECK(TexCacheUi::CleanUserPath("/Users/test/GTA\\ San\\ Andreas/") == "/Users/test/GTA San Andreas");
+    CHECK(TexCacheUi::CleanUserPath("/Users/test/Grand\\ Theft\\ Auto\\ \\(PC\\)///") ==
+          "/Users/test/Grand Theft Auto (PC)");
+    CHECK(TexCacheUi::CleanUserPath("C:\\Games\\GTA San Andreas\\") == "C:\\Games\\GTA San Andreas");
+    CHECK(TexCacheUi::CleanUserPath("/") == "/");
+    CHECK(TexCacheUi::CleanUserPath("///") == "/");
+    CHECK(TexCacheUi::CleanUserPath("C:\\") == "C:\\");
+    CHECK(TexCacheUi::CleanUserPath("C:\\\\\\") == "C:\\");
+    CHECK(TexCacheUi::CleanUserPath("/a/b/c///") == "/a/b/c");
+
+    // Reject malformed or out-of-range job counts outside 1 to 256
+    unsigned jobs = 0;
+    std::string error;
+    CHECK(TexCacheUi::ParseJobsArgument("1", &jobs, &error) && jobs == 1);
+    CHECK(TexCacheUi::ParseJobsArgument("8", &jobs, &error) && jobs == 8);
+    CHECK(TexCacheUi::ParseJobsArgument("256", &jobs, &error) && jobs == 256);
+
+    const char *invalidJobs[] = {"", "0", "-1", "4abc", "257", "999999999999", "999999999999999999999999999999",
+                                 " 4", "+4"};
+    for (size_t i = 0; i < sizeof(invalidJobs) / sizeof(invalidJobs[0]); i++) {
+        jobs = 99;
+        error.clear();
+        CHECK(!TexCacheUi::ParseJobsArgument(invalidJobs[i], &jobs, &error));
+        CHECK(jobs == 99 && !error.empty());
+    }
+    jobs = 99;
+    error.clear();
+    CHECK(!TexCacheUi::ParseJobsArgument(nullptr, &jobs, &error) && jobs == 99 && !error.empty());
+
+    // Output directory normalization strips trailing textures.cache unless it names an existing directory
+    bool stripped = false;
+    std::string nonExisting = work + "/norm-out";
+    CHECK(TexCacheHost::NormalizeOutputDirectory(nonExisting + "/textures.cache", &stripped) == nonExisting &&
+          stripped);
+    CHECK(TexCacheHost::NormalizeOutputDirectory(nonExisting + "/TEXTURES.CACHE", &stripped) == nonExisting &&
+          stripped);
+    CHECK(TexCacheHost::NormalizeOutputDirectory(nonExisting + "///Textures.Cache", &stripped) == nonExisting &&
+          stripped);
+    CHECK(TexCacheHost::NormalizeOutputDirectory("textures.cache", &stripped) == "." && stripped);
+    CHECK(TexCacheHost::NormalizeOutputDirectory("/TEXTURES.CACHE", &stripped) == "/" && stripped);
+    CHECK(TexCacheHost::NormalizeOutputDirectory(nonExisting + "/other.cache", &stripped) ==
+              nonExisting + "/other.cache" &&
+          !stripped);
+    CHECK(TexCacheHost::NormalizeOutputDirectory(nonExisting, &stripped) == nonExisting && !stripped);
+    CHECK(TexCacheHost::NormalizeOutputDirectory("", &stripped) == "" && !stripped);
+
+    std::string existingRoot = work + "/norm-existing";
+    std::string dirNamedCache = existingRoot + "/textures.cache";
+    mkdir(existingRoot.c_str(), 0755);
+    mkdir(dirNamedCache.c_str(), 0755);
+    CHECK(TexCacheHost::NormalizeOutputDirectory(existingRoot, &stripped) == existingRoot && !stripped);
+    CHECK(TexCacheHost::NormalizeOutputDirectory(dirNamedCache, &stripped) == dirNamedCache && !stripped);
+    Remove(existingRoot);
+}
+
+void TestSteamVdfAndFormatting()
+{
+    const std::string vdf =
+        "\xef\xbb\xbf"
+        "// Steam library folders\n"
+        "\"libraryfolders\"\n"
+        "{\n"
+        "    \"0\"\n"
+        "    {\n"
+        "        \"path\"\t\"C:\\\\Program Files (x86)\\\\Steam\"\n"
+        "        \"label\"\t\"\"\n"
+        "    }\n"
+        "    \"1\"\n"
+        "    {\n"
+        "        \"path\"\t\"D:\\\\SteamLibrary\\\\\"\n"
+        "    }\n"
+        "    \"2\"\n"
+        "    {\n"
+        "        \"path\"\t\"d:\\\\steamlibrary\"\n"
+        "    }\n"
+        "    \"3\"\n"
+        "    {\n"
+        "        \"path\"\t\"/mnt/games/SteamLibrary/\"\n"
+        "    }\n"
+        "    \"4\"\n"
+        "    {\n"
+        "        \"path\"\t\"/mnt/games/SteamLibrary\"\n"
+        "    }\n"
+        "    \"5\"\t\"E:\\\\LegacySteam\\\\\"\n"
+        "}\n";
+    std::vector<std::string> libs = TexCacheUi::ParseSteamLibraryFoldersVdf(vdf);
+    CHECK(libs.size() == 4);
+    if (libs.size() == 4) {
+        CHECK(libs[0] == "C:\\Program Files (x86)\\Steam");
+        CHECK(libs[1] == "D:\\SteamLibrary");
+        CHECK(libs[2] == "/mnt/games/SteamLibrary");
+        CHECK(libs[3] == "E:\\LegacySteam");
+    }
+    CHECK(TexCacheUi::ParseSteamLibraryFoldersVdf("// empty\n").empty());
+
+    const double nanVal = std::numeric_limits<double>::quiet_NaN();
+    const double infVal = std::numeric_limits<double>::infinity();
+    CHECK(TexCacheUi::FormatDuration(0.0) == "00:00");
+    CHECK(TexCacheUi::FormatDuration(-5.0) == "00:00");
+    CHECK(TexCacheUi::FormatDuration(nanVal) == "00:00");
+    CHECK(TexCacheUi::FormatDuration(infVal) == "00:00");
+    CHECK(TexCacheUi::FormatDuration(5.2) == "00:05");
+    CHECK(TexCacheUi::FormatDuration(65.0) == "01:05");
+    CHECK(TexCacheUi::FormatDuration(3599.0) == "59:59");
+    CHECK(TexCacheUi::FormatDuration(3600.0) == "1h 00m");
+    CHECK(TexCacheUi::FormatDuration(7384.0) == "2h 03m");
+
+    CHECK(TexCacheUi::FormatBytes(0) == "0 B");
+    CHECK(TexCacheUi::FormatBytes(1023) == "1023 B");
+    CHECK(TexCacheUi::FormatBytes(1024) == "1.0 KiB");
+    CHECK(TexCacheUi::FormatBytes(1536) == "1.5 KiB");
+    CHECK(TexCacheUi::FormatBytes(1024ULL * 1024ULL) == "1.0 MiB");
+    CHECK(TexCacheUi::FormatBytes(1024ULL * 1024ULL * 1024ULL) == "1.00 GiB");
+    CHECK(TexCacheUi::FormatBytes(1536ULL * 1024ULL * 1024ULL) == "1.50 GiB");
+
+    TexCacheHost::Progress scan;
+    scan.phase = TexCacheHost::ProgressPhase::Scanning;
+    scan.completed = 40;
+    scan.total = 100;
+    scan.elapsedSeconds = 2.0;
+    scan.currentLabel = "models/gta3.img";
+    std::string scanLine = TexCacheUi::FormatProgressLine(scan, 100, false);
+    CHECK(scanLine.find("Scanning sources 40/100") != std::string::npos);
+    CHECK(scanLine.find("00:02") != std::string::npos);
+    CHECK(!ContainsInvalidFloatText(scanLine));
+
+    TexCacheHost::Progress conv;
+    conv.phase = TexCacheHost::ProgressPhase::Converting;
+    conv.completed = 50;
+    conv.total = 100;
+    conv.sourceBytes = 50ULL * 1024ULL * 1024ULL;
+    conv.totalSourceBytes = 100ULL * 1024ULL * 1024ULL;
+    conv.elapsedSeconds = 10.0;
+    conv.currentLabel = "models/gta3.img:very_long_dictionary_name_for_truncation.txd";
+    std::string convAscii = TexCacheUi::FormatProgressLine(conv, 120, false);
+    std::string convUnicode = TexCacheUi::FormatProgressLine(conv, 120, true);
+    CHECK(convAscii.find("Converting [") != std::string::npos);
+    CHECK(convAscii.find("50%") != std::string::npos && convAscii.find("50/100") != std::string::npos);
+    CHECK(convAscii.find("ETA 00:10") != std::string::npos);
+    CHECK(!ContainsInvalidFloatText(convAscii));
+    CHECK(convUnicode.find("\xe2\x94\x81") != std::string::npos && convUnicode.find("ETA 00:10") != std::string::npos);
+    CHECK(!ContainsInvalidFloatText(convUnicode));
+
+    TexCacheHost::Progress fin;
+    fin.phase = TexCacheHost::ProgressPhase::Finalizing;
+    fin.completed = 100;
+    fin.total = 100;
+    fin.cacheBytes = 128ULL * 1024ULL * 1024ULL;
+    fin.elapsedSeconds = 12.0;
+    std::string finLine = TexCacheUi::FormatProgressLine(fin, 100, false);
+    CHECK(finLine.find("Finalizing textures.cache...") != std::string::npos);
+    CHECK(finLine.find("128.0 MiB") != std::string::npos && finLine.find("00:12") != std::string::npos);
+    CHECK(!ContainsInvalidFloatText(finLine));
+
+    TexCacheHost::Progress ver;
+    ver.phase = TexCacheHost::ProgressPhase::Verifying;
+    ver.completed = 25;
+    ver.total = 100;
+    ver.elapsedSeconds = 5.0;
+    ver.currentLabel = "models/fonts.txd";
+    std::string verLine = TexCacheUi::FormatProgressLine(ver, 120, false);
+    CHECK(verLine.find("Verifying [") != std::string::npos);
+    CHECK(verLine.find("25%") != std::string::npos && verLine.find("ETA 00:15") != std::string::npos);
+    CHECK(!ContainsInvalidFloatText(verLine));
+
+    const TexCacheHost::Progress samples[] = {scan, conv, fin, ver};
+    const unsigned widths[] = {24, 32, 40, 56, 76, 80, 100, 120};
+    for (size_t i = 0; i < sizeof(samples) / sizeof(samples[0]); i++) {
+        for (size_t w = 0; w < sizeof(widths) / sizeof(widths[0]); w++) {
+            for (int u = 0; u < 2; u++) {
+                std::string line = TexCacheUi::FormatProgressLine(samples[i], widths[w], u != 0);
+                CHECK(TexCacheUi::DisplayColumns(line) <= widths[w]);
+                CHECK(!ContainsInvalidFloatText(line));
+            }
+        }
+        std::string defaultLine = TexCacheUi::FormatProgressLine(samples[i], 0, false);
+        CHECK(TexCacheUi::DisplayColumns(defaultLine) <= 80);
+    }
+
+    // Degenerate progress counters and non-finite timings never emit NaN or Inf
+    TexCacheHost::Progress edge = conv;
+    edge.completed = 0;
+    edge.sourceBytes = 0;
+    std::string zeroLine = TexCacheUi::FormatProgressLine(edge, 120, false);
+    CHECK(zeroLine.find("ETA") == std::string::npos && !ContainsInvalidFloatText(zeroLine));
+    edge = conv;
+    edge.elapsedSeconds = nanVal;
+    CHECK(!ContainsInvalidFloatText(TexCacheUi::FormatProgressLine(edge, 120, false)));
+    edge.elapsedSeconds = infVal;
+    CHECK(!ContainsInvalidFloatText(TexCacheUi::FormatProgressLine(edge, 120, false)));
+    edge = conv;
+    edge.sourceBytes = 200;
+    edge.totalSourceBytes = 100;
+    std::string overflowBytesLine = TexCacheUi::FormatProgressLine(edge, 120, false);
+    CHECK(overflowBytesLine.find("ETA 00:10") != std::string::npos && !ContainsInvalidFloatText(overflowBytesLine));
+}
+
+void TestGameDirectoryInspection()
+{
+    TexCacheHost::GameInspection missing = TexCacheHost::InspectGameDirectory(work + "/inspect-missing");
+    CHECK(missing.status == TexCacheHost::GameStatus::Missing);
+    CHECK(!missing.hasGta3Img && missing.sourceCount == 0);
+    CHECK(TexCacheHost::InspectGameDirectory("").status == TexCacheHost::GameStatus::Missing);
+
+    std::string plainFile = work + "/inspect-plain.txt";
+    CHECK(WriteFile(plainFile, Bytes(4, 0x41)));
+    TexCacheHost::GameInspection notDir = TexCacheHost::InspectGameDirectory(plainFile);
+    CHECK(notDir.status == TexCacheHost::GameStatus::NotDirectory && notDir.suggestedPath.empty());
+
+    std::string emptyDir = work + "/inspect-empty";
+    mkdir(emptyDir.c_str(), 0755);
+    TexCacheHost::GameInspection emptyInsp = TexCacheHost::InspectGameDirectory(emptyDir);
+    CHECK(emptyInsp.status == TexCacheHost::GameStatus::NotGameFolder);
+    CHECK(!emptyInsp.hasGta3Img && emptyInsp.sourceCount == 0 && emptyInsp.suggestedPath.empty());
+
+    std::string emptyOut = work + "/out-inspect-empty";
+    TexCacheHost::Options emptyOptions;
+    emptyOptions.gameDirectory = emptyDir;
+    emptyOptions.outputDirectory = emptyOut;
+    emptyOptions.log = quiet;
+    TexCacheHost::Summary emptySummary;
+    CHECK(TexCacheHost::Convert(emptyOptions, &emptySummary) != 0);
+    struct stat info;
+    CHECK(stat(emptyOut.c_str(), &info) != 0);
+
+    std::string wrapDir = work + "/inspect-wrap";
+    std::string gameDir = wrapDir + "/gtasa";
+    mkdir(wrapDir.c_str(), 0755);
+    mkdir(gameDir.c_str(), 0755);
+    mkdir((gameDir + "/models").c_str(), 0755);
+    std::vector<Entry> single(1);
+    single[0].name = "sample.txd";
+    single[0].data = Txd({Texture("sample", 8, 8, 1, false)});
+    CHECK(WriteFile(gameDir + "/models/gta3.img", Img(single)));
+    CHECK(WriteFile(gameDir + "/gta_sa.exe", Bytes(2, 0x4d)));
+
+    TexCacheHost::GameInspection validInsp = TexCacheHost::InspectGameDirectory(gameDir);
+    CHECK(validInsp.status == TexCacheHost::GameStatus::UnverifiedOrModified);
+    CHECK(validInsp.hasGta3Img && validInsp.sourceCount == 1 && !validInsp.normalizedPath.empty());
+
+    TexCacheHost::GameInspection modelsInsp = TexCacheHost::InspectGameDirectory(gameDir + "/models");
+    CHECK(modelsInsp.status == TexCacheHost::GameStatus::NotGameFolder);
+    CHECK(modelsInsp.suggestedPath == validInsp.normalizedPath);
+
+    TexCacheHost::GameInspection exeInsp = TexCacheHost::InspectGameDirectory(gameDir + "/gta_sa.exe");
+    CHECK(exeInsp.status == TexCacheHost::GameStatus::NotDirectory);
+    CHECK(exeInsp.suggestedPath == validInsp.normalizedPath);
+
+    TexCacheHost::GameInspection imgInsp = TexCacheHost::InspectGameDirectory(gameDir + "/models/gta3.img");
+    CHECK(imgInsp.status == TexCacheHost::GameStatus::NotDirectory);
+    CHECK(imgInsp.suggestedPath == validInsp.normalizedPath);
+
+    TexCacheHost::GameInspection wrapInsp = TexCacheHost::InspectGameDirectory(wrapDir);
+    CHECK(wrapInsp.status == TexCacheHost::GameStatus::NotGameFolder);
+    CHECK(wrapInsp.suggestedPath == validInsp.normalizedPath);
+
+    Remove(plainFile);
+    Remove(emptyDir);
+    Remove(emptyOut);
+    Remove(wrapDir);
+}
+
+struct ProgressRecord {
+    std::mutex lock;
+    bool sawScanning = false;
+    bool sawConverting = false;
+    bool sawFinalizing = false;
+    bool sawVerifying = false;
+    unsigned lastConvertCompleted = 0;
+    unsigned lastConvertTotal = 0;
+    unsigned lastFinalCompleted = 0;
+    unsigned lastFinalTotal = 0;
+    unsigned lastVerifyCompleted = 0;
+    unsigned lastVerifyTotal = 0;
+    bool countExceededTotal = false;
+
+    void Record(const TexCacheHost::Progress &p)
+    {
+        std::lock_guard<std::mutex> guard(lock);
+        if (p.total > 0 && p.completed > p.total)
+            countExceededTotal = true;
+        switch (p.phase) {
+        case TexCacheHost::ProgressPhase::Scanning:
+            sawScanning = true;
+            break;
+        case TexCacheHost::ProgressPhase::Converting:
+            sawConverting = true;
+            lastConvertCompleted = p.completed;
+            lastConvertTotal = p.total;
+            break;
+        case TexCacheHost::ProgressPhase::Finalizing:
+            sawFinalizing = true;
+            lastFinalCompleted = p.completed;
+            lastFinalTotal = p.total;
+            break;
+        case TexCacheHost::ProgressPhase::Verifying:
+            sawVerifying = true;
+            lastVerifyCompleted = p.completed;
+            lastVerifyTotal = p.total;
+            break;
+        }
+    }
+};
+
+void TestProgressReuseRaceAndCancel()
+{
+    std::string progGame = work + "/progress-game";
+    std::string progOut = work + "/progress-out";
+    mkdir(progGame.c_str(), 0755);
+    mkdir((progGame + "/models").c_str(), 0755);
+
+    auto writeFixture = [&](uint8_t evenDelta, uint8_t oddDelta) {
+        std::vector<Entry> entries(16);
+        for (unsigned i = 0; i < 16; i++) {
+            char fileName[24];
+            snprintf(fileName, sizeof(fileName), "d%02u.txd", i);
+            char texName[24];
+            snprintf(texName, sizeof(texName), "tex_%02u", i);
+            uint8_t delta = (i % 2 == 0) ? evenDelta : oddDelta;
+            uint8_t seed = (uint8_t)(i + 1 + delta);
+            entries[i].name = fileName;
+            entries[i].data = Txd({Texture(texName, 16, 16, seed, (i & 1u) != 0)});
+        }
+        CHECK(WriteFile(progGame + "/models/gta3.img", Img(entries)));
+        for (unsigned i = 0; i < 4; i++) {
+            char fileName[24];
+            snprintf(fileName, sizeof(fileName), "l%u.txd", i);
+            char texName[24];
+            snprintf(texName, sizeof(texName), "loose_%u", i);
+            uint8_t delta = (i % 2 == 0) ? evenDelta : oddDelta;
+            uint8_t seed = (uint8_t)(40 + i + delta);
+            CHECK(WriteFile(progGame + "/models/" + fileName, Txd({Texture(texName, 16, 16, seed, (i & 1u) != 0)})));
+        }
+    };
+
+    writeFixture(0, 0);
+
+    ProgressRecord firstRec;
+    TexCacheHost::Options options;
+    options.gameDirectory = progGame;
+    options.outputDirectory = progOut;
+    options.jobs = 4;
+    options.encoder = TexCache::ENCODER_MEDIUM;
+    options.log = quiet;
+    options.onProgress = [&](const TexCacheHost::Progress &p) { firstRec.Record(p); };
+
+    TexCacheHost::Summary summary;
+    CHECK(TexCacheHost::Convert(options, &summary) == 0);
+    CHECK(!summary.cancelled && !summary.upToDate);
+    CHECK(summary.dictionaries == 20 && summary.converted == 20 && summary.reused == 0);
+    CHECK(firstRec.sawScanning && firstRec.sawConverting && firstRec.sawFinalizing && !firstRec.countExceededTotal);
+    CHECK(firstRec.lastConvertTotal == 20 && firstRec.lastConvertCompleted == firstRec.lastConvertTotal);
+    CHECK(firstRec.lastFinalTotal == 20 && firstRec.lastFinalCompleted == firstRec.lastFinalTotal);
+
+    // Interleave modified and reused entries across four workers to exercise Pass 2 reuse handling
+    writeFixture(77, 0);
+    ProgressRecord reuseRec;
+    options.onProgress = [&](const TexCacheHost::Progress &p) { reuseRec.Record(p); };
+    CHECK(TexCacheHost::Convert(options, &summary) == 0);
+    CHECK(!summary.cancelled && !summary.upToDate);
+    CHECK(summary.dictionaries == 20 && summary.reused == 10 && summary.converted == 10);
+    CHECK(reuseRec.sawScanning && reuseRec.sawConverting && reuseRec.sawFinalizing && !reuseRec.countExceededTotal);
+    CHECK(reuseRec.lastConvertTotal == 20 && reuseRec.lastConvertCompleted == reuseRec.lastConvertTotal);
+    CHECK(reuseRec.lastFinalTotal == 20 && reuseRec.lastFinalCompleted == reuseRec.lastFinalTotal);
+
+    ProgressRecord verifyRec;
+    CHECK(TexCacheHost::Verify(progGame, Cache(progOut), 4, quiet,
+                               [&](const TexCacheHost::Progress &p) { verifyRec.Record(p); }) == 0);
+    CHECK(verifyRec.sawVerifying && !verifyRec.countExceededTotal);
+    CHECK(verifyRec.lastVerifyTotal == 20 && verifyRec.lastVerifyCompleted == verifyRec.lastVerifyTotal);
+
+    // Swap modified parity so leading entries reuse while trailing entries convert concurrently
+    writeFixture(77, 55);
+    ProgressRecord swapRec;
+    options.onProgress = [&](const TexCacheHost::Progress &p) { swapRec.Record(p); };
+    CHECK(TexCacheHost::Convert(options, &summary) == 0);
+    CHECK(!summary.cancelled && !summary.upToDate);
+    CHECK(summary.dictionaries == 20 && summary.reused == 10 && summary.converted == 10);
+    CHECK(swapRec.sawScanning && swapRec.sawConverting && swapRec.sawFinalizing && !swapRec.countExceededTotal);
+    CHECK(TexCacheHost::Verify(progGame, Cache(progOut), 4, quiet) == 0);
+
+    // Pre-cancelled conversion exits with 130 without leaving a temporary cache
+    struct stat info;
+    std::string cancelPreOut = work + "/progress-cancel-pre";
+    std::atomic<bool> cancelPre(true);
+    TexCacheHost::Options cancelPreOpts;
+    cancelPreOpts.gameDirectory = progGame;
+    cancelPreOpts.outputDirectory = cancelPreOut;
+    cancelPreOpts.jobs = 4;
+    cancelPreOpts.log = quiet;
+    cancelPreOpts.cancel = &cancelPre;
+    TexCacheHost::Summary cancelPreSummary;
+    CHECK(TexCacheHost::Convert(cancelPreOpts, &cancelPreSummary) == 130);
+    CHECK(cancelPreSummary.cancelled);
+    CHECK(stat((Cache(cancelPreOut) + ".tmp").c_str(), &info) != 0);
+    CHECK(stat(Cache(cancelPreOut).c_str(), &info) != 0);
+
+    // Cancelling once Converting begins must clean up the open temporary cache file
+    std::string cancelMidOut = work + "/progress-cancel-mid";
+    std::atomic<bool> cancelMid(false);
+    bool triggeredCancel = false;
+    TexCacheHost::Options cancelMidOpts;
+    cancelMidOpts.gameDirectory = progGame;
+    cancelMidOpts.outputDirectory = cancelMidOut;
+    cancelMidOpts.jobs = 4;
+    cancelMidOpts.log = quiet;
+    cancelMidOpts.cancel = &cancelMid;
+    cancelMidOpts.onProgress = [&](const TexCacheHost::Progress &p) {
+        if (p.phase == TexCacheHost::ProgressPhase::Converting) {
+            triggeredCancel = true;
+            cancelMid.store(true, std::memory_order_relaxed);
+        }
+    };
+    TexCacheHost::Summary cancelMidSummary;
+    CHECK(TexCacheHost::Convert(cancelMidOpts, &cancelMidSummary) == 130);
+    CHECK(triggeredCancel && cancelMidSummary.cancelled);
+    CHECK(stat((Cache(cancelMidOut) + ".tmp").c_str(), &info) != 0);
+    CHECK(stat(Cache(cancelMidOut).c_str(), &info) != 0);
+
+    Remove(progGame);
+    Remove(progOut);
+    Remove(cancelPreOut);
+    Remove(cancelMidOut);
+}
+
+void TestVerifyInvalidGameDir()
+{
+    std::string validCache = Cache(work + "/out-one");
+    CHECK(TexCacheHost::Verify(game, validCache, 2, quiet) == 0);
+
+    CHECK(TexCacheHost::Verify(work + "/verify-no-such-game", validCache, 2, quiet) != 0);
+
+    std::string notDir = work + "/verify-not-a-dir";
+    CHECK(WriteFile(notDir, Bytes(8, 0x33)));
+    CHECK(TexCacheHost::Verify(notDir, validCache, 2, quiet) != 0);
+
+    std::string emptyGame = work + "/verify-empty-game";
+    mkdir(emptyGame.c_str(), 0755);
+    CHECK(TexCacheHost::Verify(emptyGame, validCache, 2, quiet) != 0);
+
+    std::string wrongGame = work + "/verify-wrong-game";
+    mkdir(wrongGame.c_str(), 0755);
+    mkdir((wrongGame + "/models").c_str(), 0755);
+    CHECK(WriteFile(wrongGame + "/models/fonts.txd", Txd({Texture("font", 32, 32, 9, true)})));
+    CHECK(TexCacheHost::Verify(wrongGame, validCache, 2, quiet) != 0);
+
+    Remove(notDir);
+    Remove(emptyGame);
+    Remove(wrongGame);
+}
+
 }  // namespace
 
 int main(int argc, char **argv)
@@ -827,9 +1304,14 @@ int main(int argc, char **argv)
     quiet = fopen("/dev/null", "w");
     BuildGame();
     TestMissingGame();
+    TestCleanUserPathAndJobsParsing();
+    TestSteamVdfAndFormatting();
+    TestGameDirectoryInspection();
     TestConverter();
     TestGenerator();
     TestPlanLister();
+    TestProgressReuseRaceAndCancel();
+    TestVerifyInvalidGameDir();
     fclose(quiet);
     if (failures) {
         fprintf(stderr, "%d texcache tool check(s) failed\n", failures);

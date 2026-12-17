@@ -6,6 +6,7 @@
 #include <ctype.h>
 #include <errno.h>
 #include <limits.h>
+#include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -19,6 +20,19 @@
 #include <windows.h>
 #include <direct.h>
 #include <io.h>
+
+#ifndef THREAD_PRIORITY_BELOW_NORMAL
+#define THREAD_PRIORITY_BELOW_NORMAL (-1)
+#endif
+#ifndef ERROR_SHARING_VIOLATION
+#define ERROR_SHARING_VIOLATION 32L
+#endif
+#ifndef ERROR_ACCESS_DENIED
+#define ERROR_ACCESS_DENIED 5L
+#endif
+#ifndef MOVEFILE_REPLACE_EXISTING
+#define MOVEFILE_REPLACE_EXISTING 0x00000001
+#endif
 #else
 #include <dirent.h>
 #include <fcntl.h>
@@ -31,9 +45,12 @@
 #include <algorithm>
 #include <chrono>
 #include <condition_variable>
+#include <cstdint>
+#include <filesystem>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <system_error>
 #include <thread>
 #include <tuple>
 
@@ -43,6 +60,47 @@ namespace {
 
 const size_t WINDOW = 256;
 const uint32_t MAX_SECTORS = 1u << 24;
+const unsigned MAX_THREADS = 256;
+const unsigned MAX_WALK_DEPTH = 8;
+const char MAIN_SCM_SHA256[] = "601def3baae766ce6a23e2f0b9b48f6b33c9a64e2fc32eb4f22ddea8b868b0fa";
+const char TRAK_LKUP_MD5[] = "78c9a387cd645327f40db34cddb4f54e";
+
+void Logf(FILE *log, const char *format, ...)
+{
+    if (!log)
+        return;
+    va_list args;
+    va_start(args, format);
+    vfprintf(log, format, args);
+    va_end(args);
+    fflush(log);
+}
+
+unsigned ResolveThreads(unsigned requested)
+{
+    unsigned count = requested ? requested : std::max(1u, std::thread::hardware_concurrency());
+    if (count < 1)
+        count = 1;
+    if (count > MAX_THREADS)
+        count = MAX_THREADS;
+    return count;
+}
+
+void LowerWorkerPriority()
+{
+#ifdef _WIN32
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+#endif
+}
+
+void RemoveFilePath(const std::string &path)
+{
+#ifdef _WIN32
+    _unlink(path.c_str());
+#else
+    unlink(path.c_str());
+#endif
+}
 
 int CompareNoCase(const char *left, const char *right)
 {
@@ -100,6 +158,27 @@ std::string StripTrailingSeparators(std::string path)
     }
     return path;
 }
+
+// Retry atomic file replacement when antivirus scanners hold transient handles.
+bool MoveReplaceWithRetry(const std::string &source, const std::string &destination, DWORD *lastError)
+{
+    const int maxRetries = 20;
+    for (int attempt = 0; attempt <= maxRetries; attempt++) {
+        if (MoveFileExA(source.c_str(), destination.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+            if (lastError)
+                *lastError = ERROR_SUCCESS;
+            return true;
+        }
+        DWORD code = GetLastError();
+        if (lastError)
+            *lastError = code;
+        if (code != ERROR_SHARING_VIOLATION && code != ERROR_ACCESS_DENIED)
+            return false;
+        if (attempt < maxRetries)
+            Sleep(100);
+    }
+    return false;
+}
 #endif
 
 class MappedFile {
@@ -153,6 +232,17 @@ public:
         struct stat info;
         if (fstat(fd_, &info) != 0) {
             *error = path + ": " + strerror(errno);
+            Close();
+            return false;
+        }
+        if (!S_ISREG(info.st_mode)) {
+            *error = path + ": not a regular file";
+            Close();
+            return false;
+        }
+        if (info.st_size < 0 || (uint64_t)info.st_size > (uint64_t)~(size_t)0) {
+            *error = path + ": file too large to map";
+            Close();
             return false;
         }
         size = (size_t)info.st_size;
@@ -161,6 +251,7 @@ public:
             if (map_ == MAP_FAILED) {
                 map_ = nullptr;
                 *error = path + ": " + strerror(errno);
+                Close();
                 return false;
             }
             data = (const uint8_t *)map_;
@@ -284,6 +375,12 @@ bool IsFile(const std::string &path)
     return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0;
 }
 
+bool IsSymlink(const std::string &path)
+{
+    DWORD attrs = GetFileAttributesA(path.c_str());
+    return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+}
+
 bool PathExists(const std::string &path)
 {
     return GetFileAttributesA(path.c_str()) != INVALID_FILE_ATTRIBUTES;
@@ -320,6 +417,12 @@ bool IsFile(const std::string &path)
     return stat(path.c_str(), &info) == 0 && S_ISREG(info.st_mode);
 }
 
+bool IsSymlink(const std::string &path)
+{
+    struct stat info;
+    return lstat(path.c_str(), &info) == 0 && S_ISLNK(info.st_mode);
+}
+
 bool PathExists(const std::string &path)
 {
     struct stat info;
@@ -340,6 +443,40 @@ std::vector<std::string> ListDirectory(const std::string &path)
     return names;
 }
 #endif
+
+std::string ParentDirectory(const std::string &path)
+{
+    if (path.empty())
+        return std::string();
+    std::string trimmed = path;
+    while (trimmed.size() > 1 && IsSeparator(trimmed.back())) {
+#ifdef _WIN32
+        if (trimmed.size() == 3 && isalpha((unsigned char)trimmed[0]) && trimmed[1] == ':')
+            break;
+#endif
+        trimmed.pop_back();
+    }
+#ifdef _WIN32
+    if (trimmed.size() == 3 && isalpha((unsigned char)trimmed[0]) && trimmed[1] == ':' && IsSeparator(trimmed[2]))
+        return std::string();
+    if (trimmed.size() == 2 && isalpha((unsigned char)trimmed[0]) && trimmed[1] == ':')
+        return std::string();
+    size_t sep = trimmed.find_last_of("/\\");
+#else
+    if (trimmed == "/")
+        return std::string();
+    size_t sep = trimmed.find_last_of('/');
+#endif
+    if (sep == std::string::npos)
+        return std::string();
+    if (sep == 0)
+        return trimmed.substr(0, 1);
+#ifdef _WIN32
+    if (sep == 2 && isalpha((unsigned char)trimmed[0]) && trimmed[1] == ':')
+        return trimmed.substr(0, 3);
+#endif
+    return trimmed.substr(0, sep);
+}
 
 std::vector<std::string> SplitPath(const std::string &path)
 {
@@ -607,25 +744,25 @@ std::vector<std::string> ImgCandidates(const std::string &game)
     return unique;
 }
 
-void WalkTxd(const std::string &game, const std::string &relative, std::vector<std::string> *files)
+void WalkTxd(const std::string &game, const std::string &relative, std::vector<std::string> *files, unsigned depth = 0)
 {
+    if (depth >= MAX_WALK_DEPTH)
+        return;
     for (const std::string &name : ListDirectory(Join(game, relative))) {
         std::string child = Join(relative, name);
         std::string full = Join(game, child);
         if (IsDirectory(full)) {
-            WalkTxd(game, child, files);
+            // Skip directory symlinks to avoid infinite recursion on cycles.
+            if (!IsSymlink(full) && depth + 1 < MAX_WALK_DEPTH)
+                WalkTxd(game, child, files, depth + 1);
         } else if (name.size() > 4 && !CompareNoCase(name.c_str() + name.size() - 4, ".txd") && IsFile(full)) {
             files->push_back(child);
         }
     }
 }
 
-bool Selected(const Options &options, const std::string &path, FILE *log)
+bool MatchesOnly(const Options &options, const std::string &path)
 {
-    if (TexCache::IsExcludedSource(path.c_str())) {
-        fprintf(log, "texcache: %s excluded: locked for CPU reads\n", path.c_str());
-        return false;
-    }
     if (options.only.empty())
         return true;
     for (const std::string &only : options.only)
@@ -634,10 +771,31 @@ bool Selected(const Options &options, const std::string &path, FILE *log)
     return false;
 }
 
+bool Selected(const Options &options, const std::string &path, FILE *log, unsigned *excluded)
+{
+    if (!MatchesOnly(options, path))
+        return false;
+    if (TexCache::IsExcludedSource(path.c_str())) {
+        if (excluded)
+            (*excluded)++;
+        if (options.verbose)
+            Logf(log, "texcache: %s excluded: locked for CPU reads\n", path.c_str());
+        return false;
+    }
+    return true;
+}
+
 void SetName(TexCache::PackSlot *slot, const char *name)
 {
     memset(slot->name, 0, sizeof(slot->name));
     strncpy(slot->name, name, sizeof(slot->name));
+}
+
+std::string ItemLabel(const Source &source, const Item &item)
+{
+    if (source.kind == TexCache::SECTION_LOOSE)
+        return source.path;
+    return source.path + ":" + std::string(item.slot.name, strnlen(item.slot.name, 24));
 }
 
 bool AddImg(const std::string &game, const std::string &candidate, std::vector<std::unique_ptr<Source>> *sources,
@@ -652,7 +810,7 @@ bool AddImg(const std::string &game, const std::string &candidate, std::vector<s
     source->kind = TexCache::SECTION_IMG;
     std::string error;
     if (!source->file.Open(source->fullPath, &error)) {
-        fprintf(log, "texcache: %s\n", error.c_str());
+        Logf(log, "texcache: %s\n", error.c_str());
         return false;
     }
     uint32_t count;
@@ -661,7 +819,7 @@ bool AddImg(const std::string &game, const std::string &candidate, std::vector<s
     if (status == TexCache::OK)
         status = TexCache::ParseImgDirectory(source->file.data, source->file.size, entries.data(), count);
     if (status != TexCache::OK) {
-        fprintf(log, "texcache: %s: %s\n", source->path.c_str(), TexCache::StatusText(status));
+        Logf(log, "texcache: %s: %s\n", source->path.c_str(), TexCache::StatusText(status));
         return false;
     }
     source->entries = count;
@@ -712,7 +870,7 @@ bool AddLoose(const std::string &game, const std::string &relative, std::vector<
     source->entries = 1;
     std::string error;
     if (!source->file.Open(source->fullPath, &error)) {
-        fprintf(log, "texcache: %s\n", error.c_str());
+        Logf(log, "texcache: %s\n", error.c_str());
         return false;
     }
     source->firstItem = items->size();
@@ -740,20 +898,20 @@ void LoadOldPack(const std::string &path, OldPack *old, FILE *log)
         return;
     std::string error;
     if (!old->file.Open(path, &error)) {
-        fprintf(log, "texcache: existing cache ignored: %s\n", error.c_str());
+        Logf(log, "texcache: existing cache ignored: %s\n", error.c_str());
         return;
     }
     int status = TexCache::ReadHeader(old->file.data, old->file.size, &old->header);
     if (status != TexCache::OK) {
-        fprintf(log, "texcache: existing cache ignored: %s\n", TexCache::StatusText(status));
+        Logf(log, "texcache: existing cache ignored: %s\n", TexCache::StatusText(status));
         return;
     }
     const TexCache::PackHeader &header = old->header;
     if (header.conversionMajor != TexCache::CONVERSION_MAJOR || header.conversionMinor != TexCache::CONVERSION_MINOR ||
         header.conversionPatch != TexCache::CONVERSION_PATCH) {
-        fprintf(log, "texcache: existing cache ignored: conversion %u.%u.%u, converter %u.%u.%u\n",
-                header.conversionMajor, header.conversionMinor, header.conversionPatch, TexCache::CONVERSION_MAJOR,
-                TexCache::CONVERSION_MINOR, TexCache::CONVERSION_PATCH);
+        Logf(log, "texcache: existing cache ignored: conversion %u.%u.%u, converter %u.%u.%u\n",
+             header.conversionMajor, header.conversionMinor, header.conversionPatch, TexCache::CONVERSION_MAJOR,
+             TexCache::CONVERSION_MINOR, TexCache::CONVERSION_PATCH);
         return;
     }
     uint64_t sectionEnd = (uint64_t)header.sectionTableSector * TexCache::SECTOR_BYTES +
@@ -761,7 +919,7 @@ void LoadOldPack(const std::string &path, OldPack *old, FILE *log)
     uint64_t slotEnd =
         (uint64_t)header.slotTableSector * TexCache::SECTOR_BYTES + (uint64_t)header.slotCount * TexCache::SLOT_BYTES;
     if (sectionEnd > old->file.size || slotEnd > old->file.size) {
-        fprintf(log, "texcache: existing cache ignored: %s\n", TexCache::StatusText(TexCache::ERR_TRUNCATED));
+        Logf(log, "texcache: existing cache ignored: %s\n", TexCache::StatusText(TexCache::ERR_TRUNCATED));
         return;
     }
     const uint8_t *slots = old->file.data + (size_t)header.slotTableSector * TexCache::SECTOR_BYTES;
@@ -831,27 +989,410 @@ void CheckReuse(const OldPack &old, const Source &source, Item *item, int encode
     item->reuse = true;
 }
 
-template <typename Work> void RunParallel(size_t count, unsigned threads, Work work)
+std::string HexEncode(const uint8_t *bytes, size_t count)
 {
-    std::mutex lock;
-    size_t next = 0;
-    std::vector<std::thread> workers;
-    for (unsigned t = 0; t < threads; t++) {
-        workers.emplace_back([&]() {
-            for (;;) {
-                size_t index;
-                {
-                    std::lock_guard<std::mutex> guard(lock);
-                    if (next >= count)
-                        return;
-                    index = next++;
-                }
-                work(index);
-            }
-        });
+    static const char digits[] = "0123456789abcdef";
+    std::string hex;
+    hex.reserve(count * 2);
+    for (size_t i = 0; i < count; i++) {
+        hex.push_back(digits[bytes[i] >> 4]);
+        hex.push_back(digits[bytes[i] & 0x0fu]);
     }
+    return hex;
+}
+
+struct Sha256 {
+    uint32_t state[8] = {
+        0x6a09e667u, 0xbb67ae85u, 0x3c6ef372u, 0xa54ff53au,
+        0x510e527fu, 0x9b05688cu, 0x1f83d9abu, 0x5be0cd19u,
+    };
+    uint8_t buffer[64] = {0};
+    size_t buffered = 0;
+    uint64_t totalBytes = 0;
+
+    static uint32_t Ror(uint32_t value, unsigned bits)
+    {
+        return (value >> bits) | (value << (32 - bits));
+    }
+
+    void Transform(const uint8_t block[64])
+    {
+        static const uint32_t k[64] = {
+            0x428a2f98u, 0x71374491u, 0xb5c0fbcfu, 0xe9b5dba5u, 0x3956c25bu, 0x59f111f1u, 0x923f82a4u, 0xab1c5ed5u,
+            0xd807aa98u, 0x12835b01u, 0x243185beu, 0x550c7dc3u, 0x72be5d74u, 0x80deb1feu, 0x9bdc06a7u, 0xc19bf174u,
+            0xe49b69c1u, 0xefbe4786u, 0x0fc19dc6u, 0x240ca1ccu, 0x2de92c6fu, 0x4a7484aau, 0x5cb0a9dcu, 0x76f988dau,
+            0x983e5152u, 0xa831c66du, 0xb00327c8u, 0xbf597fc7u, 0xc6e00bf3u, 0xd5a79147u, 0x06ca6351u, 0x14292967u,
+            0x27b70a85u, 0x2e1b2138u, 0x4d2c6dfcu, 0x53380d13u, 0x650a7354u, 0x766a0abbu, 0x81c2c92eu, 0x92722c85u,
+            0xa2bfe8a1u, 0xa81a664bu, 0xc24b8b70u, 0xc76c51a3u, 0xd192e819u, 0xd6990624u, 0xf40e3585u, 0x106aa070u,
+            0x19a4c116u, 0x1e376c08u, 0x2748774cu, 0x34b0bcb5u, 0x391c0cb3u, 0x4ed8aa4au, 0x5b9cca4fu, 0x682e6ff3u,
+            0x748f82eeu, 0x78a5636fu, 0x84c87814u, 0x8cc70208u, 0x90befffau, 0xa4506cebu, 0xbef9a3f7u, 0xc67178f2u,
+        };
+        uint32_t w[64];
+        for (int i = 0; i < 16; i++)
+            w[i] = ((uint32_t)block[i * 4] << 24) | ((uint32_t)block[i * 4 + 1] << 16) |
+                   ((uint32_t)block[i * 4 + 2] << 8) | (uint32_t)block[i * 4 + 3];
+        for (int i = 16; i < 64; i++) {
+            uint32_t s0 = Ror(w[i - 15], 7) ^ Ror(w[i - 15], 18) ^ (w[i - 15] >> 3);
+            uint32_t s1 = Ror(w[i - 2], 17) ^ Ror(w[i - 2], 19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+        }
+        uint32_t a = state[0], b = state[1], c = state[2], d = state[3];
+        uint32_t e = state[4], f = state[5], g = state[6], h = state[7];
+        for (int i = 0; i < 64; i++) {
+            uint32_t s1 = Ror(e, 6) ^ Ror(e, 11) ^ Ror(e, 25);
+            uint32_t ch = (e & f) ^ ((~e) & g);
+            uint32_t temp1 = h + s1 + ch + k[i] + w[i];
+            uint32_t s0 = Ror(a, 2) ^ Ror(a, 13) ^ Ror(a, 22);
+            uint32_t maj = (a & b) ^ (a & c) ^ (b & c);
+            uint32_t temp2 = s0 + maj;
+            h = g;
+            g = f;
+            f = e;
+            e = d + temp1;
+            d = c;
+            c = b;
+            b = a;
+            a = temp1 + temp2;
+        }
+        state[0] += a;
+        state[1] += b;
+        state[2] += c;
+        state[3] += d;
+        state[4] += e;
+        state[5] += f;
+        state[6] += g;
+        state[7] += h;
+    }
+
+    void Update(const uint8_t *data, size_t bytes)
+    {
+        totalBytes += bytes;
+        while (bytes > 0) {
+            if (buffered == 0 && bytes >= 64) {
+                Transform(data);
+                data += 64;
+                bytes -= 64;
+                continue;
+            }
+            size_t take = std::min<size_t>(64 - buffered, bytes);
+            memcpy(buffer + buffered, data, take);
+            buffered += take;
+            data += take;
+            bytes -= take;
+            if (buffered == 64) {
+                Transform(buffer);
+                buffered = 0;
+            }
+        }
+    }
+
+    void Final(uint8_t digest[32])
+    {
+        uint64_t bits = totalBytes * 8;
+        buffer[buffered++] = 0x80u;
+        if (buffered > 56) {
+            memset(buffer + buffered, 0, 64 - buffered);
+            Transform(buffer);
+            buffered = 0;
+        }
+        memset(buffer + buffered, 0, 56 - buffered);
+        for (int i = 0; i < 8; i++)
+            buffer[56 + i] = (uint8_t)(bits >> (56 - 8 * i));
+        Transform(buffer);
+        for (int i = 0; i < 8; i++) {
+            digest[i * 4] = (uint8_t)(state[i] >> 24);
+            digest[i * 4 + 1] = (uint8_t)(state[i] >> 16);
+            digest[i * 4 + 2] = (uint8_t)(state[i] >> 8);
+            digest[i * 4 + 3] = (uint8_t)state[i];
+        }
+    }
+};
+
+struct Md5 {
+    uint32_t state[4] = {0x67452301u, 0xefcdab89u, 0x98badcfeu, 0x10325476u};
+    uint8_t buffer[64] = {0};
+    size_t buffered = 0;
+    uint64_t totalBytes = 0;
+
+    static uint32_t Rol(uint32_t value, unsigned bits)
+    {
+        return (value << bits) | (value >> (32 - bits));
+    }
+
+    void Transform(const uint8_t block[64])
+    {
+        static const unsigned s[64] = {
+            7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22,
+            5, 9,  14, 20, 5, 9,  14, 20, 5, 9,  14, 20, 5, 9,  14, 20,
+            4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23,
+            6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21,
+        };
+        static const uint32_t k[64] = {
+            0xd76aa478u, 0xe8c7b756u, 0x242070dbu, 0xc1bdceeeu, 0xf57c0fafu, 0x4787c62au, 0xa8304613u, 0xfd469501u,
+            0x698098d8u, 0x8b44f7afu, 0xffff5bb1u, 0x895cd7beu, 0x6b901122u, 0xfd987193u, 0xa679438eu, 0x49b40821u,
+            0xf61e2562u, 0xc040b340u, 0x265e5a51u, 0xe9b6c7aau, 0xd62f105du, 0x02441453u, 0xd8a1e681u, 0xe7d3fbc8u,
+            0x21e1cde6u, 0xc33707d6u, 0xf4d50d87u, 0x455a14edu, 0xa9e3e905u, 0xfcefa3f8u, 0x676f02d9u, 0x8d2a4c8au,
+            0xfffa3942u, 0x8771f681u, 0x6d9d6122u, 0xfde5380cu, 0xa4beea44u, 0x4bdecfa9u, 0xf6bb4b60u, 0xbebfbc70u,
+            0x289b7ec6u, 0xeaa127fau, 0xd4ef3085u, 0x04881d05u, 0xd9d4d039u, 0xe6db99e5u, 0x1fa27cf8u, 0xc4ac5665u,
+            0xf4292244u, 0x432aff97u, 0xab9423a7u, 0xfc93a039u, 0x655b59c3u, 0x8f0ccc92u, 0xffeff47du, 0x85845dd1u,
+            0x6fa87e4fu, 0xfe2ce6e0u, 0xa3014314u, 0x4e0811a1u, 0xf7537e82u, 0xbd3af235u, 0x2ad7d2bbu, 0xeb86d391u,
+        };
+        uint32_t m[16];
+        for (int i = 0; i < 16; i++)
+            m[i] = (uint32_t)block[i * 4] | ((uint32_t)block[i * 4 + 1] << 8) | ((uint32_t)block[i * 4 + 2] << 16) |
+                   ((uint32_t)block[i * 4 + 3] << 24);
+        uint32_t a = state[0], b = state[1], c = state[2], d = state[3];
+        for (unsigned i = 0; i < 64; i++) {
+            uint32_t f, g;
+            if (i < 16) {
+                f = (b & c) | ((~b) & d);
+                g = i;
+            } else if (i < 32) {
+                f = (d & b) | ((~d) & c);
+                g = (5 * i + 1) & 15u;
+            } else if (i < 48) {
+                f = b ^ c ^ d;
+                g = (3 * i + 5) & 15u;
+            } else {
+                f = c ^ (b | (~d));
+                g = (7 * i) & 15u;
+            }
+            uint32_t temp = d;
+            d = c;
+            c = b;
+            b = b + Rol(a + f + k[i] + m[g], s[i]);
+            a = temp;
+        }
+        state[0] += a;
+        state[1] += b;
+        state[2] += c;
+        state[3] += d;
+    }
+
+    void Update(const uint8_t *data, size_t bytes)
+    {
+        totalBytes += bytes;
+        while (bytes > 0) {
+            if (buffered == 0 && bytes >= 64) {
+                Transform(data);
+                data += 64;
+                bytes -= 64;
+                continue;
+            }
+            size_t take = std::min<size_t>(64 - buffered, bytes);
+            memcpy(buffer + buffered, data, take);
+            buffered += take;
+            data += take;
+            bytes -= take;
+            if (buffered == 64) {
+                Transform(buffer);
+                buffered = 0;
+            }
+        }
+    }
+
+    void Final(uint8_t digest[16])
+    {
+        uint64_t bits = totalBytes * 8;
+        buffer[buffered++] = 0x80u;
+        if (buffered > 56) {
+            memset(buffer + buffered, 0, 64 - buffered);
+            Transform(buffer);
+            buffered = 0;
+        }
+        memset(buffer + buffered, 0, 56 - buffered);
+        for (int i = 0; i < 8; i++)
+            buffer[56 + i] = (uint8_t)(bits >> (8 * i));
+        Transform(buffer);
+        for (int i = 0; i < 4; i++) {
+            digest[i * 4] = (uint8_t)state[i];
+            digest[i * 4 + 1] = (uint8_t)(state[i] >> 8);
+            digest[i * 4 + 2] = (uint8_t)(state[i] >> 16);
+            digest[i * 4 + 3] = (uint8_t)(state[i] >> 24);
+        }
+    }
+};
+
+template <typename Hasher, size_t DigestBytes> bool HashFile(const std::string &path, std::string *hex)
+{
+    FILE *file = fopen(path.c_str(), "rb");
+    if (!file)
+        return false;
+    Hasher hasher;
+    uint8_t chunk[65536];
+    for (;;) {
+        size_t read = fread(chunk, 1, sizeof(chunk), file);
+        if (read > 0)
+            hasher.Update(chunk, read);
+        if (read < sizeof(chunk))
+            break;
+    }
+    bool failed = ferror(file) != 0;
+    fclose(file);
+    if (failed)
+        return false;
+    uint8_t digest[DigestBytes];
+    hasher.Final(digest);
+    *hex = HexEncode(digest, DigestBytes);
+    return true;
+}
+
+unsigned CountGameSources(const std::string &game, bool *hasGta3Img)
+{
+    if (hasGta3Img)
+        *hasGta3Img = false;
+    unsigned count = 0;
+    std::string gta3 = ResolveCase(game, "models/gta3.img");
+    if (!gta3.empty() && IsFile(Join(game, gta3))) {
+        if (hasGta3Img)
+            *hasGta3Img = true;
+    }
+    for (const std::string &candidate : ImgCandidates(game)) {
+        std::string normalized = Normalize(candidate);
+        if (TexCache::IsExcludedSource(normalized.c_str()))
+            continue;
+        std::string relative = ResolveCase(game, candidate);
+        if (!relative.empty() && IsFile(Join(game, relative)))
+            count++;
+    }
+    std::string models = ResolveCase(game, "models");
+    if (!models.empty() && IsDirectory(Join(game, models))) {
+        std::vector<std::string> loose;
+        WalkTxd(game, models, &loose);
+        std::sort(loose.begin(), loose.end(), [](const std::string &left, const std::string &right) {
+            std::string a = Normalize(left), b = Normalize(right);
+            return a != b ? a < b : left < right;
+        });
+        for (size_t i = 0; i < loose.size(); i++) {
+            std::string normalized = Normalize(loose[i]);
+            if (i && normalized == Normalize(loose[i - 1]))
+                continue;
+            if (!TexCache::IsExcludedSource(normalized.c_str()))
+                count++;
+        }
+    }
+    return count;
+}
+
+bool LooksLikeGameRoot(const std::string &directory)
+{
+    if (directory.empty() || !IsDirectory(directory))
+        return false;
+    std::string gta3 = ResolveCase(directory, "models/gta3.img");
+    return !gta3.empty() && IsFile(Join(directory, gta3));
+}
+
+struct ThreadJoiner {
+    std::vector<std::thread> &workers;
+    std::atomic<bool> &aborted;
+    std::condition_variable *cv = nullptr;
+    std::mutex *cvMutex = nullptr;
+
+    ~ThreadJoiner()
+    {
+        if (cv && cvMutex) {
+            {
+                std::lock_guard<std::mutex> guard(*cvMutex);
+                aborted.store(true, std::memory_order_release);
+            }
+            cv->notify_all();
+        } else {
+            aborted.store(true, std::memory_order_release);
+        }
+        for (std::thread &worker : workers)
+            if (worker.joinable())
+                worker.join();
+    }
+};
+
+enum class ParallelResult {
+    Ok,
+    Cancelled,
+    SpawnFailed,
+};
+
+template <typename Work, typename Tick>
+ParallelResult RunParallelWithProgress(size_t count, unsigned threads, std::atomic<bool> *cancel, Work work,
+                                       Tick onTick)
+{
+    auto isCancelled = [&]() -> bool { return cancel && cancel->load(std::memory_order_relaxed); };
+    if (isCancelled())
+        return ParallelResult::Cancelled;
+    if (count == 0)
+        return ParallelResult::Ok;
+
+    unsigned workerCount = (unsigned)std::min<size_t>(ResolveThreads(threads), count);
+    std::atomic<size_t> next(0);
+    std::atomic<bool> aborted(false);
+    std::mutex doneLock;
+    std::condition_variable doneCv;
+    unsigned remaining = 0;
+    std::vector<std::thread> workers;
+    ThreadJoiner joiner{workers, aborted, &doneCv, &doneLock};
+
+    bool spawnFailed = false;
+    {
+        std::lock_guard<std::mutex> guard(doneLock);
+        try {
+            workers.reserve(workerCount);
+            for (unsigned t = 0; t < workerCount; t++) {
+                workers.emplace_back([&]() {
+                    LowerWorkerPriority();
+                    for (;;) {
+                        if (aborted.load(std::memory_order_acquire) || isCancelled())
+                            break;
+                        size_t index = next.fetch_add(1, std::memory_order_relaxed);
+                        if (index >= count)
+                            break;
+                        work(index);
+                    }
+                    {
+                        std::lock_guard<std::mutex> exitGuard(doneLock);
+                        if (remaining > 0)
+                            remaining--;
+                    }
+                    doneCv.notify_one();
+                });
+                remaining++;
+            }
+        } catch (...) {
+            spawnFailed = true;
+            aborted.store(true, std::memory_order_release);
+        }
+    }
+
+    if (spawnFailed)
+        return ParallelResult::SpawnFailed;
+
+    bool cancelled = false;
+    {
+        std::unique_lock<std::mutex> guard(doneLock);
+        while (remaining > 0) {
+            if (isCancelled()) {
+                cancelled = true;
+                aborted.store(true, std::memory_order_release);
+                break;
+            }
+            doneCv.wait_for(guard, std::chrono::milliseconds(100), [&]() { return remaining == 0 || isCancelled(); });
+            if (isCancelled()) {
+                cancelled = true;
+                aborted.store(true, std::memory_order_release);
+                break;
+            }
+            if (remaining > 0) {
+                guard.unlock();
+                onTick();
+                guard.lock();
+            }
+        }
+    }
+
     for (std::thread &worker : workers)
-        worker.join();
+        if (worker.joinable())
+            worker.join();
+    workers.clear();
+
+    return (cancelled || isCancelled()) ? ParallelResult::Cancelled : ParallelResult::Ok;
 }
 
 void BuildTables(const std::vector<std::unique_ptr<Source>> &sources, const std::vector<std::unique_ptr<Item>> &items,
@@ -895,11 +1436,13 @@ void AddStats(TexCache::ConvertStats *total, const TexCache::ConvertStats &stats
 
 double MiB(uint64_t bytes)
 {
-    return bytes / 1048576.0;
+    return (double)bytes / 1048576.0;
 }
 
 void PrintSummary(const Summary &summary, const TexCache::ConvertStats &stats, FILE *log)
 {
+    if (!log)
+        return;
     fprintf(log, "%-28s %6s %8s %11s %11s %11s %8s\n", "section", "dicts", "textures", "unsupported", "source MiB",
             "cache MiB", "cpu s");
     for (const SectionSummary &section : summary.sections)
@@ -922,6 +1465,7 @@ void PrintSummary(const Summary &summary, const TexCache::ConvertStats &stats, F
             summary.largestEntrySectors);
     fprintf(log, "wall time: %.2f s; threads: %u; encoder: %s%s\n", summary.seconds, summary.threads,
             TexCache::EncoderName(summary.encoder), summary.upToDate ? "; cache was up to date" : "");
+    fflush(log);
 }
 
 std::string SafeName(const std::string &name)
@@ -1031,35 +1575,260 @@ bool WritePng(const std::string &path, const uint8_t *rgba, unsigned width, unsi
     return fclose(file) == 0 && ok;
 }
 
+GameInspection InspectGameDirectory(const std::string &path)
+{
+    GameInspection result;
+    if (path.empty()) {
+        result.status = GameStatus::Missing;
+        result.detail = "No game directory specified";
+        return result;
+    }
+    if (!PathExists(path)) {
+        result.status = GameStatus::Missing;
+        result.normalizedPath = ProspectivePath(path);
+        result.detail = "Folder does not exist";
+        return result;
+    }
+
+    std::string resolved = RealPath(path);
+    result.normalizedPath = resolved.empty() ? path : resolved;
+
+    if (!IsDirectory(result.normalizedPath)) {
+        result.status = GameStatus::NotDirectory;
+        std::string parent = ParentDirectory(result.normalizedPath);
+        if (LooksLikeGameRoot(parent)) {
+            std::string realParent = RealPath(parent);
+            result.suggestedPath = realParent.empty() ? parent : realParent;
+        } else {
+            std::string grandparent = ParentDirectory(parent);
+            if (LooksLikeGameRoot(grandparent)) {
+                std::string realGrandparent = RealPath(grandparent);
+                result.suggestedPath = realGrandparent.empty() ? grandparent : realGrandparent;
+            }
+        }
+        if (!result.suggestedPath.empty())
+            result.detail = "Selected a file instead of a folder; use " + result.suggestedPath;
+        else
+            result.detail = "Path is a file, not a folder";
+        return result;
+    }
+
+    result.sourceCount = CountGameSources(result.normalizedPath, &result.hasGta3Img);
+    if (result.sourceCount == 0) {
+        result.status = GameStatus::NotGameFolder;
+        std::string parent = ParentDirectory(result.normalizedPath);
+        if (!parent.empty() && parent != result.normalizedPath && LooksLikeGameRoot(parent)) {
+            std::string realParent = RealPath(parent);
+            result.suggestedPath = realParent.empty() ? parent : realParent;
+        }
+        if (result.suggestedPath.empty()) {
+            std::string grandparent = ParentDirectory(parent);
+            if (!grandparent.empty() && grandparent != parent && LooksLikeGameRoot(grandparent)) {
+                std::string realGrandparent = RealPath(grandparent);
+                result.suggestedPath = realGrandparent.empty() ? grandparent : realGrandparent;
+            }
+        }
+        if (result.suggestedPath.empty()) {
+            std::vector<std::string> matches;
+            for (const std::string &name : ListDirectory(result.normalizedPath)) {
+                if (name.empty() || name[0] == '.' || name == "__MACOSX")
+                    continue;
+                std::string child = Join(result.normalizedPath, name);
+                if (IsSymlink(child) || !IsDirectory(child))
+                    continue;
+                if (LooksLikeGameRoot(child)) {
+                    std::string realChild = RealPath(child);
+                    matches.push_back(realChild.empty() ? child : realChild);
+                    if (matches.size() > 1)
+                        break;
+                }
+            }
+            if (matches.size() == 1)
+                result.suggestedPath = matches[0];
+        }
+        if (!result.suggestedPath.empty())
+            result.detail = "No GTA San Andreas game files here; found game folder at " + result.suggestedPath;
+        else
+            result.detail = "No GTA San Andreas models/gta3.img or texture files found in this folder";
+        return result;
+    }
+
+    std::string mainRel = ResolveCase(result.normalizedPath, "data/script/main.scm");
+    if (!mainRel.empty()) {
+        std::string mainFull = Join(result.normalizedPath, mainRel);
+        if (IsFile(mainFull)) {
+            result.hasMainScm = true;
+            std::string digest;
+            if (HashFile<Sha256, 32>(mainFull, &digest))
+                result.mainScmMatches10 = digest == MAIN_SCM_SHA256;
+        }
+    }
+
+    std::string trakRel = ResolveCase(result.normalizedPath, "audio/CONFIG/TrakLkup.dat");
+    if (!trakRel.empty()) {
+        std::string trakFull = Join(result.normalizedPath, trakRel);
+        if (IsFile(trakFull)) {
+            result.hasTrakLkup = true;
+            std::string digest;
+            if (HashFile<Md5, 16>(trakFull, &digest))
+                result.trakLkupMatches10 = digest == TRAK_LKUP_MD5;
+        }
+    }
+
+    if (result.hasGta3Img && result.hasMainScm && result.mainScmMatches10 && result.hasTrakLkup &&
+        result.trakLkupMatches10) {
+        result.status = GameStatus::CleanPC10;
+        result.detail = "Verified clean GTA San Andreas PC 1.0 installation";
+    } else {
+        result.status = GameStatus::UnverifiedOrModified;
+        if (!result.hasGta3Img)
+            result.detail = "models/gta3.img not found; found loose TXD sources only";
+        else if (!result.hasMainScm || !result.hasTrakLkup)
+            result.detail = "Missing PC 1.0 verification files (data/script/main.scm or audio/CONFIG/TrakLkup.dat)";
+        else if (!result.mainScmMatches10 && !result.trakLkupMatches10)
+            result.detail = "main.scm and TrakLkup.dat do not match clean PC 1.0";
+        else if (!result.mainScmMatches10)
+            result.detail = "data/script/main.scm does not match clean PC 1.0";
+        else
+            result.detail = "audio/CONFIG/TrakLkup.dat does not match clean PC 1.0";
+    }
+    return result;
+}
+
+bool QueryFreeDiskBytes(const std::string &path, uint64_t *freeBytes)
+{
+    if (!freeBytes)
+        return false;
+    *freeBytes = 0;
+    try {
+        std::error_code ec;
+        std::filesystem::path probe = path.empty() ? std::filesystem::current_path(ec) : std::filesystem::path(path);
+        if (ec || probe.empty())
+            return false;
+        std::filesystem::path absolute = std::filesystem::absolute(probe, ec);
+        if (!ec && !absolute.empty())
+            probe = absolute;
+        while (!probe.empty()) {
+            std::error_code statusEc;
+            if (std::filesystem::exists(probe, statusEc) && !statusEc) {
+                if (std::filesystem::is_directory(probe, statusEc) && !statusEc)
+                    break;
+            }
+            std::filesystem::path parent = probe.parent_path();
+            if (parent == probe)
+                break;
+            probe = parent;
+        }
+        if (probe.empty())
+            return false;
+        std::filesystem::space_info info = std::filesystem::space(probe, ec);
+        if (ec || info.available == static_cast<std::uintmax_t>(-1))
+            return false;
+        *freeBytes = static_cast<uint64_t>(info.available);
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
+std::string NormalizeOutputDirectory(const std::string &path, bool *strippedFilename)
+{
+    if (strippedFilename)
+        *strippedFilename = false;
+    if (path.empty() || IsDirectory(path))
+        return path;
+
+#ifdef _WIN32
+    size_t sep = path.find_last_of("/\\");
+    if (sep == std::string::npos && path.size() > 2 && isalpha((unsigned char)path[0]) && path[1] == ':') {
+        if (!CompareNoCase(path.c_str() + 2, CACHE_FILE)) {
+            if (strippedFilename)
+                *strippedFilename = true;
+            return path.substr(0, 2) + ".";
+        }
+        return path;
+    }
+#else
+    size_t sep = path.find_last_of('/');
+#endif
+    std::string tail = (sep == std::string::npos) ? path : path.substr(sep + 1);
+    if (CompareNoCase(tail.c_str(), CACHE_FILE) != 0)
+        return path;
+
+    if (strippedFilename)
+        *strippedFilename = true;
+    if (sep == std::string::npos)
+        return ".";
+    if (sep == 0)
+        return path.substr(0, 1);
+#ifdef _WIN32
+    if (sep == 2 && isalpha((unsigned char)path[0]) && path[1] == ':')
+        return path.substr(0, 3);
+#endif
+    size_t end = sep;
+    while (end > 1 && IsSeparator(path[end - 1])) {
+#ifdef _WIN32
+        if (end == 3 && isalpha((unsigned char)path[0]) && path[1] == ':')
+            break;
+#endif
+        end--;
+    }
+    return path.substr(0, end);
+}
+
 int Convert(const Options &options, Summary *summary)
 {
     std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
     FILE *log = options.log;
+    Summary localSummary;
+    if (!summary)
+        summary = &localSummary;
     *summary = Summary();
+
+    auto isCancelled = [&]() -> bool { return options.cancel && options.cancel->load(std::memory_order_relaxed); };
+    if (isCancelled()) {
+        summary->cancelled = true;
+        summary->seconds = Seconds(start);
+        Logf(log, "texcache: cancelled\n");
+        return 130;
+    }
 
     std::string game = RealPath(options.gameDirectory);
     if (game.empty() || !IsDirectory(game)) {
-        fprintf(log, "texcache: %s is not a directory\n", options.gameDirectory.c_str());
+        GameInspection inspection = InspectGameDirectory(options.gameDirectory);
+        if (!inspection.suggestedPath.empty())
+            Logf(log, "texcache: %s is not a game directory (try %s)\n", options.gameDirectory.c_str(),
+                 inspection.suggestedPath.c_str());
+        else
+            Logf(log, "texcache: %s is not a directory\n", options.gameDirectory.c_str());
         return 1;
     }
-    std::string output = ProspectivePath(options.outputDirectory);
+
+    bool strippedFilename = false;
+    std::string normalizedOutput = NormalizeOutputDirectory(options.outputDirectory, &strippedFilename);
+    std::string output = normalizedOutput.empty() ? std::string() : ProspectivePath(normalizedOutput);
     if (output.empty() || Inside(output, game)) {
-        fprintf(log, "texcache: output %s must be outside the game directory %s\n", options.outputDirectory.c_str(),
-                game.c_str());
+        Logf(log, "texcache: output %s must be outside the game directory %s\n", options.outputDirectory.c_str(),
+             game.c_str());
         return 1;
     }
-    if (!MakeDirectories(output) || Inside(RealPath(output), game)) {
-        fprintf(log, "texcache: cannot use output directory %s\n", output.c_str());
-        return 1;
-    }
-    output = RealPath(output);
 
     TexCache::Initialise();
     std::vector<std::unique_ptr<Source>> sources;
     std::vector<std::unique_ptr<Item>> items;
-    for (const std::string &candidate : ImgCandidates(game))
-        if (Selected(options, Normalize(candidate), log) && !AddImg(game, candidate, &sources, &items, log))
+    for (const std::string &candidate : ImgCandidates(game)) {
+        if (isCancelled()) {
+            summary->cancelled = true;
+            summary->seconds = Seconds(start);
+            Logf(log, "texcache: cancelled\n");
+            return 130;
+        }
+        if (ResolveCase(game, candidate).empty())
+            continue;
+        if (Selected(options, Normalize(candidate), log, &summary->excluded) &&
+            !AddImg(game, candidate, &sources, &items, log))
             return 1;
+    }
     std::string models = ResolveCase(game, "models");
     std::vector<std::string> loose;
     if (!models.empty())
@@ -1069,20 +1838,48 @@ int Convert(const Options &options, Summary *summary)
         return a != b ? a < b : left < right;
     });
     for (size_t i = 0; i < loose.size(); i++) {
+        if (isCancelled()) {
+            summary->cancelled = true;
+            summary->seconds = Seconds(start);
+            Logf(log, "texcache: cancelled\n");
+            return 130;
+        }
         if (i && Normalize(loose[i]) == Normalize(loose[i - 1])) {
-            fprintf(log, "texcache: %s skipped: duplicate of %s\n", loose[i].c_str(), loose[i - 1].c_str());
+            Logf(log, "texcache: %s skipped: duplicate of %s\n", loose[i].c_str(), loose[i - 1].c_str());
             continue;
         }
-        if (Selected(options, Normalize(loose[i]), log) && !AddLoose(game, loose[i], &sources, &items, log))
+        if (Selected(options, Normalize(loose[i]), log, &summary->excluded) &&
+            !AddLoose(game, loose[i], &sources, &items, log))
             return 1;
+    }
+    if (sources.empty()) {
+        if (!options.only.empty()) {
+            Logf(log, "texcache: no matching texture sources found in %s\n", game.c_str());
+        } else {
+            GameInspection inspection = InspectGameDirectory(game);
+            if (!inspection.suggestedPath.empty())
+                Logf(log, "texcache: no GTA San Andreas texture sources found in %s (try %s)\n", game.c_str(),
+                     inspection.suggestedPath.c_str());
+            else
+                Logf(log, "texcache: no GTA San Andreas texture sources found in %s\n", game.c_str());
+        }
+        return 1;
     }
     for (const std::unique_ptr<Source> &source : sources)
         if (source->path.size() >= sizeof(((TexCache::PackSection *)0)->path)) {
-            fprintf(log, "texcache: %s: path too long for the cache\n", source->path.c_str());
+            Logf(log, "texcache: %s: path too long for the cache\n", source->path.c_str());
             return 1;
         }
 
-    unsigned threads = options.jobs ? options.jobs : std::max(1u, std::thread::hardware_concurrency());
+    if (!MakeDirectories(output) || Inside(RealPath(output), game)) {
+        Logf(log, "texcache: cannot use output directory %s\n", output.c_str());
+        return 1;
+    }
+    output = RealPath(output);
+    if (strippedFilename && options.verbose)
+        Logf(log, "texcache: using output directory %s\n", output.c_str());
+
+    unsigned threads = ResolveThreads(options.jobs);
     summary->threads = threads;
     summary->encoder = options.encoder;
     std::string cachePath = Join(output, CACHE_FILE);
@@ -1090,13 +1887,54 @@ int Convert(const Options &options, Summary *summary)
     if (!options.rebuild)
         LoadOldPack(cachePath, &old, log);
 
+    uint64_t totalSourceBytes = 0;
+    for (const std::unique_ptr<Item> &item : items)
+        totalSourceBytes += item->bytes;
+
     // Pass 1: source identity and reuse
-    RunParallel(items.size(), threads, [&](size_t index) {
-        Item &item = *items[index];
-        const Source &source = *sources[item.source];
-        item.slot.sourceHash = item.inRange ? TexCache::Fnv1a64(TexCache::FNV_OFFSET, item.data, item.bytes) : 0;
-        CheckReuse(old, source, &item, options.encoder);
-    });
+    std::atomic<unsigned> scanned(0);
+    std::atomic<unsigned> scannedReused(0);
+    std::atomic<uint64_t> scannedBytes(0);
+    auto emitScanning = [&]() {
+        if (!options.onProgress)
+            return;
+        Progress progress;
+        progress.phase = ProgressPhase::Scanning;
+        progress.completed = scanned.load(std::memory_order_relaxed);
+        progress.total = (unsigned)items.size();
+        progress.reused = scannedReused.load(std::memory_order_relaxed);
+        progress.sourceBytes = scannedBytes.load(std::memory_order_relaxed);
+        progress.totalSourceBytes = totalSourceBytes;
+        progress.elapsedSeconds = Seconds(start);
+        options.onProgress(progress);
+    };
+    emitScanning();
+
+    ParallelResult scanResult = RunParallelWithProgress(
+        items.size(), threads, options.cancel,
+        [&](size_t index) {
+            Item &item = *items[index];
+            const Source &source = *sources[item.source];
+            item.slot.sourceHash = item.inRange ? TexCache::Fnv1a64(TexCache::FNV_OFFSET, item.data, item.bytes) : 0;
+            CheckReuse(old, source, &item, options.encoder);
+            scanned.fetch_add(1, std::memory_order_relaxed);
+            scannedBytes.fetch_add(item.bytes, std::memory_order_relaxed);
+            if (item.reuse)
+                scannedReused.fetch_add(1, std::memory_order_relaxed);
+        },
+        emitScanning);
+    if (scanResult == ParallelResult::Cancelled) {
+        summary->cancelled = true;
+        summary->seconds = Seconds(start);
+        Logf(log, "texcache: cancelled\n");
+        return 130;
+    }
+    if (scanResult == ParallelResult::SpawnFailed) {
+        Logf(log, "texcache: failed to create worker threads\n");
+        return 1;
+    }
+    emitScanning();
+
     for (const std::unique_ptr<Source> &source : sources)
         if (source->kind == TexCache::SECTION_LOOSE)
             source->directoryHash = items[source->firstItem]->slot.sourceHash;
@@ -1138,18 +1976,80 @@ int Convert(const Options &options, Summary *summary)
                             memcmp(old.file.data, tables.data(), tables.size()) == 0;
     }
 
+    uint64_t oldCacheBytes = old.file.size;
+
     // Pass 2: convert and write in canonical order
     std::mutex lock;
     std::condition_variable changed;
+    std::atomic<bool> aborted(false);
     size_t written = 0;
+    size_t next = 0;
     std::string temporary = cachePath + ".tmp";
 #ifdef _WIN32
     FILE *file = nullptr;
 #else
     int file = -1;
 #endif
+    auto closeTemp = [&]() {
+#ifdef _WIN32
+        if (file) {
+            fclose(file);
+            file = nullptr;
+        }
+#else
+        if (file >= 0) {
+            close(file);
+            file = -1;
+        }
+#endif
+    };
+    auto abortCleanup = [&]() {
+        closeTemp();
+        RemoveFilePath(temporary);
+        old.file.Close();
+    };
+
     bool ok = true;
+    bool cancelled = false;
+    std::string writeError;
+
+    std::atomic<unsigned> progCompleted(0);
+    std::atomic<unsigned> progConverted(0);
+    std::atomic<unsigned> progReused(0);
+    std::atomic<unsigned> progTextures(0);
+    std::atomic<unsigned> progUnsupported(0);
+    std::atomic<uint64_t> progSourceBytes(0);
+    std::atomic<uint64_t> progCacheBytes(0);
+    std::string latestLabel;
+
+    auto emitConverting = [&](const std::string &label) {
+        if (!options.onProgress)
+            return;
+        Progress progress;
+        progress.phase = ProgressPhase::Converting;
+        progress.completed = progCompleted.load(std::memory_order_relaxed);
+        progress.total = (unsigned)items.size();
+        progress.converted = progConverted.load(std::memory_order_relaxed);
+        progress.reused = progReused.load(std::memory_order_relaxed);
+        progress.textures = progTextures.load(std::memory_order_relaxed);
+        progress.unsupported = progUnsupported.load(std::memory_order_relaxed);
+        progress.sourceBytes = progSourceBytes.load(std::memory_order_relaxed);
+        progress.totalSourceBytes = totalSourceBytes;
+        progress.cacheBytes = progCacheBytes.load(std::memory_order_relaxed);
+        progress.elapsedSeconds = Seconds(start);
+        progress.currentLabel = label;
+        options.onProgress(progress);
+    };
+
+    std::vector<std::thread> workers;
+    ThreadJoiner joiner{workers, aborted, &changed, &lock};
     if (!summary->upToDate) {
+        if (isCancelled()) {
+            summary->cancelled = true;
+            summary->seconds = Seconds(start);
+            Logf(log, "texcache: cancelled\n");
+            return 130;
+        }
 #ifdef _WIN32
         file = fopen(temporary.c_str(), "wb");
         if (!file) {
@@ -1157,57 +2057,116 @@ int Convert(const Options &options, Summary *summary)
         file = open(temporary.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
         if (file < 0) {
 #endif
-            fprintf(log, "texcache: %s: %s\n", temporary.c_str(), strerror(errno));
+            Logf(log, "texcache: %s: %s\n", temporary.c_str(), strerror(errno));
             return 1;
         }
-    }
-    std::vector<std::thread> workers;
-    size_t next = 0;
-    if (!summary->upToDate) {
-        for (unsigned t = 0; t < threads; t++) {
-            workers.emplace_back([&]() {
-                for (;;) {
-                    size_t index;
-                    {
-                        std::unique_lock<std::mutex> guard(lock);
-                        while (next < items.size() && items[next]->reuse) {
-                            items[next]->done = true;
-                            next++;
+
+        std::vector<uint8_t> zeros((size_t)header.dataSector * TexCache::SECTOR_BYTES, 0);
+        if (!WriteAll(file, zeros.data(), zeros.size())) {
+            writeError = strerror(errno);
+            abortCleanup();
+            Logf(log, "texcache: writing %s failed: %s\n", cachePath.c_str(), writeError.c_str());
+            return 1;
+        }
+        progCacheBytes.store((uint64_t)zeros.size(), std::memory_order_relaxed);
+        emitConverting(std::string());
+
+        unsigned workerCount = (unsigned)std::min<size_t>(threads, items.size());
+        bool spawnFailed = false;
+        try {
+            workers.reserve(workerCount);
+            for (unsigned t = 0; t < workerCount; t++) {
+                workers.emplace_back([&]() {
+                    LowerWorkerPriority();
+                    for (;;) {
+                        size_t index = 0;
+                        {
+                            std::unique_lock<std::mutex> guard(lock);
+                            for (;;) {
+                                if (aborted.load(std::memory_order_acquire) || isCancelled()) {
+                                    aborted.store(true, std::memory_order_release);
+                                    changed.notify_all();
+                                    return;
+                                }
+                                bool skippedReuse = false;
+                                while (next < items.size() && items[next]->reuse) {
+                                    items[next]->done = true;
+                                    next++;
+                                    skippedReuse = true;
+                                }
+                                if (skippedReuse)
+                                    changed.notify_all();
+                                if (next >= items.size()) {
+                                    changed.notify_all();
+                                    return;
+                                }
+                                if (next < written + WINDOW) {
+                                    index = next++;
+                                    break;
+                                }
+                                changed.wait(guard, [&]() {
+                                    return aborted.load(std::memory_order_acquire) || isCancelled() ||
+                                           next >= items.size() || next < written + WINDOW;
+                                });
+                            }
+                        }
+                        if (aborted.load(std::memory_order_acquire) || isCancelled()) {
+                            std::lock_guard<std::mutex> guard(lock);
+                            aborted.store(true, std::memory_order_release);
+                            changed.notify_all();
+                            return;
+                        }
+                        Item &item = *items[index];
+                        std::chrono::steady_clock::time_point begin = std::chrono::steady_clock::now();
+                        memset(&item.stats, 0, sizeof(item.stats));
+                        int status = TexCache::ERR_RANGE;
+                        unsigned textures = 0;
+                        if (item.inRange)
+                            status = TexCache::ConvertDictionary(item.data, item.bytes, &item.native, &textures,
+                                                                 &item.stats, options.encoder);
+                        if (status == TexCache::OK) {
+                            item.slot.state = TexCache::SLOT_CONVERTED;
+                            item.slot.status = (uint8_t)options.encoder;
+                            item.slot.textureCount = (uint16_t)textures;
+                        } else {
+                            item.slot.state = TexCache::SLOT_UNSUPPORTED;
+                            item.slot.status = (uint8_t)status;
+                            item.native.Release();
+                        }
+                        item.seconds = Seconds(begin);
+                        progConverted.fetch_add(1, std::memory_order_relaxed);
+                        progCompleted.fetch_add(1, std::memory_order_relaxed);
+                        progSourceBytes.fetch_add(item.bytes, std::memory_order_relaxed);
+                        if (item.slot.state == TexCache::SLOT_CONVERTED)
+                            progTextures.fetch_add(item.slot.textureCount, std::memory_order_relaxed);
+                        else
+                            progUnsupported.fetch_add(1, std::memory_order_relaxed);
+                        {
+                            std::lock_guard<std::mutex> guard(lock);
+                            item.done = true;
+                            latestLabel = ItemLabel(*sources[item.source], item);
                         }
                         changed.notify_all();
-                        if (next >= items.size())
-                            return;
-                        changed.wait(guard, [&]() { return next >= items.size() || next < written + WINDOW; });
-                        if (next >= items.size())
-                            return;
-                        index = next++;
                     }
-                    Item &item = *items[index];
-                    std::chrono::steady_clock::time_point begin = std::chrono::steady_clock::now();
-                    memset(&item.stats, 0, sizeof(item.stats));
-                    int status = TexCache::ERR_RANGE;
-                    unsigned textures = 0;
-                    if (item.inRange)
-                        status = TexCache::ConvertDictionary(item.data, item.bytes, &item.native, &textures, &item.stats,
-                                                             options.encoder);
-                    if (status == TexCache::OK) {
-                        item.slot.state = TexCache::SLOT_CONVERTED;
-                        item.slot.status = (uint8_t)options.encoder;
-                        item.slot.textureCount = (uint16_t)textures;
-                    } else {
-                        item.slot.state = TexCache::SLOT_UNSUPPORTED;
-                        item.slot.status = (uint8_t)status;
-                        item.native.Release();
-                    }
-                    item.seconds = Seconds(begin);
-                    std::lock_guard<std::mutex> guard(lock);
-                    item.done = true;
-                    changed.notify_all();
-                }
-            });
+                });
+            }
+        } catch (...) {
+            spawnFailed = true;
         }
-        std::vector<uint8_t> zeros((size_t)header.dataSector * TexCache::SECTOR_BYTES, 0);
-        ok = WriteAll(file, zeros.data(), zeros.size());
+        if (spawnFailed) {
+            {
+                std::lock_guard<std::mutex> guard(lock);
+                aborted.store(true, std::memory_order_release);
+            }
+            changed.notify_all();
+            for (std::thread &worker : workers)
+                if (worker.joinable())
+                    worker.join();
+            workers.clear();
+            abortCleanup();
+            Logf(log, "texcache: failed to create worker threads\n");
+            return 1;
+        }
     }
 
     TexCache::ConvertStats stats;
@@ -1215,11 +2174,43 @@ int Convert(const Options &options, Summary *summary)
     uint32_t sector = header.dataSector;
     static const uint8_t padding[TexCache::SECTOR_BYTES] = {0};
     summary->sections.resize(sources.size());
+    std::chrono::steady_clock::time_point lastEmit = std::chrono::steady_clock::now();
+
     for (size_t i = 0; i < items.size(); i++) {
         Item &item = *items[i];
         if (!summary->upToDate) {
             std::unique_lock<std::mutex> guard(lock);
-            changed.wait(guard, [&]() { return item.done; });
+            for (;;) {
+                if (isCancelled()) {
+                    cancelled = true;
+                    aborted.store(true, std::memory_order_release);
+                    changed.notify_all();
+                    break;
+                }
+                if (item.done || aborted.load(std::memory_order_acquire))
+                    break;
+                changed.wait_for(guard, std::chrono::milliseconds(100), [&]() {
+                    return item.done || aborted.load(std::memory_order_acquire) || isCancelled();
+                });
+                if (isCancelled()) {
+                    cancelled = true;
+                    aborted.store(true, std::memory_order_release);
+                    changed.notify_all();
+                    break;
+                }
+                if (!item.done && !aborted.load(std::memory_order_acquire) && options.onProgress) {
+                    std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
+                    if (now - lastEmit >= std::chrono::milliseconds(100)) {
+                        std::string label = latestLabel;
+                        guard.unlock();
+                        emitConverting(label);
+                        lastEmit = now;
+                        guard.lock();
+                    }
+                }
+            }
+            if (cancelled || aborted.load(std::memory_order_acquire))
+                break;
         }
         SectionSummary &section = summary->sections[item.source];
         if (item.slot.state == TexCache::SLOT_CONVERTED && !summary->upToDate) {
@@ -1231,15 +2222,42 @@ int Convert(const Options &options, Summary *summary)
             if (!item.reuse)
                 item.slot.nativeCrc = TexCache::Crc32(0, data, bytes);
             size_t pad = (size_t)item.slot.nativeSectors * TexCache::SECTOR_BYTES - bytes;
-            ok = ok && WriteAll(file, data, bytes) && WriteAll(file, padding, pad);
-            sector += item.slot.nativeSectors;
-            if ((uint64_t)sector >= MAX_SECTORS)
+            if (!WriteAll(file, data, bytes) || !WriteAll(file, padding, pad)) {
+                writeError = strerror(errno);
                 ok = false;
+            }
+            sector += item.slot.nativeSectors;
+            if (ok && (uint64_t)sector >= MAX_SECTORS) {
+                writeError = "cache exceeds maximum size";
+                ok = false;
+            }
+            if (!ok) {
+                item.native.Release();
+                {
+                    std::lock_guard<std::mutex> guard(lock);
+                    aborted.store(true, std::memory_order_release);
+                }
+                changed.notify_all();
+                break;
+            }
+            progCacheBytes.fetch_add((uint64_t)item.slot.nativeSectors * TexCache::SECTOR_BYTES,
+                                     std::memory_order_relaxed);
+        }
+        if (!summary->upToDate && item.reuse) {
+            progReused.fetch_add(1, std::memory_order_relaxed);
+            progCompleted.fetch_add(1, std::memory_order_relaxed);
+            progSourceBytes.fetch_add(item.bytes, std::memory_order_relaxed);
+            if (item.slot.state == TexCache::SLOT_CONVERTED)
+                progTextures.fetch_add(item.slot.textureCount, std::memory_order_relaxed);
+            else
+                progUnsupported.fetch_add(1, std::memory_order_relaxed);
+            std::lock_guard<std::mutex> guard(lock);
+            latestLabel = ItemLabel(*sources[item.source], item);
         }
         if (item.slot.state == TexCache::SLOT_UNSUPPORTED) {
             const Source &source = *sources[item.source];
-            fprintf(log, "texcache: unsupported %s:%.24s: %s\n", source.path.c_str(), item.slot.name,
-                    TexCache::StatusText(item.slot.status));
+            Logf(log, "texcache: unsupported %s:%.24s: %s\n", source.path.c_str(), item.slot.name,
+                 TexCache::StatusText(item.slot.status));
             section.unsupported++;
             summary->unsupported++;
         } else {
@@ -1261,41 +2279,143 @@ int Convert(const Options &options, Summary *summary)
         section.cpuSeconds += item.seconds;
         AddStats(&stats, item.stats);
         item.native.Release();
-        {
-            std::lock_guard<std::mutex> guard(lock);
-            written = i + 1;
+        if (!summary->upToDate) {
+            {
+                std::lock_guard<std::mutex> guard(lock);
+                written = i + 1;
+            }
             changed.notify_all();
+            if (isCancelled()) {
+                cancelled = true;
+                {
+                    std::lock_guard<std::mutex> guard(lock);
+                    aborted.store(true, std::memory_order_release);
+                }
+                changed.notify_all();
+                break;
+            }
+            if (options.onProgress) {
+                std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
+                if (now - lastEmit >= std::chrono::milliseconds(100)) {
+                    std::string label;
+                    {
+                        std::lock_guard<std::mutex> guard(lock);
+                        label = latestLabel;
+                    }
+                    emitConverting(label);
+                    lastEmit = now;
+                }
+            }
         }
     }
+
     for (std::thread &worker : workers)
-        worker.join();
+        if (worker.joinable())
+            worker.join();
+    workers.clear();
+
+    if (!summary->upToDate && (cancelled || isCancelled())) {
+        abortCleanup();
+        summary->cancelled = true;
+        summary->seconds = Seconds(start);
+        Logf(log, "texcache: cancelled\n");
+        return 130;
+    }
+    if (!summary->upToDate && !ok) {
+        abortCleanup();
+        summary->seconds = Seconds(start);
+        Logf(log, "texcache: writing %s failed: %s\n", cachePath.c_str(), writeError.c_str());
+        return 1;
+    }
+
     for (size_t i = 0; i < sources.size(); i++)
         summary->sections[i].path = sources[i]->path;
     summary->dictionaries = (uint32_t)items.size();
+    uint64_t finalCacheBytes = summary->upToDate ? oldCacheBytes : (uint64_t)sector * TexCache::SECTOR_BYTES;
+
+    if (options.onProgress) {
+        Progress progress;
+        progress.phase = ProgressPhase::Converting;
+        progress.completed = (unsigned)items.size();
+        progress.total = (unsigned)items.size();
+        progress.converted = summary->converted;
+        progress.reused = summary->reused;
+        progress.textures = summary->textures;
+        progress.unsupported = summary->unsupported;
+        progress.sourceBytes = totalSourceBytes;
+        progress.totalSourceBytes = totalSourceBytes;
+        progress.cacheBytes = finalCacheBytes;
+        progress.elapsedSeconds = Seconds(start);
+        progress.currentLabel = latestLabel;
+        options.onProgress(progress);
+    }
 
     if (!summary->upToDate) {
+        if (options.onProgress) {
+            Progress progress;
+            progress.phase = ProgressPhase::Finalizing;
+            progress.completed = (unsigned)items.size();
+            progress.total = (unsigned)items.size();
+            progress.converted = summary->converted;
+            progress.reused = summary->reused;
+            progress.textures = summary->textures;
+            progress.unsupported = summary->unsupported;
+            progress.sourceBytes = totalSourceBytes;
+            progress.totalSourceBytes = totalSourceBytes;
+            progress.cacheBytes = finalCacheBytes;
+            progress.elapsedSeconds = Seconds(start);
+            progress.currentLabel = CACHE_FILE;
+            options.onProgress(progress);
+        }
+
         std::vector<uint8_t> tables;
         BuildTables(sources, items, header, &tables);
-#ifdef _WIN32
-        ok = ok && WriteAllAt(file, tables.data(), tables.size(), 0) && fflush(file) == 0 &&
-             _commit(_fileno(file)) == 0;
-        if (fclose(file) != 0)
+        if (!WriteAllAt(file, tables.data(), tables.size(), 0)) {
+            writeError = strerror(errno);
             ok = false;
+        }
+#ifdef _WIN32
+        if (ok && fflush(file) != 0) {
+            writeError = strerror(errno);
+            ok = false;
+        }
+        if (ok && _commit(_fileno(file)) != 0) {
+            writeError = strerror(errno);
+            ok = false;
+        }
+        if (fclose(file) != 0 && ok) {
+            writeError = strerror(errno);
+            ok = false;
+        }
+        file = nullptr;
         old.file.Close();
-        if (!ok || !MoveFileExA(temporary.c_str(), cachePath.c_str(), MOVEFILE_REPLACE_EXISTING)) {
-            std::string reason = !ok ? std::string(strerror(errno)) : WinError(GetLastError());
-            fprintf(log, "texcache: writing %s failed: %s\n", cachePath.c_str(), reason.c_str());
-            _unlink(temporary.c_str());
+        DWORD moveError = ERROR_SUCCESS;
+        if (!ok || !MoveReplaceWithRetry(temporary, cachePath, &moveError)) {
+            std::string reason = !ok ? writeError : WinError(moveError);
+            Logf(log, "texcache: writing %s failed: %s\n", cachePath.c_str(), reason.c_str());
+            RemoveFilePath(temporary);
             return 1;
         }
 #else
-        ok = ok && WriteAllAt(file, tables.data(), tables.size(), 0) && fsync(file) == 0;
-        if (close(file) != 0)
+        if (ok && fsync(file) != 0) {
+            writeError = strerror(errno);
             ok = false;
+        }
+        if (close(file) != 0 && ok) {
+            writeError = strerror(errno);
+            ok = false;
+        }
+        file = -1;
         old.file.Close();
-        if (!ok || rename(temporary.c_str(), cachePath.c_str()) != 0) {
-            fprintf(log, "texcache: writing %s failed: %s\n", cachePath.c_str(), strerror(errno));
-            unlink(temporary.c_str());
+        if (!ok) {
+            Logf(log, "texcache: writing %s failed: %s\n", cachePath.c_str(), writeError.c_str());
+            RemoveFilePath(temporary);
+            return 1;
+        }
+        if (rename(temporary.c_str(), cachePath.c_str()) != 0) {
+            std::string reason = strerror(errno);
+            Logf(log, "texcache: writing %s failed: %s\n", cachePath.c_str(), reason.c_str());
+            RemoveFilePath(temporary);
             return 1;
         }
         int directory = open(output.c_str(), O_RDONLY);
@@ -1305,88 +2425,200 @@ int Convert(const Options &options, Summary *summary)
         }
 #endif
     }
-    summary->cacheBytes = (uint64_t)(summary->upToDate ? old.file.size : (uint64_t)sector * TexCache::SECTOR_BYTES);
+    summary->cacheBytes = finalCacheBytes;
     summary->seconds = Seconds(start);
-    fprintf(log, "texcache: game %s\ntexcache: cache %s\n", game.c_str(), cachePath.c_str());
+    Logf(log, "texcache: game %s\ntexcache: cache %s\n", game.c_str(), cachePath.c_str());
     PrintSummary(*summary, stats, log);
     return 0;
 }
 
 int Verify(const std::string &gameDirectory, const std::string &cacheFile, unsigned jobs, FILE *log)
 {
+    return Verify(gameDirectory, cacheFile, jobs, log, ProgressCallback(), nullptr);
+}
+
+int Verify(const std::string &gameDirectory, const std::string &cacheFile, unsigned jobs, FILE *log,
+           ProgressCallback onProgress, std::atomic<bool> *cancel)
+{
+    std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
     std::string game = RealPath(gameDirectory);
+    if (game.empty() || !IsDirectory(game)) {
+        Logf(log, "texcache: %s is not a directory\n", gameDirectory.c_str());
+        return 1;
+    }
+
     MappedFile cache;
     std::string error;
     TexCache::PackHeader header;
-    if (game.empty() || !cache.Open(cacheFile, &error) ||
-        TexCache::ReadHeader(cache.data, cache.size, &header) != TexCache::OK ||
-        (uint64_t)header.dataSector * TexCache::SECTOR_BYTES > cache.size) {
-        fprintf(log, "texcache: %s: not a readable cache %s\n", cacheFile.c_str(), error.c_str());
+    if (!cache.Open(cacheFile, &error)) {
+        Logf(log, "texcache: %s: not a readable cache (%s)\n", cacheFile.c_str(), error.c_str());
         return 1;
     }
+    int headerStatus = TexCache::ReadHeader(cache.data, cache.size, &header);
+    if (headerStatus != TexCache::OK) {
+        Logf(log, "texcache: %s: not a readable cache (%s)\n", cacheFile.c_str(), TexCache::StatusText(headerStatus));
+        return 1;
+    }
+    uint64_t sectionEnd = (uint64_t)header.sectionTableSector * TexCache::SECTOR_BYTES +
+                          (uint64_t)header.sectionCount * TexCache::SECTION_BYTES;
+    uint64_t slotEnd =
+        (uint64_t)header.slotTableSector * TexCache::SECTOR_BYTES + (uint64_t)header.slotCount * TexCache::SLOT_BYTES;
+    if ((uint64_t)header.dataSector * TexCache::SECTOR_BYTES > cache.size || sectionEnd > cache.size ||
+        slotEnd > cache.size) {
+        Logf(log, "texcache: %s: not a readable cache (%s)\n", cacheFile.c_str(),
+             TexCache::StatusText(TexCache::ERR_TRUNCATED));
+        return 1;
+    }
+    if (header.sectionCount == 0) {
+        Logf(log, "texcache: %s: cache contains no sections\n", cacheFile.c_str());
+        return 1;
+    }
+
     TexCache::Initialise();
     struct Check {
         TexCache::PackSlot slot;
         bool valid = false;
+        bool inRange = false;
         const uint8_t *source = nullptr;
         size_t sourceBytes = 0;
+        std::string label;
         int result = 0;
     };
     std::vector<std::unique_ptr<MappedFile>> files;
     std::vector<Check> checks(header.slotCount);
     const uint8_t *slots = cache.data + (size_t)header.slotTableSector * TexCache::SECTOR_BYTES;
+    unsigned missingSources = 0;
+    uint64_t totalSourceBytes = 0;
     for (uint32_t i = 0; i < header.sectionCount; i++) {
         TexCache::PackSection section;
         if (TexCache::ReadSection(cache.data + (size_t)header.sectionTableSector * TexCache::SECTOR_BYTES +
                                       i * TexCache::SECTION_BYTES,
                                   &section) != TexCache::OK ||
-            (uint64_t)section.firstSlot + section.slotCount > header.slotCount)
-            continue;
+            (uint64_t)section.firstSlot + section.slotCount > header.slotCount) {
+            Logf(log, "texcache: %s: corrupt section table\n", cacheFile.c_str());
+            return 1;
+        }
         std::string relative = ResolveCase(game, section.path);
         std::unique_ptr<MappedFile> file(new MappedFile);
-        if (relative.empty() || !file->Open(Join(game, relative), &error))
+        if (relative.empty()) {
+            Logf(log, "texcache: missing required source %s in %s\n", section.path, game.c_str());
+            missingSources++;
             continue;
+        }
+        if (!file->Open(Join(game, relative), &error)) {
+            Logf(log, "texcache: cannot read required source %s (%s)\n", section.path, error.c_str());
+            missingSources++;
+            continue;
+        }
         for (uint32_t s = section.firstSlot; s < section.firstSlot + section.slotCount; s++) {
             Check &check = checks[s];
             check.valid = TexCache::ReadSlot(slots + (size_t)s * TexCache::SLOT_BYTES, &check.slot) == TexCache::OK;
-            uint64_t start = section.kind == TexCache::SECTION_IMG
-                                 ? (uint64_t)check.slot.sourceSector * TexCache::SECTOR_BYTES
-                                 : 0;
+            if (check.valid) {
+                if (section.kind == TexCache::SECTION_LOOSE)
+                    check.label = section.path;
+                else
+                    check.label =
+                        std::string(section.path) + ":" + std::string(check.slot.name, strnlen(check.slot.name, 24));
+            }
+            uint64_t offset = section.kind == TexCache::SECTION_IMG
+                                  ? (uint64_t)check.slot.sourceSector * TexCache::SECTOR_BYTES
+                                  : 0;
             uint64_t bytes = section.kind == TexCache::SECTION_IMG
                                  ? (uint64_t)check.slot.sourceSectors * TexCache::SECTOR_BYTES
                                  : file->size;
-            if (start + bytes <= file->size) {
-                check.source = file->data + start;
+            if (offset + bytes <= file->size) {
+                check.inRange = true;
+                check.source = file->data + offset;
                 check.sourceBytes = (size_t)bytes;
+                totalSourceBytes += bytes;
             }
         }
         files.push_back(std::move(file));
     }
+    if (missingSources > 0) {
+        Logf(log, "texcache: verify failed: %u required source(s) missing from %s\n", missingSources, game.c_str());
+        return 1;
+    }
+
+    std::atomic<unsigned> completed(0);
+    std::atomic<uint64_t> verifiedBytes(0);
+    std::mutex labelLock;
+    std::string latestLabel;
+    auto emitVerifying = [&]() {
+        if (!onProgress)
+            return;
+        std::string label;
+        {
+            std::lock_guard<std::mutex> guard(labelLock);
+            label = latestLabel;
+        }
+        Progress progress;
+        progress.phase = ProgressPhase::Verifying;
+        progress.completed = completed.load(std::memory_order_relaxed);
+        progress.total = (unsigned)checks.size();
+        progress.sourceBytes = verifiedBytes.load(std::memory_order_relaxed);
+        progress.totalSourceBytes = totalSourceBytes;
+        progress.cacheBytes = cache.size;
+        progress.elapsedSeconds = Seconds(start);
+        progress.currentLabel = label;
+        onProgress(progress);
+    };
+    emitVerifying();
+
     // 0 skipped, 1 same, 2 different
-    RunParallel(checks.size(), jobs ? jobs : std::max(1u, std::thread::hardware_concurrency()), [&](size_t index) {
-        Check &check = checks[index];
-        if (!check.valid || check.slot.state == TexCache::SLOT_EMPTY || !check.source)
-            return;
-        TexCache::Buffer native;
-        unsigned textures = 0;
-        int encoder = check.slot.state == TexCache::SLOT_CONVERTED ? check.slot.status : TexCache::ENCODER_MEDIUM;
-        bool same = TexCache::Fnv1a64(TexCache::FNV_OFFSET, check.source, check.sourceBytes) == check.slot.sourceHash;
-        if (encoder >= TexCache::ENCODER_COUNT) {
-            check.result = 2;
-            return;
-        }
-        int status = TexCache::ConvertDictionary(check.source, check.sourceBytes, &native, &textures, nullptr, encoder);
-        if (check.slot.state == TexCache::SLOT_UNSUPPORTED) {
-            same = same && status == check.slot.status;
-        } else {
-            uint64_t start = (uint64_t)check.slot.nativeSector * TexCache::SECTOR_BYTES;
-            same = same && status == TexCache::OK && start + check.slot.nativeBytes <= cache.size &&
-                   native.Size() == check.slot.nativeBytes && textures == check.slot.textureCount &&
-                   memcmp(native.Data(), cache.data + start, native.Size()) == 0 &&
-                   TexCache::Crc32(0, native.Data(), native.Size()) == check.slot.nativeCrc;
-        }
-        check.result = same ? 1 : 2;
-    });
+    ParallelResult verifyResult = RunParallelWithProgress(
+        checks.size(), ResolveThreads(jobs), cancel,
+        [&](size_t index) {
+            Check &check = checks[index];
+            if (check.valid && check.slot.state != TexCache::SLOT_EMPTY) {
+                if (!check.inRange) {
+                    bool expectedRange = check.slot.state == TexCache::SLOT_UNSUPPORTED &&
+                                         check.slot.status == TexCache::ERR_RANGE && check.slot.sourceHash == 0;
+                    check.result = expectedRange ? 1 : 2;
+                } else {
+                    TexCache::Buffer native;
+                    unsigned textures = 0;
+                    int encoder =
+                        check.slot.state == TexCache::SLOT_CONVERTED ? check.slot.status : TexCache::ENCODER_MEDIUM;
+                    bool same =
+                        TexCache::Fnv1a64(TexCache::FNV_OFFSET, check.source, check.sourceBytes) == check.slot.sourceHash;
+                    if (encoder >= TexCache::ENCODER_COUNT) {
+                        check.result = 2;
+                    } else {
+                        int status = TexCache::ConvertDictionary(check.source, check.sourceBytes, &native, &textures,
+                                                                 nullptr, encoder);
+                        if (check.slot.state == TexCache::SLOT_UNSUPPORTED) {
+                            same = same && status == check.slot.status;
+                        } else {
+                            uint64_t offset = (uint64_t)check.slot.nativeSector * TexCache::SECTOR_BYTES;
+                            same = same && status == TexCache::OK && offset + check.slot.nativeBytes <= cache.size &&
+                                   native.Size() == check.slot.nativeBytes && textures == check.slot.textureCount &&
+                                   (native.Size() == 0 || memcmp(native.Data(), cache.data + offset, native.Size()) == 0) &&
+                                   TexCache::Crc32(0, native.Data(), native.Size()) == check.slot.nativeCrc;
+                        }
+                        check.result = same ? 1 : 2;
+                    }
+                }
+            }
+            completed.fetch_add(1, std::memory_order_relaxed);
+            verifiedBytes.fetch_add(check.sourceBytes, std::memory_order_relaxed);
+            if (!check.label.empty()) {
+                std::lock_guard<std::mutex> guard(labelLock);
+                latestLabel = check.label;
+            }
+        },
+        emitVerifying);
+
+    if (verifyResult == ParallelResult::Cancelled) {
+        Logf(log, "texcache: verify cancelled\n");
+        return 130;
+    }
+    if (verifyResult == ParallelResult::SpawnFailed) {
+        Logf(log, "texcache: failed to create worker threads\n");
+        return 1;
+    }
+    emitVerifying();
+
     unsigned same = 0, different = 0, skipped = 0, settings[TexCache::ENCODER_COUNT] = {};
     // Same, by the setting each slot records
     for (const Check &check : checks) {
@@ -1397,7 +2629,7 @@ int Verify(const std::string &gameDirectory, const std::string &cacheFile, unsig
         } else if (check.result == 2) {
             different++;
             if (different <= 20)
-                fprintf(log, "different: %.24s sector %u\n", check.slot.name, check.slot.sourceSector);
+                Logf(log, "different: %.24s sector %u\n", check.slot.name, check.slot.sourceSector);
         } else {
             skipped++;
         }
@@ -1407,8 +2639,8 @@ int Verify(const std::string &gameDirectory, const std::string &cacheFile, unsig
         if (settings[e])
             bySetting += std::string(bySetting.empty() ? "" : ", ") + TexCache::EncoderName(e) + " " +
                          std::to_string(settings[e]);
-    fprintf(log, "verify: %u entries identical to a fresh conversion (%s), %u different, %u not committed\n", same,
-            bySetting.c_str(), different, skipped);
+    Logf(log, "verify: %u entries identical to a fresh conversion (%s), %u different, %u not committed\n", same,
+         bySetting.c_str(), different, skipped);
     return different ? 1 : 0;
 }
 
@@ -1416,31 +2648,31 @@ int Plan(const std::string &gameDirectory, const std::string &cacheDirectory, FI
 {
     TexCache::CacheGenerator generator(TexCache::ENCODER_MEDIUM, TexCache::GENERATOR_CONSOLE);
     std::string game = RealPath(gameDirectory);
-    if (game.empty() || !generator.Plan(game.c_str())) {
-        fprintf(log, "texcache: %s: sources unreadable\n", gameDirectory.c_str());
+    if (game.empty() || !IsDirectory(game) || !generator.Plan(game.c_str())) {
+        Logf(log, "texcache: %s: sources unreadable\n", gameDirectory.c_str());
         return 1;
     }
     std::string cache = Join(cacheDirectory, CACHE_FILE);
     int status = generator.Open(cache.c_str(), (cache + ".tmp").c_str(), true);
     if (status != TexCache::OK) {
-        fprintf(log, "texcache: %s: %s\n", cache.c_str(), TexCache::StatusText(status));
+        Logf(log, "texcache: %s: %s\n", cache.c_str(), TexCache::StatusText(status));
         return 1;
     }
     static const char *const targets[] = {"complete", "fill in place", "new file", "left as is"};
     unsigned copies = 0;
     for (uint32_t i = 0; i < generator.ItemCount(); i++)
         copies += generator.Item(i).action == TexCache::GENERATE_COPY;
-    fprintf(log, "plan: %u sources, %u dictionaries; %s (%s); pending %u (%u copies), %llu source bytes to convert\n",
-            (unsigned)generator.SourceCount(), (unsigned)generator.ItemCount(), targets[generator.Target()],
-            generator.TargetReason(), (unsigned)generator.PendingCount(), copies,
-            (unsigned long long)generator.PendingSourceBytes());
+    Logf(log, "plan: %u sources, %u dictionaries; %s (%s); pending %u (%u copies), %llu source bytes to convert\n",
+         (unsigned)generator.SourceCount(), (unsigned)generator.ItemCount(), targets[generator.Target()],
+         generator.TargetReason(), (unsigned)generator.PendingCount(), copies,
+         (unsigned long long)generator.PendingSourceBytes());
     // Left as is: nothing pending to list
     for (uint32_t i = 0, shown = 0; generator.PendingCount() && i < generator.ItemCount() && shown < 20; i++) {
         const TexCache::GenerateItem &item = generator.Item(i);
         if (item.action == TexCache::GENERATE_KEEP)
             continue;
-        fprintf(log, "pending: %s:%.24s %s\n", generator.Source(item.source).path, item.slot.name,
-                item.action == TexCache::GENERATE_COPY ? "copy" : "convert");
+        Logf(log, "pending: %s:%.24s %s\n", generator.Source(item.source).path, item.slot.name,
+             item.action == TexCache::GENERATE_COPY ? "copy" : "convert");
         shown++;
     }
     return 0;

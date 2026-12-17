@@ -2,6 +2,8 @@
 
 This guide describes the required storage budget, the PC US 1.0 files to copy onto the New Nintendo 3DS SD card, the files to exclude, the `user/sa.ini` configuration file, and the resulting `sdmc:/` directory tree.
 
+In this guide, `sdmc:/` refers to the root of the Nintendo 3DS SD card (for example `E:\` when the SD card mounts as drive `E:` on Windows).
+
 ## Storage requirements
 
 - A FAT32-formatted SD card with at least `6 GiB` of free space is required.
@@ -19,7 +21,7 @@ From the verified [PC US 1.0 working directory](01-downgrade-pc-1.0.md) (or dire
 - `stream.ini`
 - `gta3.ini` (optional, if present)
 
-Copy the precomputed [`textures.cache`](02-texcache-convert.md) file into `sdmc:/3ds/gtasa/texcache/textures.cache`.
+Generate [`textures.cache`](02-texcache-convert.md) into a separate folder on the computer first (for example `C:\gtasa-texcache` on Windows or `~/gtasa-texcache` on macOS/Linux) rather than writing directly to the SD card, then copy the finished `textures.cache` file into `sdmc:/3ds/gtasa/texcache/textures.cache`.
 
 ## Files to exclude
 

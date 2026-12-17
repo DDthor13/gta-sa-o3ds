@@ -2,30 +2,124 @@
 
 This guide explains how to precompute `textures.cache` on Windows, macOS, or Linux using `texcache-convert` and copy it to the New Nintendo 3DS SD card.
 
-> **WARNING:** On-console generation of `textures.cache` **TAKES APPROXIMATELY 8.4–14 HOURS ON HARDWARE**. Precomputing `textures.cache` on Windows, macOS, or Linux with `texcache-convert` produces byte-identical native ETC1/ETC1A4 texture payloads in minutes and is strongly recommended.
+> **WARNING:** On-console generation of `textures.cache` **TAKES APPROXIMATELY 8.4–14 HOURS ON HARDWARE**. Precomputing `textures.cache` on Windows, macOS, or Linux with `texcache-convert` uses the same shared encoder (`rg_etc1` at `medium` quality), produces byte-identical native ETC1/ETC1A4 texture payloads (`3,654` texture dictionaries / `32,431` textures, `698.96 MiB`), and finishes in minutes.
 
-## Why precompute `textures.cache`
+## Before you start
 
-The New Nintendo 3DS PICA200 GPU consumes tiled ETC1 and ETC1A4 textures packaged in `textures.cache` (`3,654` texture dictionaries / `32,431` textures, `698.96 MiB`, encoded with `rg_etc1` at `medium` quality).
+- **Clean PC US 1.0 game folder:** Requires a verified clean **PC US 1.0** installation from [`01-downgrade-pc-1.0.md`](01-downgrade-pc-1.0.md) — specifically the game root folder directly containing `models/`, `data/`, and `audio/` (do not pick `models/` itself or an outer wrapper folder).
+- **Time and local storage:** Runs in roughly **1–15 minutes** depending on CPU cores (`100%` CPU usage during conversion is expected). Keep both the game folder and the output folder on a local drive rather than converting directly onto the 3DS SD card.
+- **Free disk space:** Needs about **750 MiB** of free space on the computer (`textures.cache` is `~699 MiB`).
+- **Terminal wizard (no GUI window):** `texcache-convert` is a command-line tool with a built-in interactive guided terminal wizard that shows auto-detected folder suggestions, PC 1.0 status checks, and a live progress bar with ETA.
 
-If `sdmc:/3ds/gtasa/texcache/textures.cache` is absent on first launch, the console automatically generates the cache across Core 2 and Core 0 before entering the menu. That one-time on-console run **TAKES APPROXIMATELY 8.4–14 HOURS ON HARDWARE** (keep the charger connected; progress is saved per entry and resumes after interruption). Running `texcache-convert` on a computer uses the exact same shared encoder code and produces byte-identical native texture payloads at identical visual quality in minutes.
+## Step 1: Download and extract `texcache-convert`
 
-## Option 1: Prebuilt binaries from GitHub Releases
+Download the archive for your operating system from [GitHub Releases](https://github.com/haritos90/gta-sa-3ds/releases):
 
-1. Download the archive for the host platform from [GitHub Releases](https://github.com/haritos90/gta-sa-3ds/releases) and verify its SHA-256 checksum against `SHA256SUMS`:
-   - **Windows (x64):** `texcache-convert-<version>-windows-x64.zip`
-   - **macOS (arm64):** `texcache-convert-<version>-macos-arm64.tar.gz`
-   - **Linux (x64):** `texcache-convert-<version>-linux-x64.tar.gz`
-2. Extract the archive to obtain `texcache-convert.exe` (Windows) or `texcache-convert` (macOS / Linux).
-3. On macOS, if Gatekeeper blocks the unsigned downloaded binary, clear its quarantine attribute once before running it:
+- **Windows (64-bit PC):** `texcache-convert-<version>-windows-x64.zip` — right-click the `.zip` archive and select **Extract All...** (do not run `texcache-convert.exe` from inside File Explorer's compressed folder preview). If Windows SmartScreen appears on first launch, choose **More info** then **Run anyway**.
+- **macOS (Apple Silicon M1–M4):** `texcache-convert-<version>-macos-arm64.tar.gz` — extract the archive, clear quarantine if prompted (`xattr -d com.apple.quarantine ./texcache-convert`), and ensure execute permission (`chmod +x ./texcache-convert`). Intel Macs should use **Build `texcache-convert` from source** below.
+- **Linux (64-bit):** `texcache-convert-<version>-linux-x64.tar.gz` — extract the archive and ensure execute permission (`chmod +x ./texcache-convert`).
 
-```sh
-xattr -d com.apple.quarantine ./texcache-convert
+<details>
+<summary>Optional: Verify download checksum (SHA-256)</summary>
+
+Download `SHA256SUMS` from the same GitHub Release into the folder containing the downloaded archive, then run the command for your operating system:
+
+- **Windows (PowerShell):** Compare the printed hash against the matching line in `SHA256SUMS`:
+
+```powershell
+Get-FileHash .\texcache-convert-*-windows-x64.zip -Algorithm SHA256
+Get-Content .\SHA256SUMS | Select-String "windows-x64"
 ```
 
-## Option 2: Build from source
+- **macOS (Terminal):**
 
-Run the commands for the host operating system from the root of a cloned repository.
+```sh
+grep macos-arm64 SHA256SUMS | shasum -a 256 -c -
+```
+
+- **Linux (Terminal):**
+
+```sh
+grep linux-x64 SHA256SUMS | sha256sum -c -
+```
+
+</details>
+
+## Step 2: Run `texcache-convert`
+
+### Option A — Interactive mode (recommended; no commands to type)
+
+Interactive mode requires zero command syntax: choose a numbered detected folder or drag-and-drop a folder from File Explorer or Finder into the terminal window and press `Enter`.
+
+- **Windows:** Double-click `texcache-convert.exe` (or drag your downgraded PC 1.0 game folder — the folder directly containing `models/`, `data/`, and `audio/` — directly onto `texcache-convert.exe`). The tool scans the Windows Registry (Steam, Rockstar Games Launcher, and retail installs), common folders, and removable 3DS SD cards, displays numbered folder suggestions with PC 1.0 verification badges, lets you pick a suggestion or drag-and-drop paths, and shows a live progress bar with ETA.
+- **macOS / Linux:** Open Terminal in the extracted folder and run `./texcache-convert` for the same guided prompts, auto-detected folder suggestions, drag-and-drop path input, and live progress bar with ETA.
+
+### Option B — Command-line one-liner
+
+Pass two folder paths: first the downgraded PC 1.0 game folder (directly containing `models/`, `data/`, and `audio/`), then a separate output folder. The output folder is created automatically and **must be outside the game folder** (never place the output folder inside the game folder). Replace the concrete example paths below with your actual folders without typing `< >` angle brackets; keep `"..."` quotes around any path containing spaces (on Windows, avoid a trailing `\` immediately before the closing `"`, such as `"C:\Games\GTA SA"` rather than `"C:\Games\GTA SA\"`; on macOS and Linux, use a full path such as `"/Users/name/GTA San Andreas"` when quoting because `~` does not expand inside quotes), or drag a folder from File Explorer or Finder directly into the terminal window instead of typing its path.
+
+- **Windows (Command Prompt or PowerShell):**
+
+```powershell
+.\texcache-convert.exe "C:\gtasa-1.0" "C:\gtasa-texcache"
+```
+
+- **macOS / Linux:**
+
+```sh
+./texcache-convert ~/gtasa-1.0 ~/gtasa-texcache
+```
+
+### What to expect while running
+
+`texcache-convert` reads the PC 1.0 game folder in read-only mode and runs in three stages:
+
+1. **Scanning:** Indexes the texture archives under `models/` and `data/` without modifying any game files.
+2. **Converting:** Encodes all textures across host CPU cores using the console `medium` (`rg_etc1`) setting while updating a live progress bar with ETA.
+3. **Finalizing:** Writes output to `textures.cache.tmp` during conversion and renames it to `textures.cache` only upon completion. Cancelling with `Ctrl+C` removes the incomplete `textures.cache.tmp` file cleanly.
+
+## Step 3: Copy `textures.cache` to the 3DS SD card
+
+In this guide, `sdmc:/` means the root of the Nintendo 3DS SD card (for example `E:\3ds\gtasa\texcache\textures.cache` when the SD card mounts as drive `E:` on Windows).
+
+1. Confirm the output folder contains `textures.cache` (not `textures.cache.tmp`) and that its size is approximately `699 MiB` (`698.96 MiB`).
+2. Create `sdmc:/3ds/gtasa/texcache/` on the SD card if it does not already exist.
+3. Copy `textures.cache` into `sdmc:/3ds/gtasa/texcache/textures.cache`. Do not place `textures.cache` inside `sdmc:/3ds/gtasa/cache/` — the `cache/` directory is reserved for runtime caches (`collision.cache`, `geometry.cache`, and `player/<hash>.cache`).
+4. Launch the installed title on the New Nintendo 3DS and verify that it skips on-console texture conversion and proceeds directly to loading the main menu.
+
+## Additional reference
+
+<details>
+<summary>Troubleshooting</summary>
+
+- **Not PC 1.0 warning or missing game files:** Verify that the input path points to the game root folder directly containing `models/`, `data/`, and `audio/` (not `models/` itself and not an outer wrapper folder). If the PC 1.0 check reports mismatched files, complete [`01-downgrade-pc-1.0.md`](01-downgrade-pc-1.0.md) first.
+- **Output folder inside the game folder:** `texcache-convert` refuses to write output inside the game directory. Choose a separate output folder such as `C:\gtasa-texcache` on Windows or `~/gtasa-texcache` on macOS/Linux.
+- **Windows SmartScreen ("Windows protected your PC"):** Select **More info**, then **Run anyway**. Also ensure the `.zip` archive was extracted via **Extract All...** before launching `texcache-convert.exe`.
+- **macOS Gatekeeper ("cannot be opened" or "unidentified developer"):** Run `xattr -d com.apple.quarantine ./texcache-convert` and `chmod +x ./texcache-convert` in Terminal inside the extracted folder.
+- **Windows Command Prompt appears stuck mid-conversion:** On older Windows console hosts where QuickEdit mode pauses output when clicking inside the window (the title bar begins with `Select`), press `Enter` or `Esc` to resume output.
+- **Low disk space error:** Free at least `750 MiB` on the local drive holding the output folder before starting conversion, and generate `textures.cache` on the computer's local drive before copying it to the SD card.
+
+</details>
+
+<details>
+<summary>Advanced command-line flags</summary>
+
+- `-j N`, `--jobs N`: set the number of worker threads (default: every host CPU core).
+- `-i`, `--interactive`: open the guided interactive prompts even when command-line options are supplied.
+- `--rebuild`: ignore an existing completed `textures.cache` in the output folder and reconvert every entry from scratch.
+- `--verify`: optional and slow; re-encodes every committed entry in an existing `textures.cache` at its recorded encoder setting and compares it byte-for-byte against the file:
+  - Windows (PowerShell or Command Prompt): `.\texcache-convert.exe --verify "C:\gtasa-1.0" "C:\gtasa-texcache\textures.cache"`
+  - macOS / Linux: `./texcache-convert --verify ~/gtasa-1.0 ~/gtasa-texcache/textures.cache`
+- `--no-progress`: disable the live progress bar (useful when redirecting output to a log file or non-interactive terminal).
+- `-v`, `--verbose`: print detailed per-archive progress lines.
+- `--encoder SETTING`: developer and benchmarking option only; selects the ETC1 encoder setting (`medium` is the default and matches on-console conversion; `low`, `fast-worst`, `fast-none`, and `fast-all` are also accepted).
+
+</details>
+
+<details>
+<summary>Build texcache-convert from source (Windows, macOS, Linux)</summary>
+
+Build from source on Intel Macs or when compiling from a local repository clone. Run the commands for your operating system from the root of the cloned repository. The output folder is created automatically and must be outside the game folder; replace the example paths with your actual folders without `< >` brackets, keep `"..."` quotes around paths containing spaces (with no trailing `\` before `"` on Windows), or omit both paths to launch interactive mode.
 
 ### Windows (PC)
 
@@ -34,60 +128,30 @@ Requires Visual Studio with the **Desktop development with C++** workload and CM
 ```powershell
 cmake -S port/3ds/tools/texcache -B build/3ds-texcache
 cmake --build build/3ds-texcache --config Release
+.\build\3ds-texcache\Release\texcache-convert.exe "C:\gtasa-1.0" "C:\gtasa-texcache"
 ```
-
-The compiled executable is written to `build\3ds-texcache\Release\texcache-convert.exe`.
 
 ### macOS
 
 Requires Xcode Command Line Tools and CMake (`>= 3.16`):
 
 ```sh
-cmake -S port/3ds/tools/texcache -B build/3ds-texcache -DCMAKE_BUILD_TYPE=Release && cmake --build build/3ds-texcache -j$(sysctl -n hw.ncpu)
+cmake -S port/3ds/tools/texcache -B build/3ds-texcache -DCMAKE_BUILD_TYPE=Release
+cmake --build build/3ds-texcache -j$(sysctl -n hw.ncpu)
+./build/3ds-texcache/texcache-convert ~/gtasa-1.0 ~/gtasa-texcache
 ```
-
-The compiled executable is written to `build/3ds-texcache/texcache-convert`.
 
 ### Linux
 
 Requires GCC or Clang and CMake (`>= 3.16`):
 
 ```sh
-cmake -S port/3ds/tools/texcache -B build/3ds-texcache -DCMAKE_BUILD_TYPE=Release && cmake --build build/3ds-texcache -j$(nproc)
+cmake -S port/3ds/tools/texcache -B build/3ds-texcache -DCMAKE_BUILD_TYPE=Release
+cmake --build build/3ds-texcache -j$(nproc)
+./build/3ds-texcache/texcache-convert ~/gtasa-1.0 ~/gtasa-texcache
 ```
 
-The compiled executable is written to `build/3ds-texcache/texcache-convert`.
-
-## Running `texcache-convert`
-
-`texcache-convert` reads the verified [PC 1.0 game directory](01-downgrade-pc-1.0.md) (`GAME_DIR`) in read-only mode and writes `textures.cache` into `OUTPUT_DIR`. By default it uses the `medium` (`rg_etc1`) encoder setting (matching on-console conversion) and every host CPU core.
-
-- **Windows (PowerShell):**
-
-```powershell
-.\texcache-convert.exe "C:\path\to\gtasa-1.0" "C:\path\to\texcache-out"
-```
-
-- **macOS / Linux:**
-
-```sh
-./texcache-convert /path/to/gtasa-1.0 /path/to/texcache-out
-```
-
-Common flags:
-
-- `--jobs N`: set the number of worker threads (default: every host core).
-- `--encoder SETTING`: select the ETC1 setting (`medium` is the default and console setting; `low`, `fast-worst`, `fast-none`, and `fast-all` are also accepted).
-- `--rebuild`: reconvert every entry instead of resuming an existing cache file.
-- `--verify GAME_DIR CACHE_FILE`: compare every committed entry in `CACHE_FILE` against a fresh conversion at its recorded encoder setting:
-  - Windows (PowerShell): `.\texcache-convert.exe --verify "C:\path\to\gtasa-1.0" "C:\path\to\texcache-out\textures.cache"`
-  - macOS / Linux: `./texcache-convert --verify /path/to/gtasa-1.0 /path/to/texcache-out/textures.cache`
-
-## Copying `textures.cache` to the SD card
-
-1. Create `sdmc:/3ds/gtasa/texcache/` on the SD card if it does not already exist.
-2. Copy the generated `textures.cache` (`~699 MiB`) from `OUTPUT_DIR` to `sdmc:/3ds/gtasa/texcache/textures.cache`. Do not place `textures.cache` inside `sdmc:/3ds/gtasa/cache/` — the `cache/` directory is reserved for runtime caches (`collision.cache`, `geometry.cache`, and `player/<hash>.cache`).
-3. Launch the installed title on the New Nintendo 3DS and verify that it skips on-console texture conversion and proceeds directly to loading the main menu.
+</details>
 
 ## Next steps
 
