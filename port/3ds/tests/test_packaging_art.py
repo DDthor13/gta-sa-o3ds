@@ -127,6 +127,11 @@ class PackagingArtTests(unittest.TestCase):
         data = bnr_path.read_bytes()
         self.assertTrue(data.startswith(b"CBMD"))
         self.assertGreater(len(data), 100000)
+        cgfx_off = struct.unpack_from("<I", data, 0x08)[0]
+        cwav_off = struct.unpack_from("<I", data, 0x84)[0]
+        self.assertEqual(cgfx_off, 0x88)
+        self.assertEqual(cwav_off % 16, 0)
+        self.assertEqual(data[cwav_off:cwav_off + 4], b"CWAV")
 
 
 if __name__ == "__main__":

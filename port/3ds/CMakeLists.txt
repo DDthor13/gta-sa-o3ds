@@ -583,21 +583,21 @@ endif()
 set(GTASA_CIA_RSF ${CMAKE_CURRENT_SOURCE_DIR}/packaging/container.rsf)
 # Title banner defaults to packaging/banner.bnr unless banner art or audio is customized.
 set(GTASA_CIA_BANNER ${CMAKE_CURRENT_SOURCE_DIR}/packaging/banner.bnr)
-find_program(GTASA_BANNERTOOL_EXECUTABLE NAMES bannertool HINTS $ENV{DEVKITPRO}/tools/bin)
 if(GTASA_BANNER_CUSTOM)
-  if(GTASA_BANNERTOOL_EXECUTABLE)
-    set(GTASA_CIA_BANNER ${CMAKE_CURRENT_BINARY_DIR}/gtasa-3ds-link.bnr)
-    add_custom_command(OUTPUT ${GTASA_CIA_BANNER}
-      COMMAND ${GTASA_BANNERTOOL_EXECUTABLE} makebanner -i ${GTASA_BANNER_IMAGE}
-        -a ${GTASA_BANNER_SOUND} -o ${GTASA_CIA_BANNER}
-      DEPENDS ${GTASA_BANNER_IMAGE} ${GTASA_BANNER_SOUND}
-      VERBATIM)
-    add_custom_target(gtasa_3ds_banner DEPENDS ${GTASA_CIA_BANNER})
-    if(GTASA_EXTRACT_BANNER_OR_AUDIO)
-      add_dependencies(gtasa_3ds_banner gtasa_3ds_game_art)
-    endif()
-  else()
-    message(WARNING "bannertool not found: custom title banner and audio are not packaged")
+  set(GTASA_CIA_BANNER ${CMAKE_CURRENT_BINARY_DIR}/gtasa-3ds-link.bnr)
+  add_custom_command(OUTPUT ${GTASA_CIA_BANNER}
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/banner_3d.py
+      --image ${GTASA_BANNER_IMAGE}
+      --audio ${GTASA_BANNER_SOUND}
+      --out ${GTASA_CIA_BANNER}
+    DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/tools/banner_3d.py
+      ${GTASA_BANNER_IMAGE}
+      ${GTASA_BANNER_SOUND}
+    COMMENT "Building 3D rotating 3DS title banner"
+    VERBATIM)
+  add_custom_target(gtasa_3ds_banner DEPENDS ${GTASA_CIA_BANNER})
+  if(GTASA_EXTRACT_BANNER_OR_AUDIO)
+    add_dependencies(gtasa_3ds_banner gtasa_3ds_game_art)
   endif()
 endif()
 # Title ids avoid the reference ports (0x2F60-0x2F62, 0xF5A35, 0xF5A37).

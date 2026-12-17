@@ -117,7 +117,7 @@ Controls use a fixed PlayStation 2-style layout and are read-only in the Control
 
 ### New Nintendo 3DS prerequisites
 
-- `devkitPro`: `3ds-dev` (`devkitARM`, `libctru`, `citro3d`, `picasso`, `bin2s`, `smdhtool`), `3ds-mbedtls`, `makerom` (for `.cia`), and optional `bannertool` (for custom `.cia` banners)
+- `devkitPro`: `3ds-dev` (`devkitARM`, `libctru`, `citro3d`, `picasso`, `bin2s`, `smdhtool`), `3ds-mbedtls`, and `makerom` (for `.cia`)
 - `CMake >= 3.16`, `Python 3`, and `git`
 
 ### Build the `.cia` package
@@ -131,7 +131,7 @@ Outputs are written to `build/3ds/gtasa-3ds-link.cia` and `build/3ds/gtasa-3ds-l
 
 ### Building from source with game data
 
-Local `.cia` builds can automatically extract the HOME Menu icon, title banner, and loading tune from a verified PC 1.0 installation directory using [`port/3ds/tools/extract-game-art.py`](port/3ds/tools/extract-game-art.py) (Python 3 standard library only; `bannertool` must be installed on `PATH` or under `$DEVKITPRO/tools/bin` to package custom `.bnr` banners):
+Local `.cia` builds can automatically extract the HOME Menu icon, title banner, and loading tune from a verified PC 1.0 installation directory using [`port/3ds/tools/extract-game-art.py`](port/3ds/tools/extract-game-art.py) and package a rotating double-sided 3D `.bnr` banner via [`port/3ds/tools/banner_3d.py`](port/3ds/tools/banner_3d.py) (Python 3 standard library only; no external `bannertool` required):
 
 ```sh
 cmake -S port/3ds -B build/3ds-custom -DCMAKE_TOOLCHAIN_FILE="$PWD/port/3ds/arm11-toolchain.cmake" -DCMAKE_BUILD_TYPE=RelWithDebInfo -DGTASA_GAME_DATA_DIR=/path/to/gtasa-1.0
