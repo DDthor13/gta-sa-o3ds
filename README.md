@@ -178,6 +178,9 @@ python3 -m unittest discover -s port/3ds/tests -p 'test_*.py'
 
 ## Desktop builds (Windows, Linux, macOS)
 
+<details>
+<summary>Show desktop build instructions (Windows, Linux, macOS, and data tools)</summary>
+
 Upstream desktop builds remain supported in the same source tree alongside `port/3ds/`.
 
 ### Linux (`i386`, `x86-64`, `aarch64`)
@@ -240,6 +243,8 @@ This produces `build/macos/gtasa-pc.app` with Homebrew dynamic libraries copied 
 - `python3 tools/build-scm.py` — build the script compiler submodule and compile `scm/sources` into `build/scm/main.scm` and `build/scm/script.img` (`--base`, `--check`).
 - `python3 tools/data-files.py` — verify PC 1.0 data/text baselines (`--check`), list applied data fixes (`--fixes`), or stage fixed data files and `.gxt` tables (`--stage <dir>`).
 - `python3 tools/gxt.py` — decompile, compile, build, and hash `.gxt` localization tables (`decompile`, `compile`, `build`, `hash`).
+
+</details>
 
 ## Contributing
 
