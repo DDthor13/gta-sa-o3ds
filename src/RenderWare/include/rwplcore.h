@@ -162,6 +162,39 @@ typedef char RwChar;
 #define RwATan2(_x, _y) atan2(_x, _y)
 #endif
 /* square roots and their inverses through the core's tables (_rwSqrt, _rwInvSqrt: bavector.c) */
+#ifdef PLATFORM_3DS
+#ifdef __cplusplus
+#define RW_3DS_INLINE static inline
+#else
+#define RW_3DS_INLINE static __inline__
+#endif
+/* Compute single-precision square roots with VFPv2 instructions instead of 32 KiB lookup tables. */
+RW_3DS_INLINE RwReal _rwSqrtInline3ds(const RwReal num)
+{
+    return num > 0.0f ? sqrtf(num) : 0.0f;
+}
+RW_3DS_INLINE RwReal _rwInvSqrtInline3ds(const RwReal num)
+{
+    return num > 0.0f ? (1.0f / sqrtf(num)) : 0.0f;
+}
+RW_3DS_INLINE void _rwSqrtInvSqrtInline3ds(RwReal *root, RwReal *recip, const RwReal num)
+{
+    if (num > 0.0f)
+    {
+        RwReal r = sqrtf(num);
+        *root = r;
+        *recip = 1.0f / r;
+    }
+    else
+    {
+        *root = 0.0f;
+        *recip = 0.0f;
+    }
+}
+#define rwSqrtMacro(_root, _input) (*(_root) = _rwSqrtInline3ds(_input))
+#define rwInvSqrtMacro(_recip, _input) (*(_recip) = _rwInvSqrtInline3ds(_input))
+#define rwSqrtInvSqrtMacro(_root, _recip, _input) _rwSqrtInvSqrtInline3ds((_root), (_recip), (_input))
+#else
 #define rwSqrtMacro(_root, _input) (*(_root) = _rwSqrt(_input))
 #define rwInvSqrtMacro(_recip, _input) (*(_recip) = _rwInvSqrt(_input))
 #define rwSqrtInvSqrtMacro(_root, _recip, _input) \
@@ -172,6 +205,7 @@ typedef char RwChar;
         *(_recip) = _rwInvSqrt(_tmp); \
     } \
     MACRO_STOP
+#endif
 #define rwSqrt(_root, _input) rwSqrtMacro(_root, _input)
 #define rwInvSqrt(_recip, _input) rwInvSqrtMacro(_recip, _input)
 #define rwSqrtInvSqrt(_root, _recip, _input) rwSqrtInvSqrtMacro(_root, _recip, _input)

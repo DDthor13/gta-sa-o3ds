@@ -12,7 +12,18 @@
 #include "../RwStuff/setup.h"
 #include "../skeleton/skeleton.h"
 #ifdef PLATFORM_3DS
+#include "command_parts_3ds.h"
 #include "view_aspect_3ds.h"
+
+static inline float PortSpriteStereoPadX()
+{
+    return PortRenderStereoActive() ? 20.0f : 0.0f;
+}
+
+static inline float PortSpriteClampZ(float z)
+{
+    return z > 1.0f ? 1.0f : z;
+}
 #endif
 
 // The numbers left bare in this file (#4452) are Android's literals too: the quad's corner subscripts (explained above
@@ -146,6 +157,25 @@ void CSprite::RenderBufferedOneXLUSprite(float ScreenX, float ScreenY, float Scr
     u[3] = 1.0f;
     v[3] = 0.0f;
 
+#ifdef PLATFORM_3DS
+    const float padX = PortSpriteStereoPadX();
+    const float minX = -padX;
+    const float maxX = RsGlobal.screenWidth + padX;
+    for (int32 count = 0; count < SPRITE_NUM_VERTICES; count++)
+    {
+        if (x[count] < minX)
+        {
+            u[count] = (x[count] - minX) / SizeX * -0.5f;
+            x[count] = minX;
+        }
+
+        if (x[count] > maxX)
+        {
+            const float offset = x[count] - maxX;
+            u[count] = 1.0f - (offset * 0.5f) / SizeX;
+            x[count] = maxX;
+        }
+#else
     for (int32 count = 0; count < SPRITE_NUM_VERTICES; count++)
     {
         if (x[count] < 0.0f)
@@ -160,6 +190,7 @@ void CSprite::RenderBufferedOneXLUSprite(float ScreenX, float ScreenY, float Scr
             u[count] = 1.0f - (offset * 0.5f) / SizeX;
             x[count] = RsGlobal.screenWidth;
         }
+#endif
 
         if (y[count] < 0.0f)
         {
@@ -187,9 +218,16 @@ void CSprite::RenderBufferedOneXLUSprite(float ScreenX, float ScreenY, float Scr
     RwIm2DVertexSetScreenY(&verts[2], y[2]);
     RwIm2DVertexSetScreenY(&verts[3], y[3]);
 
+#ifdef PLATFORM_3DS
+    const float ZBufferVal =
+        PortSpriteClampZ((m_f2DFarScreenZ - m_f2DNearScreenZ) * (ScreenZ - CDraw::GetNearClipZ()) *
+                             CDraw::GetFarClipZ() / ((CDraw::GetFarClipZ() - CDraw::GetNearClipZ()) * ScreenZ) +
+                         m_f2DNearScreenZ);
+#else
     const float ZBufferVal = (m_f2DFarScreenZ - m_f2DNearScreenZ) * (ScreenZ - CDraw::GetNearClipZ()) *
                                  CDraw::GetFarClipZ() / ((CDraw::GetFarClipZ() - CDraw::GetNearClipZ()) * ScreenZ) +
                              m_f2DNearScreenZ;
+#endif
 
     RwRGBA col;
     col.red = R * Intensity16 >> 8;
@@ -276,6 +314,25 @@ void CSprite::RenderOneXLUSprite(float ScreenX, float ScreenY, float ScreenZ, fl
         v[3] = 1.0f;
     }
 
+#ifdef PLATFORM_3DS
+    const float padX = PortSpriteStereoPadX();
+    const float minX = -padX;
+    const float maxX = RsGlobal.screenWidth + padX;
+    for (int32 count = 0; count < SPRITE_NUM_VERTICES; count++)
+    {
+        if (x[count] < minX)
+        {
+            u[count] = (x[count] - minX) / SizeX * -0.5f;
+            x[count] = minX;
+        }
+
+        if (x[count] > maxX)
+        {
+            const float offset = x[count] - maxX;
+            u[count] = 1.0f - (offset * 0.5f) / SizeX;
+            x[count] = maxX;
+        }
+#else
     for (int32 count = 0; count < SPRITE_NUM_VERTICES; count++)
     {
         if (x[count] < 0.0f)
@@ -290,6 +347,7 @@ void CSprite::RenderOneXLUSprite(float ScreenX, float ScreenY, float ScreenZ, fl
             u[count] = 1.0f - (offset * 0.5f) / SizeX;
             x[count] = RsGlobal.screenWidth;
         }
+#endif
 
         if (y[count] < 0.0f)
         {
@@ -315,9 +373,16 @@ void CSprite::RenderOneXLUSprite(float ScreenX, float ScreenY, float ScreenZ, fl
     RwIm2DVertexSetScreenY(&verts[2], y[2]);
     RwIm2DVertexSetScreenY(&verts[3], y[3]);
 
+#ifdef PLATFORM_3DS
+    const float ZBufferVal =
+        PortSpriteClampZ((RwIm2DGetFarScreenZ() - RwIm2DGetNearScreenZ()) * (ScreenZ - CDraw::GetNearClipZ()) *
+                             CDraw::GetFarClipZ() / ((CDraw::GetFarClipZ() - CDraw::GetNearClipZ()) * ScreenZ) +
+                         RwIm2DGetNearScreenZ());
+#else
     const float ZBufferVal = (RwIm2DGetFarScreenZ() - RwIm2DGetNearScreenZ()) * (ScreenZ - CDraw::GetNearClipZ()) *
                                  CDraw::GetFarClipZ() / ((CDraw::GetFarClipZ() - CDraw::GetNearClipZ()) * ScreenZ) +
                              RwIm2DGetNearScreenZ();
+#endif
 
     RwIm2DVertexSetScreenZ(&verts[0], ZBufferVal);
     RwIm2DVertexSetRecipCameraZ(&verts[0], RecipZ);
@@ -381,6 +446,20 @@ void CSprite::RenderBufferedOneXLUSprite_Rotate_Aspect(float ScreenX, float Scre
     v[2] = 1.0f;
     v[3] = 0.0f;
 
+#ifdef PLATFORM_3DS
+    const float padX = PortSpriteStereoPadX();
+    const float minX = -padX;
+    const float maxX = RsGlobal.screenWidth + padX;
+    if (x[0] < minX && x[1] < minX && x[2] < minX && x[3] < minX)
+        return;
+    if (y[0] < 0.0f && y[1] < 0.0f && y[2] < 0.0f && y[3] < 0.0f)
+        return;
+    if (x[0] > maxX && x[1] > maxX && x[2] > maxX && x[3] > maxX)
+        return;
+    if (y[0] > RsGlobal.screenHeight && y[1] > RsGlobal.screenHeight && y[2] > RsGlobal.screenHeight &&
+        y[3] > RsGlobal.screenHeight)
+        return;
+#else
     if (x[0] < 0.0f && x[1] < 0.0f && x[2] < 0.0f && x[3] < 0.0f)
         return;
     if (y[0] < 0.0f && y[1] < 0.0f && y[2] < 0.0f && y[3] < 0.0f)
@@ -391,6 +470,7 @@ void CSprite::RenderBufferedOneXLUSprite_Rotate_Aspect(float ScreenX, float Scre
     if (y[0] > RsGlobal.screenHeight && y[1] > RsGlobal.screenHeight && y[2] > RsGlobal.screenHeight &&
         y[3] > RsGlobal.screenHeight)
         return;
+#endif
 
     RwIm2DVertex *verts = &TempVertexBuffer.m_2d[nSpriteBufferIndex * SPRITE_NUM_VERTICES];
 
@@ -404,9 +484,16 @@ void CSprite::RenderBufferedOneXLUSprite_Rotate_Aspect(float ScreenX, float Scre
     RwIm2DVertexSetScreenY(&verts[2], y[2]);
     RwIm2DVertexSetScreenY(&verts[3], y[3]);
 
+#ifdef PLATFORM_3DS
+    const float ZBufferVal =
+        PortSpriteClampZ((m_f2DFarScreenZ - m_f2DNearScreenZ) * (ScreenZ - CDraw::GetNearClipZ()) *
+                             CDraw::GetFarClipZ() / ((CDraw::GetFarClipZ() - CDraw::GetNearClipZ()) * ScreenZ) +
+                         m_f2DNearScreenZ);
+#else
     const float ZBufferVal = (m_f2DFarScreenZ - m_f2DNearScreenZ) * (ScreenZ - CDraw::GetNearClipZ()) *
                                  CDraw::GetFarClipZ() / ((CDraw::GetFarClipZ() - CDraw::GetNearClipZ()) * ScreenZ) +
                              m_f2DNearScreenZ;
+#endif
 
     RwRGBA col;
     col.red = R * Intensity16 >> 8;
@@ -466,9 +553,16 @@ void CSprite::RenderOneXLUSprite_Triangle(float ScreenX1, float ScreenY1, float 
     RwIm2DVertexSetScreenY(&verts[1], ScreenY2);
     RwIm2DVertexSetScreenY(&verts[2], ScreenY3);
 
+#ifdef PLATFORM_3DS
+    const float ZBufferVal =
+        PortSpriteClampZ((RwIm2DGetFarScreenZ() - RwIm2DGetNearScreenZ()) * (ScreenZ - CDraw::GetNearClipZ()) *
+                             CDraw::GetFarClipZ() / ((CDraw::GetFarClipZ() - CDraw::GetNearClipZ()) * ScreenZ) +
+                         RwIm2DGetNearScreenZ());
+#else
     const float ZBufferVal = (RwIm2DGetFarScreenZ() - RwIm2DGetNearScreenZ()) * (ScreenZ - CDraw::GetNearClipZ()) *
                                  CDraw::GetFarClipZ() / ((CDraw::GetFarClipZ() - CDraw::GetNearClipZ()) * ScreenZ) +
                              RwIm2DGetNearScreenZ();
+#endif
 
     RwIm2DVertexSetScreenZ(&verts[0], ZBufferVal);
     RwIm2DVertexSetRecipCameraZ(&verts[0], RecipZ);
@@ -532,6 +626,20 @@ void CSprite::RenderOneXLUSprite_Rotate_Aspect(float ScreenX, float ScreenY, flo
     v[2] = 1.0f;
     v[3] = 0.0f;
 
+#ifdef PLATFORM_3DS
+    const float padX = PortSpriteStereoPadX();
+    const float minX = -padX;
+    const float maxX = RsGlobal.screenWidth + padX;
+    if (x[0] < minX && x[1] < minX && x[2] < minX && x[3] < minX)
+        return;
+    if (y[0] < 0.0f && y[1] < 0.0f && y[2] < 0.0f && y[3] < 0.0f)
+        return;
+    if (x[0] > maxX && x[1] > maxX && x[2] > maxX && x[3] > maxX)
+        return;
+    if (y[0] > RsGlobal.screenHeight && y[1] > RsGlobal.screenHeight && y[2] > RsGlobal.screenHeight &&
+        y[3] > RsGlobal.screenHeight)
+        return;
+#else
     if (x[0] < 0.0f && x[1] < 0.0f && x[2] < 0.0f && x[3] < 0.0f)
         return;
     if (y[0] < 0.0f && y[1] < 0.0f && y[2] < 0.0f && y[3] < 0.0f)
@@ -542,6 +650,7 @@ void CSprite::RenderOneXLUSprite_Rotate_Aspect(float ScreenX, float ScreenY, flo
     if (y[0] > RsGlobal.screenHeight && y[1] > RsGlobal.screenHeight && y[2] > RsGlobal.screenHeight &&
         y[3] > RsGlobal.screenHeight)
         return;
+#endif
 
     RwIm2DVertexSetScreenX(&verts[0], x[0]);
     RwIm2DVertexSetScreenX(&verts[1], x[1]);
@@ -553,9 +662,16 @@ void CSprite::RenderOneXLUSprite_Rotate_Aspect(float ScreenX, float ScreenY, flo
     RwIm2DVertexSetScreenY(&verts[2], y[2]);
     RwIm2DVertexSetScreenY(&verts[3], y[3]);
 
+#ifdef PLATFORM_3DS
+    const float ZBufferVal =
+        PortSpriteClampZ((RwIm2DGetFarScreenZ() - RwIm2DGetNearScreenZ()) * (ScreenZ - CDraw::GetNearClipZ()) *
+                             CDraw::GetFarClipZ() / ((CDraw::GetFarClipZ() - CDraw::GetNearClipZ()) * ScreenZ) +
+                         RwIm2DGetNearScreenZ());
+#else
     const float ZBufferVal = (RwIm2DGetFarScreenZ() - RwIm2DGetNearScreenZ()) * (ScreenZ - CDraw::GetNearClipZ()) *
                                  CDraw::GetFarClipZ() / ((CDraw::GetFarClipZ() - CDraw::GetNearClipZ()) * ScreenZ) +
                              RwIm2DGetNearScreenZ();
+#endif
 
     RwIm2DVertexSetScreenZ(&verts[0], ZBufferVal);
     RwIm2DVertexSetRecipCameraZ(&verts[0], RecipZ);
@@ -619,6 +735,20 @@ void CSprite::RenderBufferedOneXLUSprite_Rotate_Dimension(float ScreenX, float S
     v[2] = 1.0f;
     v[3] = 0.0f;
 
+#ifdef PLATFORM_3DS
+    const float padX = PortSpriteStereoPadX();
+    const float minX = -padX;
+    const float maxX = RsGlobal.screenWidth + padX;
+    if (x[0] < minX && x[1] < minX && x[2] < minX && x[3] < minX)
+        return;
+    if (y[0] < 0.0f && y[1] < 0.0f && y[2] < 0.0f && y[3] < 0.0f)
+        return;
+    if (x[0] > maxX && x[1] > maxX && x[2] > maxX && x[3] > maxX)
+        return;
+    if (y[0] > RsGlobal.screenHeight && y[1] > RsGlobal.screenHeight && y[2] > RsGlobal.screenHeight &&
+        y[3] > RsGlobal.screenHeight)
+        return;
+#else
     if (x[0] < 0.0f && x[1] < 0.0f && x[2] < 0.0f && x[3] < 0.0f)
         return;
     if (y[0] < 0.0f && y[1] < 0.0f && y[2] < 0.0f && y[3] < 0.0f)
@@ -629,6 +759,7 @@ void CSprite::RenderBufferedOneXLUSprite_Rotate_Dimension(float ScreenX, float S
     if (y[0] > RsGlobal.screenHeight && y[1] > RsGlobal.screenHeight && y[2] > RsGlobal.screenHeight &&
         y[3] > RsGlobal.screenHeight)
         return;
+#endif
 
     RwIm2DVertex *verts = &TempVertexBuffer.m_2d[nSpriteBufferIndex * SPRITE_NUM_VERTICES];
 
@@ -642,9 +773,16 @@ void CSprite::RenderBufferedOneXLUSprite_Rotate_Dimension(float ScreenX, float S
     RwIm2DVertexSetScreenY(&verts[2], y[2]);
     RwIm2DVertexSetScreenY(&verts[3], y[3]);
 
+#ifdef PLATFORM_3DS
+    const float ZBufferVal =
+        PortSpriteClampZ((m_f2DFarScreenZ - m_f2DNearScreenZ) * (ScreenZ - CDraw::GetNearClipZ()) *
+                             CDraw::GetFarClipZ() / ((CDraw::GetFarClipZ() - CDraw::GetNearClipZ()) * ScreenZ) +
+                         m_f2DNearScreenZ);
+#else
     const float ZBufferVal = (m_f2DFarScreenZ - m_f2DNearScreenZ) * (ScreenZ - CDraw::GetNearClipZ()) *
                                  CDraw::GetFarClipZ() / ((CDraw::GetFarClipZ() - CDraw::GetNearClipZ()) * ScreenZ) +
                              m_f2DNearScreenZ;
+#endif
 
     RwRGBA col;
     col.red = R * Intensity16 >> 8;
@@ -706,6 +844,20 @@ void CSprite::RenderOneXLUSprite_Rotate_Dimension(float ScreenX, float ScreenY, 
     v[2] = 1.0f;
     v[3] = 0.0f;
 
+#ifdef PLATFORM_3DS
+    const float padX = PortSpriteStereoPadX();
+    const float minX = -padX;
+    const float maxX = RsGlobal.screenWidth + padX;
+    if (x[0] < minX && x[1] < minX && x[2] < minX && x[3] < minX)
+        return;
+    if (y[0] < 0.0f && y[1] < 0.0f && y[2] < 0.0f && y[3] < 0.0f)
+        return;
+    if (x[0] > maxX && x[1] > maxX && x[2] > maxX && x[3] > maxX)
+        return;
+    if (y[0] > RsGlobal.screenHeight && y[1] > RsGlobal.screenHeight && y[2] > RsGlobal.screenHeight &&
+        y[3] > RsGlobal.screenHeight)
+        return;
+#else
     if (x[0] < 0.0f && x[1] < 0.0f && x[2] < 0.0f && x[3] < 0.0f)
         return;
     if (y[0] < 0.0f && y[1] < 0.0f && y[2] < 0.0f && y[3] < 0.0f)
@@ -716,6 +868,7 @@ void CSprite::RenderOneXLUSprite_Rotate_Dimension(float ScreenX, float ScreenY, 
     if (y[0] > RsGlobal.screenHeight && y[1] > RsGlobal.screenHeight && y[2] > RsGlobal.screenHeight &&
         y[3] > RsGlobal.screenHeight)
         return;
+#endif
 
     RwIm2DVertexSetScreenX(&verts[0], x[0]);
     RwIm2DVertexSetScreenX(&verts[1], x[1]);
@@ -727,9 +880,16 @@ void CSprite::RenderOneXLUSprite_Rotate_Dimension(float ScreenX, float ScreenY, 
     RwIm2DVertexSetScreenY(&verts[2], y[2]);
     RwIm2DVertexSetScreenY(&verts[3], y[3]);
 
+#ifdef PLATFORM_3DS
+    const float ZBufferVal =
+        PortSpriteClampZ((RwIm2DGetFarScreenZ() - RwIm2DGetNearScreenZ()) * (ScreenZ - CDraw::GetNearClipZ()) *
+                             CDraw::GetFarClipZ() / ((CDraw::GetFarClipZ() - CDraw::GetNearClipZ()) * ScreenZ) +
+                         RwIm2DGetNearScreenZ());
+#else
     const float ZBufferVal = (RwIm2DGetFarScreenZ() - RwIm2DGetNearScreenZ()) * (ScreenZ - CDraw::GetNearClipZ()) *
                                  CDraw::GetFarClipZ() / ((CDraw::GetFarClipZ() - CDraw::GetNearClipZ()) * ScreenZ) +
                              RwIm2DGetNearScreenZ();
+#endif
 
     RwIm2DVertexSetScreenZ(&verts[0], ZBufferVal);
     RwIm2DVertexSetRecipCameraZ(&verts[0], RecipZ);
@@ -794,6 +954,20 @@ void CSprite::RenderBufferedOneXLUSprite_Rotate_2Colours(float ScreenX, float Sc
     v[2] = 1.0f;
     v[3] = 0.0f;
 
+#ifdef PLATFORM_3DS
+    const float padX = PortSpriteStereoPadX();
+    const float minX = -padX;
+    const float maxX = RsGlobal.screenWidth + padX;
+    if (x[0] < minX && x[1] < minX && x[2] < minX && x[3] < minX)
+        return;
+    if (y[0] < 0.0f && y[1] < 0.0f && y[2] < 0.0f && y[3] < 0.0f)
+        return;
+    if (x[0] > maxX && x[1] > maxX && x[2] > maxX && x[3] > maxX)
+        return;
+    if (y[0] > RsGlobal.screenHeight && y[1] > RsGlobal.screenHeight && y[2] > RsGlobal.screenHeight &&
+        y[3] > RsGlobal.screenHeight)
+        return;
+#else
     if (x[0] < 0.0f && x[1] < 0.0f && x[2] < 0.0f && x[3] < 0.0f)
         return;
     if (y[0] < 0.0f && y[1] < 0.0f && y[2] < 0.0f && y[3] < 0.0f)
@@ -804,6 +978,7 @@ void CSprite::RenderBufferedOneXLUSprite_Rotate_2Colours(float ScreenX, float Sc
     if (y[0] > RsGlobal.screenHeight && y[1] > RsGlobal.screenHeight && y[2] > RsGlobal.screenHeight &&
         y[3] > RsGlobal.screenHeight)
         return;
+#endif
 
     RwIm2DVertex *verts = &TempVertexBuffer.m_2d[nSpriteBufferIndex * SPRITE_NUM_VERTICES];
 
@@ -817,9 +992,16 @@ void CSprite::RenderBufferedOneXLUSprite_Rotate_2Colours(float ScreenX, float Sc
     RwIm2DVertexSetScreenY(&verts[2], y[2]);
     RwIm2DVertexSetScreenY(&verts[3], y[3]);
 
+#ifdef PLATFORM_3DS
+    const float ZBufferVal =
+        PortSpriteClampZ((m_f2DFarScreenZ - m_f2DNearScreenZ) * (ScreenZ - CDraw::GetNearClipZ()) *
+                             CDraw::GetFarClipZ() / ((CDraw::GetFarClipZ() - CDraw::GetNearClipZ()) * ScreenZ) +
+                         m_f2DNearScreenZ);
+#else
     const float ZBufferVal = (m_f2DFarScreenZ - m_f2DNearScreenZ) * (ScreenZ - CDraw::GetNearClipZ()) *
                                  CDraw::GetFarClipZ() / ((CDraw::GetFarClipZ() - CDraw::GetNearClipZ()) * ScreenZ) +
                              m_f2DNearScreenZ;
+#endif
 
     for (int32 i = 0; i < SPRITE_NUM_VERTICES; i++)
     {
@@ -910,6 +1092,20 @@ void CSprite::RenderOneXLUSprite_Rotate_2Colours(float ScreenX, float ScreenY, f
     v[2] = 1.0f;
     v[3] = 0.0f;
 
+#ifdef PLATFORM_3DS
+    const float padX = PortSpriteStereoPadX();
+    const float minX = -padX;
+    const float maxX = RsGlobal.screenWidth + padX;
+    if (x[0] < minX && x[1] < minX && x[2] < minX && x[3] < minX)
+        return;
+    if (y[0] < 0.0f && y[1] < 0.0f && y[2] < 0.0f && y[3] < 0.0f)
+        return;
+    if (x[0] > maxX && x[1] > maxX && x[2] > maxX && x[3] > maxX)
+        return;
+    if (y[0] > RsGlobal.screenHeight && y[1] > RsGlobal.screenHeight && y[2] > RsGlobal.screenHeight &&
+        y[3] > RsGlobal.screenHeight)
+        return;
+#else
     if (x[0] < 0.0f && x[1] < 0.0f && x[2] < 0.0f && x[3] < 0.0f)
         return;
     if (y[0] < 0.0f && y[1] < 0.0f && y[2] < 0.0f && y[3] < 0.0f)
@@ -920,6 +1116,7 @@ void CSprite::RenderOneXLUSprite_Rotate_2Colours(float ScreenX, float ScreenY, f
     if (y[0] > RsGlobal.screenHeight && y[1] > RsGlobal.screenHeight && y[2] > RsGlobal.screenHeight &&
         y[3] > RsGlobal.screenHeight)
         return;
+#endif
 
     RwIm2DVertexSetScreenX(&verts[0], x[0]);
     RwIm2DVertexSetScreenX(&verts[1], x[1]);
@@ -931,9 +1128,16 @@ void CSprite::RenderOneXLUSprite_Rotate_2Colours(float ScreenX, float ScreenY, f
     RwIm2DVertexSetScreenY(&verts[2], y[2]);
     RwIm2DVertexSetScreenY(&verts[3], y[3]);
 
+#ifdef PLATFORM_3DS
+    const float ZBufferVal =
+        PortSpriteClampZ((RwIm2DGetFarScreenZ() - RwIm2DGetNearScreenZ()) * (ScreenZ - CDraw::GetNearClipZ()) *
+                             CDraw::GetFarClipZ() / ((CDraw::GetFarClipZ() - CDraw::GetNearClipZ()) * ScreenZ) +
+                         RwIm2DGetNearScreenZ());
+#else
     const float ZBufferVal = (RwIm2DGetFarScreenZ() - RwIm2DGetNearScreenZ()) * (ScreenZ - CDraw::GetNearClipZ()) *
                                  CDraw::GetFarClipZ() / ((CDraw::GetFarClipZ() - CDraw::GetNearClipZ()) * ScreenZ) +
                              RwIm2DGetNearScreenZ();
+#endif
 
     RwIm2DVertexSetScreenZ(&verts[0], ZBufferVal);
     RwIm2DVertexSetRecipCameraZ(&verts[0], RecipZ);

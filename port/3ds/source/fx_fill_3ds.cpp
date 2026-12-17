@@ -12,8 +12,34 @@ PortFxFillTotals fxTotals[2];
 float fxFrameDrawn;
 // Skip individual particles covering more than 25 percent of screen.
 int fxCap = 25;
-// Cap total per-frame effect fill to four screenfuls by default.
-int fxBudget = 40;
+// Cap total per-frame effect fill to 2.8 screenfuls by default.
+int fxBudget = 28;
+bool fxStereoActive = false;
+
+// Normalized [0, 1] screen bounding box of visible heat-haze mask quads.
+unsigned fxHeatHazeCount = 0;
+float fxHeatHazeMinX = 1.0f;
+float fxHeatHazeMinY = 1.0f;
+float fxHeatHazeMaxX = 0.0f;
+float fxHeatHazeMaxY = 0.0f;
+
+float EffectiveCapFraction()
+{
+    if (fxCap <= 0)
+        return 0.0f;
+    int cap = fxStereoActive ? (fxCap * 18 + 12) / 25 : fxCap;
+    if (cap < 1)
+        cap = 1;
+    return cap / 100.0f;
+}
+
+float EffectiveBudgetScreens()
+{
+    if (fxBudget <= 0)
+        return 0.0f;
+    float budget = (float)fxBudget / 10.0f;
+    return fxStereoActive ? budget * 0.60f : budget;
+}
 
 // Immediate-mode draw class accounting windows, stack, and toggle mask.
 PortFxClassTotals fxClassTotals[2];
@@ -212,13 +238,13 @@ bool PortFxClassDraw(PortFxClass cls, unsigned triangles)
     if (cls < 0 || cls >= PORT_FX_CLASSES)
         cls = PORT_FX_UNCLASSED;
     if (!PortFxClassOn(cls)) {
-        for (PortFxClassTotals &totals : fxClassTotals)
-            totals.classes[cls].dropped++;
+        for (int i = 0; i < 2; i++)
+            fxClassTotals[i].classes[cls].dropped++;
         return false;
     }
-    for (PortFxClassTotals &totals : fxClassTotals) {
-        totals.classes[cls].draws++;
-        totals.classes[cls].triangles += triangles;
+    for (int i = 0; i < 2; i++) {
+        fxClassTotals[i].classes[cls].draws++;
+        fxClassTotals[i].classes[cls].triangles += triangles;
     }
     return true;
 }
@@ -227,8 +253,8 @@ void PortFxClassFill(PortFxClass cls, float screens)
 {
     if (!fxMeter || cls < 0 || cls >= PORT_FX_CLASSES)
         return;
-    for (PortFxClassTotals &totals : fxClassTotals)
-        totals.classes[cls].screens += screens;
+    for (int i = 0; i < 2; i++)
+        fxClassTotals[i].classes[cls].screens += screens;
 }
 
 void PortFxClassWindow(PortFxClassTotals *totals, bool snap)
@@ -303,21 +329,34 @@ void PortFxFillSetBudget(int tenths)
     fxBudget = tenths < 0 ? 0 : tenths;
 }
 
+void PortFxFillSetStereoActive(bool active)
+{
+    fxStereoActive = active;
+}
+
 void PortFxFillBeginFrame()
 {
-    for (PortFxFillTotals &totals : fxTotals)
-        totals.frames++;
+    for (int i = 0; i < 2; i++)
+        fxTotals[i].frames++;
     // Advance frame counters across both effect-class reporting windows.
-    for (PortFxClassTotals &totals : fxClassTotals)
-        totals.frames++;
+    for (int i = 0; i < 2; i++)
+        fxClassTotals[i].frames++;
     fxFrameDrawn = 0.0f;
+}
+
+bool PortFxFillExhausted()
+{
+    float budget = EffectiveBudgetScreens();
+    return budget > 0.0f && fxFrameDrawn >= budget;
 }
 
 bool PortFxFillTake(float screens, bool applyCap)
 {
     int sizeClass = screens < 1.0f / 16.0f ? 0 : screens < 1.0f / 4.0f ? 1 : screens < 1.0f / 2.0f ? 2 : 3;
-    bool drawn = !(applyCap && fxCap && screens > fxCap / 100.0f) && !(fxBudget && fxFrameDrawn >= fxBudget / 10.0f);
-    for (PortFxFillTotals &totals : fxTotals) {
+    float capFraction = EffectiveCapFraction();
+    bool drawn = !(applyCap && capFraction > 0.0f && screens > capFraction) && !PortFxFillExhausted();
+    for (int i = 0; i < 2; i++) {
+        PortFxFillTotals &totals = fxTotals[i];
         totals.particles++;
         totals.screens += screens;
         if (screens > totals.largest)
@@ -332,6 +371,70 @@ bool PortFxFillTake(float screens, bool applyCap)
     if (drawn)
         fxFrameDrawn += screens;
     return drawn;
+}
+
+void PortFxHeatHazeBegin()
+{
+    fxHeatHazeCount = 0;
+    fxHeatHazeMinX = 1.0f;
+    fxHeatHazeMinY = 1.0f;
+    fxHeatHazeMaxX = 0.0f;
+    fxHeatHazeMaxY = 0.0f;
+}
+
+void PortFxHeatHazeRecordQuad(float minX, float minY, float maxX, float maxY)
+{
+    if (minX > maxX) {
+        float tmp = minX;
+        minX = maxX;
+        maxX = tmp;
+    }
+    if (minY > maxY) {
+        float tmp = minY;
+        minY = maxY;
+        maxY = tmp;
+    }
+    if (!(maxX > 0.0f) || !(minX < 1.0f) || !(maxY > 0.0f) || !(minY < 1.0f))
+        return;
+    if (minX < 0.0f)
+        minX = 0.0f;
+    if (minY < 0.0f)
+        minY = 0.0f;
+    if (maxX > 1.0f)
+        maxX = 1.0f;
+    if (maxY > 1.0f)
+        maxY = 1.0f;
+    if (fxHeatHazeCount == 0) {
+        fxHeatHazeMinX = minX;
+        fxHeatHazeMinY = minY;
+        fxHeatHazeMaxX = maxX;
+        fxHeatHazeMaxY = maxY;
+    } else {
+        if (minX < fxHeatHazeMinX)
+            fxHeatHazeMinX = minX;
+        if (minY < fxHeatHazeMinY)
+            fxHeatHazeMinY = minY;
+        if (maxX > fxHeatHazeMaxX)
+            fxHeatHazeMaxX = maxX;
+        if (maxY > fxHeatHazeMaxY)
+            fxHeatHazeMaxY = maxY;
+    }
+    fxHeatHazeCount++;
+}
+
+bool PortFxHeatHazeGetBounds(float *minX, float *minY, float *maxX, float *maxY)
+{
+    if (fxHeatHazeCount == 0)
+        return false;
+    if (minX)
+        *minX = fxHeatHazeMinX;
+    if (minY)
+        *minY = fxHeatHazeMinY;
+    if (maxX)
+        *maxX = fxHeatHazeMaxX;
+    if (maxY)
+        *maxY = fxHeatHazeMaxY;
+    return true;
 }
 
 void PortFxFillWindow(PortFxFillTotals *totals, bool snap)

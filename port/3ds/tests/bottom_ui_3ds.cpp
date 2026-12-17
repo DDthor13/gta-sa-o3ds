@@ -76,8 +76,9 @@ void CheckLayoutValidity(PortBottomUiView view, bool diagCompiled, bool waypoint
         CHECK(layout.mapViewport.x0 == 0 && layout.mapViewport.y0 == 0 && layout.mapViewport.x1 == 320 &&
               layout.mapViewport.y1 == 240);
         CHECK(layout.rangeY - layout.districtY >= 21);
-        CHECK(layout.districtMaxWidth == (diagCompiled ? 230 : 286));
-        CHECK(layout.districtX + layout.districtMaxWidth <= (diagCompiled ? 253 : 309));
+        const int expectedRight = radioTunable ? 230 : (diagCompiled ? 253 : 270);
+        CHECK(layout.districtMaxWidth == expectedRight - layout.districtX - 8);
+        CHECK(layout.districtX + layout.districtMaxWidth <= expectedRight);
         CHECK(sawClear == waypointActive);
         PortBottomHitId hitClearArea =
             PortBottomHitTest(view, diagCompiled, waypointActive, radioTunable, 170, 215);
@@ -1085,6 +1086,7 @@ void CheckMenuDescriptionsAndWrap()
         PORT_MENU_ITEM_DISPLAY_HUD_MODE,
         PORT_MENU_ITEM_DISPLAY_SUBTITLES,
         PORT_MENU_ITEM_DISPLAY_LEGEND,
+        PORT_MENU_ITEM_DISPLAY_GALLERY,
         PORT_MENU_ITEM_DISPLAY_DEFAULTS,
     };
     for (int i = 0; i < (int)(sizeof(displayHudItems) / sizeof(displayHudItems[0])); i++) {
@@ -1124,14 +1126,14 @@ void CheckMenuDescriptionsAndWrap()
     CHECK(strcmp(desc.optionTitle, "RESTORE DEFAULTS") == 0);
     CHECK(strstr(desc.body, "Advanced Effects") != NULL && strstr(desc.body, "Display & HUD") != NULL);
 
-    // Top 2D Mode lives under Graphics with 2D ONLY badge and 2x AA slowdown note.
+    // Top 2D Mode lives under Graphics with 2D ONLY badge and accurate 2x pixel-cost note.
     PortBottomDescribeMenuOption(PORT_MENU_ITEM_VFX_TOP_2D_MODE, false, false, &desc);
     CHECK(desc.hasContent);
     CHECK(strcmp(desc.screenTitle, "GRAPHICS") == 0);
     CHECK(strcmp(desc.optionTitle, "TOP 2D MODE") == 0);
     CHECK(desc.badges == PORT_MENU_BADGE_2D_ONLY);
     CHECK(strstr(desc.body, "2x AA") != NULL);
-    CHECK(strstr(desc.body, "GPU load") != NULL && strstr(desc.body, "slows heavy scenes") != NULL);
+    CHECK(strstr(desc.body, "equal GPU cost") != NULL && strstr(desc.body, "800x240 is sharpest") != NULL);
     CHECK(strstr(desc.body, "400x240") != NULL && strstr(desc.body, "800x240") != NULL);
     char top2dLines[8][64];
     int top2dWrapped = PortBottomWrapText(desc.body, 40, 8, &top2dLines[0][0], 64);
@@ -1143,6 +1145,7 @@ void CheckMenuDescriptionsAndWrap()
     CHECK(strcmp(desc.screenTitle, "ADVANCED EFFECTS") == 0);
     CHECK(desc.badges == PORT_MENU_BADGE_RESTART);
     CHECK(strstr(desc.body, "32-bit") != NULL);
+    CHECK(strstr(desc.body, "transparent") != NULL);
 
     // Stencil shadows carries both the 20 FPS ONLY and 2D ONLY badges.
     PortBottomDescribeMenuOption(PORT_MENU_ITEM_VFX_STENCIL_SHADOWS, false, false, &desc);
@@ -1152,21 +1155,20 @@ void CheckMenuDescriptionsAndWrap()
     CHECK(strstr(desc.body, "20 FPS") != NULL);
     CHECK(strstr(desc.body, "Skipped automatically in Stereoscopic 3D.") != NULL);
 
-    // Bloom works in both 2D and Stereoscopic 3D and carries no 2D ONLY badge.
-    PortBottomDescribeMenuOption(PORT_MENU_ITEM_VFX_BLOOM, false, false, &desc);
+    // GPU skinning works in both 2D and Stereoscopic 3D and carries no 2D ONLY badge.
+    PortBottomDescribeMenuOption(PORT_MENU_ITEM_VFX_GPU_SKINNING, false, false, &desc);
     CHECK(desc.hasContent);
     CHECK(strcmp(desc.screenTitle, "ADVANCED EFFECTS") == 0);
-    CHECK(strcmp(desc.optionTitle, "BLOOM / RADIOSITY") == 0);
+    CHECK(strcmp(desc.optionTitle, "GPU SKINNING") == 0);
     CHECK(desc.badges == PORT_MENU_BADGE_NONE);
-    CHECK(strstr(desc.body, "Skipped automatically") == NULL);
-    CHECK(strstr(desc.body, "Stereoscopic 3D") != NULL);
+    CHECK(strstr(desc.body, "both 2D and Stereoscopic 3D") != NULL);
 
     // Remaining 2D-only advanced effects options carry the 2D ONLY badge under ADVANCED EFFECTS.
     const PortBottomMenuItemId twoDAdvEffects[] = {
+        PORT_MENU_ITEM_VFX_BLOOM,
         PORT_MENU_ITEM_VFX_PLAYER_SHADOW,
         PORT_MENU_ITEM_VFX_PED_FRAG_LIGHT,
         PORT_MENU_ITEM_VFX_WORLD_REFLECTIONS,
-        PORT_MENU_ITEM_VFX_GPU_SKINNING,
     };
     for (int i = 0; i < (int)(sizeof(twoDAdvEffects) / sizeof(twoDAdvEffects[0])); i++) {
         PortBottomDescribeMenuOption(twoDAdvEffects[i], false, false, &desc);
@@ -1175,6 +1177,30 @@ void CheckMenuDescriptionsAndWrap()
         CHECK(desc.badges == PORT_MENU_BADGE_2D_ONLY);
         CHECK(desc.optionTitle[0] != '\0' && desc.body[0] != '\0');
     }
+    PortBottomDescribeMenuOption(PORT_MENU_ITEM_VFX_WORLD_REFLECTIONS, false, false, &desc);
+    CHECK(strstr(desc.body, "vehicles") != NULL);
+
+    // Gallery photo option and Joypad Settings / Axis Inversions items have crisp cards.
+    PortBottomDescribeMenuOption(PORT_MENU_ITEM_DISPLAY_GALLERY, true, false, &desc);
+    CHECK(desc.hasContent && desc.badges == PORT_MENU_BADGE_NONE);
+    CHECK(strcmp(desc.optionTitle, "STORE GALLERY PHOTOS") == 0);
+    CHECK(strstr(desc.body, "/3ds/gtasa/user/Gallery") != NULL);
+
+    const PortBottomMenuItemId joypadItems[] = {
+        PORT_MENU_ITEM_CTRL_CSTICK_SENS,
+        PORT_MENU_ITEM_CTRL_CSTICK_DEADZONE,
+        PORT_MENU_ITEM_CTRL_GYRO_AIM,
+        PORT_MENU_ITEM_CTRL_GYRO_SENS,
+        PORT_MENU_ITEM_CTRL_AXIS_INVERT,
+    };
+    for (int i = 0; i < (int)(sizeof(joypadItems) / sizeof(joypadItems[0])); i++) {
+        PortBottomDescribeMenuOption(joypadItems[i], false, false, &desc);
+        CHECK(desc.hasContent && desc.badges == PORT_MENU_BADGE_NONE);
+        CHECK(strcmp(desc.screenTitle, "JOYPAD SETTINGS") == 0);
+        CHECK(desc.optionTitle[0] != '\0' && desc.body[0] != '\0');
+    }
+    PortBottomDescribeMenuOption(PORT_MENU_ITEM_CTRL_JOY_INVERT, false, false, &desc);
+    CHECK(desc.hasContent && strcmp(desc.screenTitle, "AXIS INVERSIONS") == 0);
 
     // Updater options omit custom-branding warning on stock builds and show it on custom builds.
     const PortBottomMenuItemId updaterItems[] = {

@@ -85,8 +85,15 @@ float PortFxScreenQuadScreens(float screenX, float screenY, float halfWidth, flo
                               float screenHeight);
 void PortFxFillSetCap(int percent);
 void PortFxFillSetBudget(int tenths);
+// Scale particle fill budget and per-particle cap while stereoscopic rendering is active.
+void PortFxFillSetStereoActive(bool active);
 void PortFxFillBeginFrame();
+bool PortFxFillExhausted();
 bool PortFxFillTake(float screens, bool applyCap = true);
+// Track drawn heat-haze particle bounds in normalized screen coordinates for post-processing.
+void PortFxHeatHazeBegin();
+void PortFxHeatHazeRecordQuad(float minX, float minY, float maxX, float maxY);
+bool PortFxHeatHazeGetBounds(float *minX, float *minY, float *maxX, float *maxY);
 // Reads and clears one window
 // - snap: the snap's, else the report's
 // - totals may be null: clear only

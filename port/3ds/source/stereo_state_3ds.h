@@ -48,10 +48,9 @@ static inline void PortStereoSetEnabled(PortStereoState &state, bool enabled)
         state.active = true;
 }
 
-static const float PORT_STEREO_MAX_NDC_SHIFT = 0.035f;
-static const float PORT_STEREO_CONVERGENCE_Z = 5.0f;
-static const float PORT_STEREO_CLOSE_CONVERGENCE_Z = 3.2f;
-static const float PORT_STEREO_MAX_POP_RATIO = 1.15f;
+static const float PORT_STEREO_MAX_NDC_SHIFT = 0.032f;
+static const float PORT_STEREO_CONVERGENCE_Z = 2.8f;
+static const float PORT_STEREO_CLOSE_CONVERGENCE_Z = 2.0f;
 
 // Select active stereo convergence plane based on interior or close-aim camera context.
 static inline float PortStereoConvergenceForContext(bool inInterior, bool closeAim)
@@ -59,16 +58,15 @@ static inline float PortStereoConvergenceForContext(bool inInterior, bool closeA
     return (inInterior || closeAim) ? PORT_STEREO_CLOSE_CONVERGENCE_Z : PORT_STEREO_CONVERGENCE_Z;
 }
 
-// Pack stereoParams uniform as (stereoX, stereoY, signedMaxPopFactor, eyeSign) for shaders.
+// Pack stereoParams uniform as (stereoX, stereoY, 0, 0) for linear off-axis shaders.
 static inline void PortStereoPackUniform(float stereoX, float stereoY, float out[4])
 {
     if (!out)
         return;
     out[0] = stereoX;
     out[1] = stereoY;
-    float absX = stereoX < 0.0f ? -stereoX : stereoX;
-    out[2] = absX > 0.0f ? (-PORT_STEREO_MAX_POP_RATIO * absX) : 0.0f;
-    out[3] = stereoX > 0.0f ? 1.0f : (stereoX < 0.0f ? -1.0f : 0.0f);
+    out[2] = 0.0f;
+    out[3] = 0.0f;
 }
 
 // Compute off-axis clip-space shift (x * w + y) along tilted 3DS horizontal axis:

@@ -1140,6 +1140,9 @@ void Idle(void *param)
         DefinedState();
 
         RwCameraSetFarClipPlane(Scene.camera, CTimeCycle::GetFarClip());
+#ifdef PLATFORM_3DS
+        CDraw::SetFarClipZ(CTimeCycle::GetFarClip());
+#endif
         Scene.camera->fogPlane = CTimeCycle::GetFogStart();
 
         PORT_FX_CLASS(PORT_FX_POST, CMirrors::RenderMirrorBuffer());

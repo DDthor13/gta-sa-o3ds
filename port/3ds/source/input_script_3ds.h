@@ -142,6 +142,8 @@ enum Port3dsScriptCommand
     PORT3DS_SCRIPT_EARLY_DEPTH,
     // bike X Y H [Z]: spawn an NRG-500 motorcycle with the player seated.
     PORT3DS_SCRIPT_BIKE,
+    // photo: trigger a camera photograph capture through the game shutter flag.
+    PORT3DS_SCRIPT_PHOTO,
 };
 
 struct Port3dsScriptStep

@@ -46,6 +46,7 @@
 #ifdef PLATFORM_3DS
 #include "pixel_font_3ds.h"
 #include "raster_texels_3ds.h"
+#include "stencil_shadow_3ds.h"
 #include "vfx_settings_3ds.h"
 #endif
 #include "Pad.h"
@@ -361,12 +362,12 @@ bool CGame::Init1(const char *pDatFile)
 #ifdef PLATFORM_3DS
     bool hqTextures = PortVfxGetHqTextures();
     if (hqTextures)
-        Port3dsPushRgba8Textures(true);
+        Port3dsPushHqAlphaTextures(true);
 #endif
     CTxdStore::LoadTxd(txdSlot, "MODELS\\PARTICLE.TXD");
 #ifdef PLATFORM_3DS
     if (hqTextures)
-        Port3dsPushRgba8Textures(false);
+        Port3dsPushHqAlphaTextures(false);
 #endif
     CTxdStore::AddRef(txdSlot);
 

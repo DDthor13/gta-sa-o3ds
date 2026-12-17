@@ -1,4 +1,6 @@
 #include "../source/persistence_3ds.h"
+#include "../source/input_3ds.h"
+#include "gyro_3ds.h"
 #include "UserSettings.h"
 #include "platform/platform.h"
 
@@ -133,6 +135,87 @@ int SettingsChild(const char *mode)
         return 0;
     }
 
+    if (strcmp(mode, "--settings-controls-write") == 0) {
+        PortSettingsSetInt("GTA:San Andreas", "CStickSensitivity", 140);
+        PortSettingsSetInt("GTA:San Andreas", "CStickDeadzone", 25);
+        PortSettingsSetInt("GTA:San Andreas", "GyroAim", PORT_GYRO_AIMING);
+        PortSettingsSetInt("GTA:San Andreas", "GyroSensitivity", 8);
+        return 0;
+    }
+
+    if (strcmp(mode, "--settings-controls-read") == 0) {
+        int cstickSens = 0;
+        int cstickDeadzone = 0;
+        int gyroAim = -1;
+        int gyroSens = 0;
+        bool ok = PortSettingsGetInt("GTA:San Andreas", "CStickSensitivity", &cstickSens);
+        ok = PortSettingsGetInt("GTA:San Andreas", "CStickDeadzone", &cstickDeadzone) && ok;
+        ok = PortSettingsGetInt("GTA:San Andreas", "GyroAim", &gyroAim) && ok;
+        ok = PortSettingsGetInt("GTA:San Andreas", "GyroSensitivity", &gyroSens) && ok;
+        if (!ok || cstickSens != 140 || cstickDeadzone != 25 || gyroAim != PORT_GYRO_AIMING || gyroSens != 8) {
+            fprintf(stderr, "controls reload failed: sens=%d dz=%d gyro=%d gsens=%d\n", cstickSens, cstickDeadzone,
+                    gyroAim, gyroSens);
+            return 1;
+        }
+        return 0;
+    }
+
+    if (strcmp(mode, "--settings-controls-clamp-low") == 0) {
+        int cstickSens = 0;
+        int cstickDeadzone = 0;
+        int gyroAim = PORT_GYRO_OFF;
+        int gyroSens = 0;
+        bool ok = PortSettingsGetInt("GTA:San Andreas", "CStickSensitivity", &cstickSens);
+        ok = PortSettingsGetInt("GTA:San Andreas", "CStickDeadzone", &cstickDeadzone) && ok;
+        bool gyroRead = PortSettingsGetInt("GTA:San Andreas", "GyroAim", &gyroAim);
+        ok = PortSettingsGetInt("GTA:San Andreas", "GyroSensitivity", &gyroSens) && ok;
+        if (!ok || gyroRead || cstickSens != PORT_3DS_CSTICK_SENS_MIN ||
+            cstickDeadzone != PORT_3DS_CSTICK_DEADZONE_MIN || gyroAim != PORT_GYRO_OFF ||
+            gyroSens != PORT_GYRO_SENS_MIN) {
+            fprintf(stderr, "controls low clamp failed: sens=%d dz=%d gyroRead=%d gsens=%d\n", cstickSens,
+                    cstickDeadzone, gyroRead ? 1 : 0, gyroSens);
+            return 1;
+        }
+        return 0;
+    }
+
+    if (strcmp(mode, "--settings-controls-clamp-high") == 0) {
+        int cstickSens = 0;
+        int cstickDeadzone = 0;
+        int gyroSens = 0;
+        bool ok = PortSettingsGetInt("GTA:San Andreas", "CStickSensitivity", &cstickSens);
+        ok = PortSettingsGetInt("GTA:San Andreas", "CStickDeadzone", &cstickDeadzone) && ok;
+        ok = PortSettingsGetInt("GTA:San Andreas", "GyroSensitivity", &gyroSens) && ok;
+        if (!ok || cstickSens != PORT_3DS_CSTICK_SENS_MAX || cstickDeadzone != PORT_3DS_CSTICK_DEADZONE_MAX ||
+            gyroSens != PORT_GYRO_SENS_MAX) {
+            fprintf(stderr, "controls high clamp failed: sens=%d dz=%d gsens=%d\n", cstickSens, cstickDeadzone,
+                    gyroSens);
+            return 1;
+        }
+        return 0;
+    }
+
+    if (strcmp(mode, "--settings-controls-defaults") == 0) {
+        UserSettingsFillDefaults();
+        UserSettingsSave();
+        int cstickSens = 0;
+        int cstickDeadzone = 0;
+        int gyroAim = -1;
+        int gyroSens = 0;
+        bool ok = PortSettingsGetInt("GTA:San Andreas", "CStickSensitivity", &cstickSens);
+        ok = PortSettingsGetInt("GTA:San Andreas", "CStickDeadzone", &cstickDeadzone) && ok;
+        ok = PortSettingsGetInt("GTA:San Andreas", "GyroAim", &gyroAim) && ok;
+        ok = PortSettingsGetInt("GTA:San Andreas", "GyroSensitivity", &gyroSens) && ok;
+        if (!ok || cstickSens != PORT_3DS_CSTICK_SENS_DEFAULT ||
+            cstickDeadzone != PORT_3DS_CSTICK_DEADZONE_DEFAULT || gyroAim != PORT_GYRO_OFF ||
+            gyroSens != PORT_GYRO_SENS_DEFAULT) {
+            fprintf(stderr, "controls defaults failed: sens=%d dz=%d gyro=%d gsens=%d\n", cstickSens, cstickDeadzone,
+                    gyroAim, gyroSens);
+            return 1;
+        }
+        return 0;
+    }
+
     if (strcmp(mode, "--settings-bad-recover") == 0) {
         char fxaa[8] = {0};
         if (PortSettingsGetString("GTA:San Andreas", "FXAA", fxaa, sizeof(fxaa))) {
@@ -227,6 +310,107 @@ void CheckSettings(const char *program)
     CHECK(savedBad.size() == sizeof(badBytes) && memcmp(&savedBad[0], badBytes, sizeof(badBytes)) == 0);
     CHECK(access((target + ".bad.bak").c_str(), F_OK) != 0);
     CHECK(RunChild(program, "--settings-read"));
+}
+
+void CheckGalleryAndControlsSettings(const char *program)
+{
+    // Verify gallery photo setting defaults to true and round-trips both states cleanly.
+    {
+        CIniDocument emptyDoc;
+        emptyDoc.AddSkeleton();
+        CMenuSettings defSettings;
+        memset(&defSettings, 0, sizeof(defSettings));
+        defSettings.savePhotos = true;
+        CHECK(!MenuSettingsRead(emptyDoc, &defSettings));
+        CHECK(defSettings.savePhotos);
+
+        defSettings.mouseAccel = 0.000625f;
+        defSettings.lod = 1.2f;
+        defSettings.antiAliasing = 1;
+        defSettings.savePhotos = false;
+        CIniDocument docFalse;
+        docFalse.AddSkeleton();
+        MenuSettingsWrite(defSettings, docFalse);
+        std::string serializedFalse = docFalse.Write();
+        CIniDocument parsedFalse;
+        parsedFalse.Parse(serializedFalse);
+        CMenuSettings readFalse;
+        memset(&readFalse, 0, sizeof(readFalse));
+        readFalse.savePhotos = true;
+        CHECK(MenuSettingsRead(parsedFalse, &readFalse));
+        CHECK(!readFalse.savePhotos);
+
+        defSettings.savePhotos = true;
+        CIniDocument docTrue;
+        docTrue.AddSkeleton();
+        MenuSettingsWrite(defSettings, docTrue);
+        std::string serializedTrue = docTrue.Write();
+        CIniDocument parsedTrue;
+        parsedTrue.Parse(serializedTrue);
+        CMenuSettings readTrue;
+        memset(&readTrue, 0, sizeof(readTrue));
+        readTrue.savePhotos = false;
+        CHECK(MenuSettingsRead(parsedTrue, &readTrue));
+        CHECK(readTrue.savePhotos);
+
+        // Out-of-range gallery flag preserves the caller default.
+        CIniDocument docBad;
+        docBad.Parse("[Game]\nSavePhotosToGallery=7\n");
+        CMenuSettings readBad;
+        memset(&readBad, 0, sizeof(readBad));
+        readBad.savePhotos = true;
+        CHECK(MenuSettingsRead(docBad, &readBad));
+        CHECK(readBad.savePhotos);
+    }
+
+    // Verify all 3DS control settings map into the [Controls] section.
+    const char *controlKeys[] = {"CStickSensitivity", "CStickDeadzone", "GyroAim", "GyroSensitivity"};
+    for (size_t i = 0; i < sizeof(controlKeys) / sizeof(controlKeys[0]); i++) {
+        const char *section = NULL;
+        const char *key = NULL;
+        bool inverted = true;
+        UserSettingsNamedKey(controlKeys[i], &section, &key, &inverted);
+        CHECK(section != NULL && strcmp(section, "Controls") == 0);
+        CHECK(key != NULL && strcmp(key, controlKeys[i]) == 0);
+        CHECK(!inverted);
+    }
+
+    CHECK(PortGyroSanitizeMode(7) == PORT_GYRO_OFF);
+    CHECK(PortGyroSanitizeMode(PORT_GYRO_AIMING) == PORT_GYRO_AIMING);
+    CHECK(PortGyroSanitizeSensitivity(0) == PORT_GYRO_SENS_MIN);
+    CHECK(PortGyroSanitizeSensitivity(99) == PORT_GYRO_SENS_MAX);
+
+    std::string target = Path("sa.ini");
+    unlink(target.c_str());
+
+    // Verify default values are filled under [Controls] on first save.
+    CHECK(RunChild(program, "--settings-controls-defaults"));
+    {
+        std::vector<unsigned char> raw;
+        CHECK(ReadWholeFile(target, &raw));
+        std::string text((const char *)&raw[0], raw.size());
+        CIniDocument doc;
+        doc.Parse(text);
+        std::string val;
+        CHECK(doc.Get("Controls", "CStickSensitivity", &val) && val == "100");
+        CHECK(doc.Get("Controls", "CStickDeadzone", &val) && val == "15");
+        CHECK(doc.Get("Controls", "GyroAim", &val) && val == "0");
+        CHECK(doc.Get("Controls", "GyroSensitivity", &val) && val == "5");
+    }
+
+    // Verify round-trip write and reload across processes.
+    CHECK(RunChild(program, "--settings-controls-write"));
+    CHECK(RunChild(program, "--settings-controls-read"));
+
+    // Verify low out-of-range values clamp and invalid GyroAim falls back to default.
+    const char lowIni[] = "[Controls]\nCStickSensitivity=10\nCStickDeadzone=0\nGyroAim=7\nGyroSensitivity=0\n";
+    CHECK(WriteWholeFile(target, lowIni, sizeof(lowIni) - 1));
+    CHECK(RunChild(program, "--settings-controls-clamp-low"));
+
+    // Verify high out-of-range values clamp cleanly to their maximum bounds.
+    const char highIni[] = "[Controls]\nCStickSensitivity=999\nCStickDeadzone=80\nGyroSensitivity=99\n";
+    CHECK(WriteWholeFile(target, highIni, sizeof(highIni) - 1));
+    CHECK(RunChild(program, "--settings-controls-clamp-high"));
 }
 
 void CheckSaves()
@@ -347,6 +531,7 @@ int main(int argc, char **argv)
     userDirectory = directory;
 
     CheckSettings(argv[0]);
+    CheckGalleryAndControlsSettings(argv[0]);
     CheckSaves();
     CleanUp();
 

@@ -179,6 +179,42 @@ FxInterpInfo32_c::~FxInterpInfo32_c()
 
 void FxInterpInfo32_c::GetVal(float *values, float t)
 {
+#ifdef PLATFORM_3DS
+    const float invScale = 1.0f / FX_KEY32_SCALE;
+    if (m_numKeys == 1)
+    {
+        for (int32 v = 0; v < m_numAttribs; v++)
+            values[v] = m_keys[v][0] * invScale;
+        return;
+    }
+
+    if (m_looped)
+    {
+        float loopTime = FX_DIV256(m_times[m_numKeys - 1]);
+        int32 numMults = (int32)(t / loopTime);
+        t -= loopTime * numMults;
+    }
+
+    for (int32 i = 1; i < m_numKeys; i++)
+    {
+        float timeThis = FX_DIV256(m_times[i]);
+        if (t < timeThis)
+        {
+            float timeLast = FX_DIV256(m_times[i - 1]);
+            float d = (t - timeLast) / (timeThis - timeLast);
+            for (int32 v = 0; v < m_numAttribs; v++)
+            {
+                const float k0 = (float)m_keys[v][i - 1];
+                const float k1 = (float)m_keys[v][i];
+                values[v] = (k0 + d * (k1 - k0)) * invScale;
+            }
+            return;
+        }
+    }
+
+    for (int32 v = 0; v < m_numAttribs; v++)
+        values[v] = m_keys[v][m_numKeys - 1] * invScale;
+#else
     if (m_numKeys == 1)
     {
         for (int32 v = 0; v < m_numAttribs; v++)
@@ -209,6 +245,7 @@ void FxInterpInfo32_c::GetVal(float *values, float t)
 
     for (int32 v = 0; v < m_numAttribs; v++)
         values[v] = m_keys[v][m_numKeys - 1] / FX_KEY32_SCALE;
+#endif
 }
 
 FxInterpInfo255_c::FxInterpInfo255_c()

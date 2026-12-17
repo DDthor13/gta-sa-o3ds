@@ -1706,6 +1706,11 @@ void CWorld::TriggerExplosionSectorList(CPtrList &list, const CVector &vecPositi
                                         float fImpulseMagnitude, CEntity *pExplodingEntity, CEntity *pExplosionOwner,
                                         bool BlowUpQuick, float DamagePercentage, float &LocalStrength)
 {
+#ifdef PLATFORM_3DS
+    if (fEffectRadius <= 0.0f)
+        return;
+    const float fEffectRadiusSqr = fEffectRadius * fEffectRadius;
+#endif
     CPtrNode *pNode = list.GetHeadPtr();
     while (pNode)
     {
@@ -1714,10 +1719,17 @@ void CWorld::TriggerExplosionSectorList(CPtrList &list, const CVector &vecPositi
 
         CVector vecPhysicalPosition = pPhysical->GetPosition();
         CVector vecDistance = pPhysical->GetPosition() - vecPosition;
+#ifdef PLATFORM_3DS
+        const float fDistSqr = vecDistance.MagnitudeSqr();
+        if (fDistSqr < fEffectRadiusSqr)
+        {
+            float fDistance = CMaths::Sqrt(fDistSqr);
+#else
         float fDistance = vecDistance.Magnitude();
 
         if (fDistance < fEffectRadius)
         {
+#endif
             if (pPhysical->GetIsTypeObject())
                 ((CObject *)pPhysical)->TryToExplode();
 

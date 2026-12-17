@@ -7,8 +7,14 @@ namespace {
 // Active grass fade start and end distances; zero disables override.
 float reachStart = GTASA_3DS_GRASS_FADE_START_DEFAULT;
 float reachEnd = GTASA_3DS_GRASS_FADE_END_DEFAULT;
+bool grassReachStereo;
 
 }  // namespace
+
+void PortGrassReachSetStereo(bool active)
+{
+    grassReachStereo = active;
+}
 
 void PortGrassSetReach(float fadeStart, float fadeEnd)
 {
@@ -20,7 +26,8 @@ bool PortGrassReach(float *fadeStart, float *fadeLength)
 {
     if (reachEnd <= 0.0f)
         return false;
-    *fadeStart = reachStart;
-    *fadeLength = reachEnd - reachStart;
+    float scale = grassReachStereo ? 0.65f : 1.0f;
+    *fadeStart = reachStart * scale;
+    *fadeLength = (reachEnd - reachStart) * scale;
     return true;
 }

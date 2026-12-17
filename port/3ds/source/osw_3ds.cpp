@@ -21,7 +21,9 @@
 #include "counters_3ds.h"
 #include "diagnostics_3ds.h"
 #include "draw_distance_3ds.h"
+#include "frontend_3ds.h"
 #include "gamma_3ds.h"
+#include "gyro_3ds.h"
 #include "vehicle_lod_3ds.h"
 #include "diagnostics_screen_3ds.h"
 #include "early_screen_3ds.h"
@@ -632,6 +634,7 @@ void psFatalErrorMessage(const RwChar *message)
     PortCdStreamSuspend();
     PortGeoCacheSuspend();
     PortPlayerCacheSuspend();
+    PortGyroShutdown();
 
     char copy[512];
     snprintf(copy, sizeof(copy), "%s", text);
@@ -780,6 +783,20 @@ void MessageLoop()
     const int activeTopHudMode = PortTestHarnessTopHudMode(GetTopHudMode());
     PortBottomUiSyncState(uiReady, inMenu, inGameplay, activeBottomMode, activeTopHudMode);
 
+    // Keep gyroscope hardware powered only during active unpaused gameplay.
+    const bool gyroGameplay = inGameplay && !CTimer::m_UserPause && !CTimer::m_CodePause;
+    PortGyroSyncActive(gyroGameplay);
+    static u64 lastGyroMs = 0;
+    const u64 nowGyroMs = osGetTime();
+    float dtSec = 0.0f;
+    if (lastGyroMs != 0 && nowGyroMs > lastGyroMs) {
+        dtSec = (float)(nowGyroMs - lastGyroMs) * 0.001f;
+        if (dtSec > 0.05f)
+            dtSec = 0.05f;
+    }
+    lastGyroMs = nowGyroMs;
+    PortGyroSample(dtSec);
+
     static touchPosition lastTouch = {0, 0};
     static bool touchActive = false;
     static bool diagTouchPass = false;
@@ -843,7 +860,10 @@ int CapturePad(unsigned int padID)
     Port3dsInputState input = nativeInput;
     bool skipPress = false;
     PortTestHarnessApplyInput(&input, &skipPress);
-    Port3dsMapInput(input, &mapped, &inputChordState);
+    Port3dsCStickConfig cstickCfg;
+    cstickCfg.sensitivityPct = GetCStickSensitivity();
+    cstickCfg.deadzonePct = GetCStickDeadzone();
+    Port3dsMapInput(input, &mapped, &inputChordState, &cstickCfg);
     SendNativeActions(mapped.actions);
     ScreenActions(mapped.actions);
 
@@ -896,7 +916,7 @@ int CapturePad(unsigned int padID)
         else
             pPad->PCTempJoyState.LeftStickX = padY1 * PAD_STICK_RANGE;
     }
-    if (fabs(padX2) > 0.3f) {
+    if (padX2 != 0.0f) {
         if (FrontEndMenuManager.m_PrefsJoyRightXInvert)
             padX2 = -padX2;
         if (!FrontEndMenuManager.m_PrefsJoyRightAxisInvert)
@@ -904,7 +924,7 @@ int CapturePad(unsigned int padID)
         else
             pPad->PCTempJoyState.RightStickY = padX2 * PAD_STICK_RANGE;
     }
-    if (fabs(padY2) > 0.3f) {
+    if (padY2 != 0.0f) {
         if (FrontEndMenuManager.m_PrefsJoyRightYInvert)
             padY2 = -padY2;
         if (!FrontEndMenuManager.m_PrefsJoyRightAxisInvert)
@@ -1224,7 +1244,8 @@ int main(int argc, char **argv)
         FrontEndMenuManager.m_WantsToRestartGame = false;
     }
 
-    // Stop any running updater worker before tearing down game systems.
+    // Disable gyroscope sensor and stop any running updater worker before tearing down.
+    PortGyroShutdown();
     PortUpdateShutdown();
     // Finish any pending asynchronous player cache write before releasing memory.
     PortPlayerCacheFlush();

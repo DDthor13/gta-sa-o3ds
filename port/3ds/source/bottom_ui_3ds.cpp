@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "bottom_pickers_3ds.h"
 #include "bottom_ui_3ds.h"
 #include "render_3ds.h"
 #include "ui_typography_3ds.h"
@@ -66,6 +67,7 @@ const CRGBA COL_BLACK(0, 0, 0, 255);
 const CRGBA COL_OXYGEN(172, 203, 241, 255);
 const CRGBA COL_MENU_HEADER_BG(22, 24, 28, 255);
 const CRGBA COL_MENU_CARD_BG(24, 24, 22, 255);
+const CRGBA COL_PICKER_ACTIVE_BG(44, 38, 22, 255);
 const CRGBA COL_MENU_STEEL(74, 90, 107, 255);
 const CRGBA COL_MENU_LIGHTBLUE(172, 203, 241, 255);
 const CRGBA COL_BADGE_RESTART_BG(92, 40, 28, 255);
@@ -258,13 +260,44 @@ uint32_t HashGxtText(const char *text)
 void SyncLiveInteractionFlags()
 {
     g_uiState.waypointActive = FrontEndMenuManager.m_field2c != 0;
+
+    CPlayerPed *ped = FindPlayerPed();
+    uint16_t carriedMask = (uint16_t)(1u << WEAPONSLOT_TYPE_UNARMED);
+    int activeSlot = WEAPONSLOT_TYPE_UNARMED;
+    if (ped) {
+        for (int s = WEAPONSLOT_TYPE_MELEE; s <= WEAPONSLOP_TYPE_DETONATOR; s++) {
+            if (ped->m_WeaponSlots[s].m_eWeaponType != WEAPONTYPE_UNARMED &&
+                ped->m_WeaponSlots[s].HasWeaponAmmoToBeUsed()) {
+                carriedMask |= (uint16_t)(1u << s);
+            }
+        }
+        const int cur = (int)ped->m_nCurrentWeapon;
+        if (cur >= WEAPONSLOT_TYPE_UNARMED && cur <= WEAPONSLOP_TYPE_DETONATOR)
+            activeSlot = cur;
+    }
+    g_uiState.carriedWeaponMask = carriedMask;
+    g_uiState.activeWeaponSlot = activeSlot;
+
     bool tunable = false;
-    CVehicle *veh = FindPlayerPed() ? FindPlayerVehicle() : NULL;
+    int activeStation = RS_OFF;
+    CVehicle *veh = ped ? FindPlayerVehicle() : NULL;
     if (veh) {
         tVehicleAudioSettings *settings = CAEVehicleAudioEntity::StaticGetPlayerVehicleAudioSettingsForRadio();
         tunable = settings && settings->RadioType == AE_RADIO;
+        if (tunable) {
+            if (!AudioEngine.IsRadioRetuneInProgress())
+                g_radioPendingTarget = false;
+            activeStation =
+                (int)(g_radioPendingTarget ? g_radioTargetStation : AudioEngine.GetCurrentRadioStationID());
+        } else {
+            g_radioPendingTarget = false;
+        }
+    } else {
+        g_radioPendingTarget = false;
     }
     g_uiState.radioTunable = tunable;
+    g_uiState.activeRadioStation = activeStation;
+    PortBottomSanitizeOverlay(g_uiState);
 }
 
 PortBottomRenderFingerprint BuildRenderFingerprint(PortBottomUiView view, CPlayerPed *ped, bool stereoActive)
@@ -284,6 +317,47 @@ PortBottomRenderFingerprint BuildRenderFingerprint(PortBottomUiView view, CPlaye
     fp.waypointActive = FrontEndMenuManager.m_field2c != 0;
     fp.topHudMode = g_uiState.topHudMode;
     fp.mapRangeMeters = (int)(g_uiState.mapRange + 0.5f);
+    fp.radioTunable = g_uiState.radioTunable;
+    fp.carriedWeaponMask = g_uiState.carriedWeaponMask;
+    fp.activeWeaponSlot = g_uiState.activeWeaponSlot;
+    fp.activeRadioStation = g_uiState.activeRadioStation;
+
+    const PortBottomOverlayMode activeOverlay = PortBottomResolveOverlay(g_uiState);
+    fp.overlayMode = (int)activeOverlay;
+    fp.pressedPickerValue = -1;
+    if (activeOverlay != PORT_BOTTOM_OVERLAY_NONE) {
+        if (g_uiState.pointerDown) {
+            PortBottomPickerLayout picker;
+            if (PortBottomBuildActivePickerLayout(g_uiState, &picker)) {
+                int hoverVal = -1;
+                const PortBottomPickerHitKind hoverHit =
+                    PortBottomHitTestPicker(picker, g_uiState.lastX, g_uiState.lastY, &hoverVal);
+                if (g_uiState.pressedHit == PORT_BOTTOM_HIT_PICKER_CLOSE &&
+                    hoverHit == PORT_BOTTOM_PICKER_HIT_CLOSE) {
+                    fp.pressedPickerValue = -2;
+                } else if (g_uiState.pressedHit == PORT_BOTTOM_HIT_PICKER_TILE &&
+                           hoverHit == PORT_BOTTOM_PICKER_HIT_TILE && hoverVal == g_uiState.pressedPickerValue) {
+                    fp.pressedPickerValue = hoverVal;
+                }
+            }
+        }
+        if (activeOverlay == PORT_BOTTOM_OVERLAY_WEAPONS && ped) {
+            uint32_t invHash = 2166136261u;
+            for (int s = 0; s < PORT_BOTTOM_WEAPON_SLOT_COUNT; s++) {
+                if ((g_uiState.carriedWeaponMask & (uint16_t)(1u << s)) != 0) {
+                    invHash ^= (uint32_t)ped->m_WeaponSlots[s].m_eWeaponType;
+                    invHash *= 16777619u;
+                    invHash ^= (uint32_t)ped->m_WeaponSlots[s].m_nAmmoTotal;
+                    invHash *= 16777619u;
+                    invHash ^= (uint32_t)ped->m_WeaponSlots[s].GetWeaponAmmoInClip();
+                    invHash *= 16777619u;
+                }
+            }
+            fp.weaponInventoryHash = invHash;
+        }
+        return fp;
+    }
+
     fp.diagButtonActive = g_uiState.diagCompiled && g_uiState.pointerDown &&
                           g_uiState.pressedHit == PORT_BOTTOM_HIT_DIAG &&
                           PortBottomHitTest(view, g_uiState.diagCompiled, fp.waypointActive, g_uiState.radioTunable,
@@ -501,6 +575,44 @@ void PrintAsciiFit(float x, float y, float scaleX, float scaleY, uint8 style, ui
     PrintGxtFit(x, y, scaleX, scaleY, style, orientation, proportional, edge, color, gxtBuf, maxWidth);
 }
 
+// Render pixel-exact bitmap text for picker labels without falling back below tier zero.
+void PrintPickerAscii(int x, int y, float scaleX, float scaleY, uint8 orientation, const CRGBA &color,
+                      const char *asciiText, int maxWidth)
+{
+    if (!asciiText || !asciiText[0])
+        return;
+
+    char clipped[64];
+    char gxtBuf[64];
+    int len = 0;
+    while (asciiText[len] && len < (int)sizeof(clipped) - 1) {
+        clipped[len] = asciiText[len];
+        len++;
+    }
+    clipped[len] = '\0';
+    AsciiToGxtChar(clipped, gxtBuf);
+
+    float sx = scaleX;
+    float sy = scaleY;
+    ConfigureFont(sx, sy, FO_FONT_STYLE_STANDARD, orientation, true, 0, color);
+    if (maxWidth > 0) {
+        float measured = CFont::GetStringWidth(gxtBuf, true, false);
+        if (measured > (float)maxWidth && sy > PORT_PICKER_FONT_CLOSE_SY) {
+            sx = PORT_PICKER_FONT_TILE_COMPACT_SX;
+            sy = PORT_PICKER_FONT_TILE_COMPACT_SY;
+            CFont::SetScale(sx, sy);
+            measured = CFont::GetStringWidth(gxtBuf, true, false);
+        }
+        while (measured > (float)maxWidth && len > 1) {
+            len--;
+            clipped[len] = '\0';
+            AsciiToGxtChar(clipped, gxtBuf);
+            measured = CFont::GetStringWidth(gxtBuf, true, false);
+        }
+    }
+    CFont::PrintString((float)x, (float)y, gxtBuf);
+}
+
 void DrawUnboxedButton(const PortBottomLayout &layout, PortBottomHitId id, const char *label, const CRGBA &textColor,
                        float scaleX, float scaleY, int8 edge, bool drawFollowUnderline, bool mutedDisabled)
 {
@@ -656,15 +768,42 @@ void HandleRadioCycle()
     AudioEngine.ReportFrontendAudioEvent(AUDIO_EVENT_FRONTEND_SELECT, 0.0f, 1.0f);
 }
 
+void HandleRadioSelect(int stationId)
+{
+    if (!FindPlayerPed() || !FindPlayerVehicle())
+        return;
+    tVehicleAudioSettings *settings = CAEVehicleAudioEntity::StaticGetPlayerVehicleAudioSettingsForRadio();
+    if (!settings || settings->RadioType != AE_RADIO)
+        return;
+    if (stationId == RS_MP3 || !PortBottomIsValidRadioPickerStation(stationId))
+        return;
+
+    g_radioTargetStation = (int8)stationId;
+    g_radioPendingTarget = true;
+    g_uiState.activeRadioStation = stationId;
+    AudioEngine.RetuneRadio(g_radioTargetStation);
+    AudioEngine.ReportFrontendAudioEvent(AUDIO_EVENT_FRONTEND_SELECT, 0.0f, 1.0f);
+}
+
 void ExecuteAction(PortBottomAction action)
 {
     if (action == PORT_BOTTOM_ACT_NONE)
         return;
 
+    const int selectedValue = g_uiState.pendingSelectionValue;
     if (PortBottomApplyStateAction(g_uiState, action)) {
         if (action == PORT_BOTTOM_ACT_OPEN_DIAG || action == PORT_BOTTOM_ACT_EXIT_DIAG)
             PortRenderSetBottomMode(PortBottomWantsGpuOutput(g_uiState), PortBottomWantsDiagConsole(g_uiState));
-        AudioEngine.ReportFrontendAudioEvent(AUDIO_EVENT_FRONTEND_SELECT, 0.0f, 1.0f);
+        if (action == PORT_BOTTOM_ACT_SELECT_WEAPON_SLOT) {
+            CPad::PortQueueTouchWeaponSlot(selectedValue);
+            AudioEngine.ReportFrontendAudioEvent(AUDIO_EVENT_FRONTEND_SELECT, 0.0f, 1.0f);
+        } else if (action == PORT_BOTTOM_ACT_SELECT_RADIO_STATION) {
+            HandleRadioSelect(selectedValue);
+        } else if (action == PORT_BOTTOM_ACT_CLOSE_PICKER) {
+            AudioEngine.ReportFrontendAudioEvent(AUDIO_EVENT_FRONTEND_BACK, 0.0f, 1.0f);
+        } else {
+            AudioEngine.ReportFrontendAudioEvent(AUDIO_EVENT_FRONTEND_SELECT, 0.0f, 1.0f);
+        }
         return;
     }
 
@@ -686,6 +825,74 @@ void ExecuteAction(PortBottomAction action)
         break;
     default:
         break;
+    }
+}
+
+bool DrawWeaponIconSprite(eWeaponType weaponType, float x0, float y0, float x1, float y1)
+{
+    CWeaponInfo *info = CWeaponInfo::GetWeaponInfo(weaponType, WEAPONSKILL_STD);
+    bool drewIcon = false;
+
+    RwRenderStateSet(rwRENDERSTATEZTESTENABLE, (void *)FALSE);
+    RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, (void *)FALSE);
+    RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void *)TRUE);
+    RwRenderStateSet(rwRENDERSTATESRCBLEND, (void *)rwBLENDSRCALPHA);
+    RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void *)rwBLENDINVSRCALPHA);
+    RwRenderStateSet(rwRENDERSTATETEXTUREFILTER, (void *)rwFILTERLINEAR);
+
+    if (info && info->m_modelId > 0) {
+        CBaseModelInfo *modelInfo = CModelInfo::GetModelInfo(info->m_modelId);
+        RwTexDictionary *txd = modelInfo ? CTxdStore::GetTxd(modelInfo->GetTexDictionary()) : NULL;
+        RwTexture *tex =
+            txd ? RwTexDictionaryFindHashNamedTexture(txd, CKeyGen::AppendStringToKey(modelInfo->GetHashKey(), "ICON"))
+                : NULL;
+        if (tex && RwTextureGetRaster(tex)) {
+            RwRenderStateSet(rwRENDERSTATETEXTURERASTER, RwTextureGetRaster(tex));
+            CSprite2d::SetVertices(CRect(x0, y0, x1, y1), CRGBA(255, 255, 255, 255), CRGBA(255, 255, 255, 255),
+                                   CRGBA(255, 255, 255, 255), CRGBA(255, 255, 255, 255));
+            RwIm2DRenderPrimitive_BUGFIX(rwPRIMTYPETRIFAN, CSprite2d::maVertices, 4);
+            drewIcon = true;
+        }
+    } else if (weaponType == WEAPONTYPE_UNARMED && CHud::Sprites[HUD_FIST].mpTexture) {
+        CHud::Sprites[HUD_FIST].Draw(CRect(x0, y0, x1, y1), CRGBA(255, 255, 255, 255));
+        drewIcon = true;
+    }
+
+    RwRenderStateSet(rwRENDERSTATETEXTURERASTER, (void *)NULL);
+    return drewIcon;
+}
+
+void FormatWeaponAmmoString(CPlayerPed *ped, CWeapon *weapon, char *outBuf, size_t outSize)
+{
+    if (!outBuf || outSize == 0)
+        return;
+    outBuf[0] = '\0';
+    if (!ped || !weapon)
+        return;
+
+    const eWeaponType weaponType = weapon->GetWeaponType();
+    CWeaponInfo *info = CWeaponInfo::GetWeaponInfo(weaponType, WEAPONSKILL_STD);
+    const bool showAmmo = weaponType != WEAPONTYPE_UNARMED && weaponType != WEAPONTYPE_DETONATOR &&
+                          (weaponType < WEAPONTYPE_DILDO1 || weaponType >= WEAPONTYPE_GRENADE) &&
+                          weaponType != WEAPONTYPE_PARACHUTE && info && info->GetWeaponFireType() != FIRETYPE_USE &&
+                          info->m_nWeaponSlot > WEAPONSLOT_TYPE_MELEE && !CDarkel::FrenzyOnGoing();
+    if (!showAmmo)
+        return;
+
+    const Int32 nAmmo = weapon->m_nAmmoTotal;
+    CWeaponInfo *skillInfo = CWeaponInfo::GetWeaponInfo(weaponType, ped->GetWeaponSkill(weaponType));
+    const Int32 nClipSize = skillInfo ? skillInfo->m_nAmmo : 0;
+    const Int32 spare = nAmmo - weapon->GetWeaponAmmoInClip();
+    if (spare >= HUD_MAX_AMMO_SHOWN || nAmmo >= HUD_MAX_AMMO_SHOWN) {
+        snprintf(outBuf, outSize, "INF");
+    } else if (nClipSize > 1 && nClipSize < HUD_NO_CLIP_SIZE) {
+        if (weaponType == WEAPONTYPE_FLAMETHROWER)
+            snprintf(outBuf, outSize, "%d-%d", (int)(spare / HUD_FLAMETHROWER_AMMO_SCALE),
+                     (int)(weapon->GetWeaponAmmoInClip() / HUD_FLAMETHROWER_AMMO_SCALE));
+        else
+            snprintf(outBuf, outSize, "%d-%d", (int)spare, (int)weapon->GetWeaponAmmoInClip());
+    } else {
+        snprintf(outBuf, outSize, "%d", (int)nAmmo);
     }
 }
 
@@ -714,71 +921,22 @@ void DrawWeaponBlock(const PortBottomLayout &layout, CPlayerPed *ped)
     PrintAsciiFit(0.5f * (float)(nextRect.x0 + nextRect.x1), (float)(nextRect.y0 + 18), 0.32f, 0.60f,
                   FO_FONT_STYLE_STANDARD, FO_CENTRE, true, 0, nextCol, ">", 24.0f);
 
-    eWeaponType weaponType = ped->GetWeapon()->GetWeaponType();
-    CWeaponInfo *info = CWeaponInfo::GetWeaponInfo(weaponType, WEAPONSKILL_STD);
-    bool drewIcon = false;
+    const eWeaponType weaponType = ped->GetWeapon()->GetWeaponType();
     const float ix0 = (float)layout.weaponIconRect.x0;
     const float iy0 = (float)layout.weaponIconRect.y0;
     const float ix1 = (float)layout.weaponIconRect.x1;
     const float iy1 = (float)layout.weaponIconRect.y1;
+    const bool drewIcon = DrawWeaponIconSprite(weaponType, ix0, iy0, ix1, iy1);
 
-    RwRenderStateSet(rwRENDERSTATEZTESTENABLE, (void *)FALSE);
-    RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, (void *)FALSE);
-    RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void *)TRUE);
-    RwRenderStateSet(rwRENDERSTATESRCBLEND, (void *)rwBLENDSRCALPHA);
-    RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void *)rwBLENDINVSRCALPHA);
-    RwRenderStateSet(rwRENDERSTATETEXTUREFILTER, (void *)rwFILTERLINEAR);
-
-    if (info && info->m_modelId > 0) {
-        CBaseModelInfo *modelInfo = CModelInfo::GetModelInfo(info->m_modelId);
-        RwTexDictionary *txd = modelInfo ? CTxdStore::GetTxd(modelInfo->GetTexDictionary()) : NULL;
-        RwTexture *tex =
-            txd ? RwTexDictionaryFindHashNamedTexture(txd, CKeyGen::AppendStringToKey(modelInfo->GetHashKey(), "ICON"))
-                : NULL;
-        if (tex && RwTextureGetRaster(tex)) {
-            RwRenderStateSet(rwRENDERSTATETEXTURERASTER, RwTextureGetRaster(tex));
-            CSprite2d::SetVertices(CRect(ix0, iy0, ix1, iy1), CRGBA(255, 255, 255, 255), CRGBA(255, 255, 255, 255),
-                                   CRGBA(255, 255, 255, 255), CRGBA(255, 255, 255, 255));
-            RwIm2DRenderPrimitive_BUGFIX(rwPRIMTYPETRIFAN, CSprite2d::maVertices, 4);
-            drewIcon = true;
-        }
-    } else if (CHud::Sprites[HUD_FIST].mpTexture) {
-        CHud::Sprites[HUD_FIST].Draw(CRect(ix0, iy0, ix1, iy1), CRGBA(255, 255, 255, 255));
-        drewIcon = true;
-    }
-
-    RwRenderStateSet(rwRENDERSTATETEXTURERASTER, (void *)NULL);
     const float iconCenterX = 0.5f * (float)(iconHit.x0 + iconHit.x1);
     if (!drewIcon) {
         PrintAsciiFit(iconCenterX, 0.5f * (iy0 + iy1) - 6.0f, 0.32f, 0.60f, FO_FONT_STYLE_STANDARD, FO_CENTRE, true,
-                      0, COL_TEXT_PRIMARY, "FIST", (float)(iconHit.x1 - iconHit.x0));
+                      0, COL_TEXT_PRIMARY, PortBottomWeaponTypeShortName((int)weaponType),
+                      (float)(iconHit.x1 - iconHit.x0));
     }
 
-    Int32 nAmmo = ped->GetWeapon()->m_nAmmoTotal;
-    CWeaponInfo *skillInfo = CWeaponInfo::GetWeaponInfo(weaponType, ped->GetWeaponSkill());
-    Int32 nClipSize = skillInfo ? skillInfo->m_nAmmo : 0;
     char ammoText[24];
-    ammoText[0] = '\0';
-
-    bool showAmmo = weaponType != WEAPONTYPE_UNARMED && weaponType != WEAPONTYPE_DETONATOR &&
-                    (weaponType < WEAPONTYPE_DILDO1 || weaponType >= WEAPONTYPE_GRENADE) &&
-                    weaponType != WEAPONTYPE_PARACHUTE && info && info->GetWeaponFireType() != FIRETYPE_USE &&
-                    info->m_nWeaponSlot > WEAPONSLOT_TYPE_MELEE && !CDarkel::FrenzyOnGoing();
-    if (showAmmo) {
-        Int32 spare = nAmmo - ped->GetWeapon()->GetWeaponAmmoInClip();
-        if (spare >= HUD_MAX_AMMO_SHOWN || nAmmo >= HUD_MAX_AMMO_SHOWN) {
-            strcpy(ammoText, "INF");
-        } else if (nClipSize > 1 && nClipSize < HUD_NO_CLIP_SIZE) {
-            if (weaponType == WEAPONTYPE_FLAMETHROWER)
-                sprintf(ammoText, "%d-%d", spare / HUD_FLAMETHROWER_AMMO_SCALE,
-                        ped->GetWeapon()->GetWeaponAmmoInClip() / HUD_FLAMETHROWER_AMMO_SCALE);
-            else
-                sprintf(ammoText, "%d-%d", spare, ped->GetWeapon()->GetWeaponAmmoInClip());
-        } else {
-            sprintf(ammoText, "%d", (int)nAmmo);
-        }
-    }
-
+    FormatWeaponAmmoString(ped, ped->GetWeapon(), ammoText, sizeof(ammoText));
     if (ammoText[0]) {
         PrintAsciiFit(iconCenterX, (float)layout.weaponIconRect.y1, 0.32f, 0.60f, FO_FONT_STYLE_STANDARD, FO_CENTRE,
                       true, 0, COL_OXYGEN, ammoText, (float)(iconHit.x1 - iconHit.x0));
@@ -989,7 +1147,7 @@ PortBottomRect ComputeFullMapScrimRect(const PortBottomLayout &layout)
     if (contentW < 56.0f)
         contentW = 56.0f;
 
-    const int maxRight = g_uiState.diagCompiled ? 253 : 309;
+    const int maxRight = layout.districtX + layout.districtMaxWidth + 8;
     int x1 = layout.districtX + (int)(contentW + 0.5f) + 8;
     if (x1 > maxRight)
         x1 = maxRight;
@@ -1165,7 +1323,7 @@ bool GetAircraftTelemetryRects(PortBottomUiView view, PortBottomRect *outAlt, Po
     PortBottomRect hor;
     if (view == PORT_BOTTOM_VIEW_FULL_MAP) {
         alt.x0 = 287;
-        alt.y0 = 40;
+        alt.y0 = g_uiState.diagCompiled ? 74 : 40;
         alt.x1 = 309;
         alt.y1 = 218;
         hor.x0 = 218;
@@ -1174,7 +1332,7 @@ bool GetAircraftTelemetryRects(PortBottomUiView view, PortBottomRect *outAlt, Po
         hor.y1 = 229;
     } else if (view == PORT_BOTTOM_VIEW_EXPANDED_MAP) {
         alt.x0 = 287;
-        alt.y0 = 40;
+        alt.y0 = g_uiState.diagCompiled ? 74 : 40;
         alt.x1 = 309;
         alt.y1 = 190;
         hor.x0 = 218;
@@ -1453,6 +1611,222 @@ void DrawMapViewport(const PortBottomLayout &layout, float blipHalfSize)
     PortBottomSetMapFrameStyle(0.0f, 0.0f);
 }
 
+void DrawMapQuickPickerPills(const PortBottomLayout &layout)
+{
+    PortBottomRect radRect;
+    if (PortBottomFindButtonRect(layout, PORT_BOTTOM_HIT_QUICK_RADIO, &radRect)) {
+        const bool pressed = IsHitPressed(PORT_BOTTOM_HIT_QUICK_RADIO, radRect);
+        DrawBorderedRect(radRect.x0, radRect.y0, radRect.x1, radRect.y1,
+                         pressed ? COL_PRESSED_FILL : COL_MAP_SCRIM_BG, pressed ? COL_GOLD : COL_MAP_SCRIM_BORDER);
+        PrintPickerAscii((radRect.x0 + radRect.x1) / 2, radRect.y0 + 8, PORT_PICKER_FONT_PILL_SX,
+                         PORT_PICKER_FONT_PILL_SY, FO_CENTRE, pressed ? COL_GOLD : COL_TEXT_PRIMARY, "RAD",
+                         radRect.x1 - radRect.x0 - 4);
+    }
+
+    PortBottomRect wpnRect;
+    if (PortBottomFindButtonRect(layout, PORT_BOTTOM_HIT_QUICK_WEAPONS, &wpnRect)) {
+        const bool pressed = IsHitPressed(PORT_BOTTOM_HIT_QUICK_WEAPONS, wpnRect);
+        DrawBorderedRect(wpnRect.x0, wpnRect.y0, wpnRect.x1, wpnRect.y1,
+                         pressed ? COL_PRESSED_FILL : COL_MAP_SCRIM_BG, pressed ? COL_GOLD : COL_MAP_SCRIM_BORDER);
+        PrintPickerAscii((wpnRect.x0 + wpnRect.x1) / 2, wpnRect.y0 + 8, PORT_PICKER_FONT_PILL_SX,
+                         PORT_PICKER_FONT_PILL_SY, FO_CENTRE, pressed ? COL_GOLD : COL_TEXT_PRIMARY, "WPN",
+                         wpnRect.x1 - wpnRect.x0 - 4);
+    }
+}
+
+void DrawPickerHeader(const PortBottomPickerLayout &picker, const char *title, const char *centerLabel,
+                      const CRGBA &centerColor)
+{
+    DrawSolidRect(picker.headerRect.x0, picker.headerRect.y0, picker.headerRect.x1, picker.headerRect.y1,
+                  COL_MENU_HEADER_BG);
+    DrawSolidRect(0, picker.headerRect.y1, PORT_BOTTOM_SCREEN_WIDTH, picker.headerRect.y1 + 1, COL_TRACK_DIVIDER);
+
+    PrintPickerAscii(10, 7, PORT_PICKER_FONT_HEADER_SX, PORT_PICKER_FONT_HEADER_SY, FO_LEFT, COL_GOLD, title, 76);
+    if (centerLabel && centerLabel[0]) {
+        PrintPickerAscii(170, 7, PORT_PICKER_FONT_SUBHEADER_SX, PORT_PICKER_FONT_SUBHEADER_SY, FO_CENTRE, centerColor,
+                         centerLabel, 158);
+    }
+
+    const PortBottomRect &c = picker.closeRect;
+    const bool closePressed = g_uiState.pointerDown && g_uiState.pressedHit == PORT_BOTTOM_HIT_PICKER_CLOSE &&
+                              PortBottomRectContains(picker.headerRect, g_uiState.lastX, g_uiState.lastY);
+    DrawBorderedRect(c.x0, c.y0, c.x1, c.y1, closePressed ? COL_PRESSED_FILL : COL_MENU_CARD_BG,
+                     closePressed ? COL_GOLD : COL_TRACK_DIVIDER);
+    PrintPickerAscii((c.x0 + c.x1) / 2, c.y0 + 5, PORT_PICKER_FONT_CLOSE_SX, PORT_PICKER_FONT_CLOSE_SY, FO_CENTRE,
+                     closePressed ? COL_GOLD : COL_TEXT_PRIMARY, "CLOSE", c.x1 - c.x0 - 6);
+}
+
+void DrawWeaponPickerOverlay(CPlayerPed *ped)
+{
+    PortBottomPickerLayout picker;
+    PortBottomBuildWeaponPickerLayout(g_uiState.carriedWeaponMask, g_uiState.activeWeaponSlot, &picker);
+
+    DrawSolidRect(0, 0, PORT_BOTTOM_SCREEN_WIDTH, PORT_BOTTOM_SCREEN_HEIGHT, COL_BG_WARM_BLACK);
+
+    eWeaponType activeType = WEAPONTYPE_UNARMED;
+    if (ped && g_uiState.activeWeaponSlot >= 0 && g_uiState.activeWeaponSlot <= WEAPONSLOP_TYPE_DETONATOR)
+        activeType = ped->m_WeaponSlots[g_uiState.activeWeaponSlot].m_eWeaponType;
+    DrawPickerHeader(picker, "WEAPONS", PortBottomWeaponTypeShortName((int)activeType), COL_TEXT_PRIMARY);
+
+    for (int i = 0; i < picker.tileCount; i++) {
+        const PortBottomPickerTile &tile = picker.tiles[i];
+        const PortBottomRect &r = tile.rect;
+        const int slot = tile.value;
+        const bool active = tile.active;
+        const bool pressed = g_uiState.pointerDown && g_uiState.pressedHit == PORT_BOTTOM_HIT_PICKER_TILE &&
+                             g_uiState.pressedPickerValue == slot &&
+                             PortBottomRectContains(r, g_uiState.lastX, g_uiState.lastY);
+
+        const CRGBA &fill = pressed ? COL_PRESSED_FILL : (active ? COL_PICKER_ACTIVE_BG : COL_MENU_CARD_BG);
+        const CRGBA &border = (active || pressed) ? COL_GOLD : COL_TRACK_DIVIDER;
+        DrawBorderedRect(r.x0, r.y0, r.x1, r.y1, fill, border);
+        if (active)
+            DrawSolidRect(r.x0 + 1, r.y0 + 1, r.x1 - 1, r.y0 + 3, COL_GOLD);
+
+        CWeapon *slotWeapon = (ped && slot >= 0 && slot <= WEAPONSLOP_TYPE_DETONATOR) ? &ped->m_WeaponSlots[slot] : NULL;
+        const eWeaponType wType = slotWeapon ? slotWeapon->GetWeaponType() : WEAPONTYPE_UNARMED;
+        const char *wName = PortBottomWeaponTypeShortName((int)wType);
+        char ammoText[24];
+        FormatWeaponAmmoString(ped, slotWeapon, ammoText, sizeof(ammoText));
+
+        const int tileW = r.x1 - r.x0;
+        const int tileH = r.y1 - r.y0;
+        const int cx = (r.x0 + r.x1) / 2;
+        const int maxTextW = tileW - 8;
+        const CRGBA &nameCol = active ? COL_GOLD : COL_TEXT_PRIMARY;
+
+        if (tileH >= 90) {
+            const int iconSize = 48;
+            const int ix0 = cx - iconSize / 2;
+            const int iy0 = r.y0 + 10;
+            const bool drewIcon =
+                DrawWeaponIconSprite(wType, (float)ix0, (float)iy0, (float)(ix0 + iconSize), (float)(iy0 + iconSize));
+            if (drewIcon) {
+                PrintPickerAscii(cx, r.y0 + 64, PORT_PICKER_FONT_TILE_SX, PORT_PICKER_FONT_TILE_SY, FO_CENTRE, nameCol,
+                                 wName, maxTextW);
+                if (ammoText[0]) {
+                    PrintPickerAscii(cx, r.y0 + 80, PORT_PICKER_FONT_CLOSE_SX, PORT_PICKER_FONT_CLOSE_SY, FO_CENTRE,
+                                     COL_OXYGEN, ammoText, maxTextW);
+                }
+            } else {
+                PrintPickerAscii(cx, r.y0 + 38, PORT_PICKER_FONT_HEADER_SX, PORT_PICKER_FONT_HEADER_SY, FO_CENTRE,
+                                 nameCol, wName, maxTextW);
+                if (ammoText[0]) {
+                    PrintPickerAscii(cx, r.y0 + 58, PORT_PICKER_FONT_CLOSE_SX, PORT_PICKER_FONT_CLOSE_SY, FO_CENTRE,
+                                     COL_OXYGEN, ammoText, maxTextW);
+                }
+            }
+        } else if (tileH >= 60) {
+            const int iconSize = 32;
+            const int ix0 = cx - iconSize / 2;
+            const int iy0 = r.y0 + 4;
+            const bool drewIcon =
+                DrawWeaponIconSprite(wType, (float)ix0, (float)iy0, (float)(ix0 + iconSize), (float)(iy0 + iconSize));
+            if (drewIcon) {
+                PrintPickerAscii(cx, r.y0 + 38, PORT_PICKER_FONT_TILE_COMPACT_SX, PORT_PICKER_FONT_TILE_COMPACT_SY,
+                                 FO_CENTRE, nameCol, wName, maxTextW);
+                if (ammoText[0]) {
+                    PrintPickerAscii(cx, r.y0 + 50, PORT_PICKER_FONT_TILE_COMPACT_SX, PORT_PICKER_FONT_TILE_COMPACT_SY,
+                                     FO_CENTRE, COL_OXYGEN, ammoText, maxTextW);
+                }
+            } else {
+                PrintPickerAscii(cx, r.y0 + 20, PORT_PICKER_FONT_CLOSE_SX, PORT_PICKER_FONT_CLOSE_SY, FO_CENTRE,
+                                 nameCol, wName, maxTextW);
+                if (ammoText[0]) {
+                    PrintPickerAscii(cx, r.y0 + 36, PORT_PICKER_FONT_TILE_COMPACT_SX, PORT_PICKER_FONT_TILE_COMPACT_SY,
+                                     FO_CENTRE, COL_OXYGEN, ammoText, maxTextW);
+                }
+            }
+        } else {
+            const int iconSize = 22;
+            const int ix0 = ammoText[0] ? (r.x0 + 6) : (cx - iconSize / 2);
+            const int iy0 = r.y0 + 5;
+            const bool drewIcon =
+                DrawWeaponIconSprite(wType, (float)ix0, (float)iy0, (float)(ix0 + iconSize), (float)(iy0 + iconSize));
+            if (drewIcon) {
+                if (ammoText[0]) {
+                    PrintPickerAscii(r.x1 - 5, r.y0 + 11, PORT_PICKER_FONT_TILE_COMPACT_SX,
+                                     PORT_PICKER_FONT_TILE_COMPACT_SY, FO_RIGHT, COL_OXYGEN, ammoText, tileW - 34);
+                }
+                PrintPickerAscii(cx, r.y0 + 31, PORT_PICKER_FONT_TILE_COMPACT_SX, PORT_PICKER_FONT_TILE_COMPACT_SY,
+                                 FO_CENTRE, nameCol, wName, maxTextW);
+            } else {
+                PrintPickerAscii(cx, ammoText[0] ? (r.y0 + 12) : (r.y0 + 19), PORT_PICKER_FONT_TILE_COMPACT_SX,
+                                 PORT_PICKER_FONT_TILE_COMPACT_SY, FO_CENTRE, nameCol, wName, maxTextW);
+                if (ammoText[0]) {
+                    PrintPickerAscii(cx, r.y0 + 27, PORT_PICKER_FONT_TILE_COMPACT_SX, PORT_PICKER_FONT_TILE_COMPACT_SY,
+                                     FO_CENTRE, COL_OXYGEN, ammoText, maxTextW);
+                }
+            }
+        }
+    }
+}
+
+void DrawRadioPickerOverlay()
+{
+    PortBottomPickerLayout picker;
+    PortBottomBuildRadioPickerLayout(g_uiState.activeRadioStation, &picker);
+
+    DrawSolidRect(0, 0, PORT_BOTTOM_SCREEN_WIDTH, PORT_BOTTOM_SCREEN_HEIGHT, COL_BG_WARM_BLACK);
+
+    const PortBottomRadioStationInfo *curInfo = PortBottomGetRadioStationInfo(g_uiState.activeRadioStation);
+    const char *curName = curInfo ? curInfo->fullName : "RADIO OFF";
+    const CRGBA &curCol = (g_uiState.activeRadioStation == RS_OFF) ? COL_TEXT_MUTED : COL_TEXT_PRIMARY;
+    DrawPickerHeader(picker, "RADIO", curName, curCol);
+
+    for (int i = 0; i < picker.tileCount; i++) {
+        const PortBottomPickerTile &tile = picker.tiles[i];
+        const PortBottomRect &r = tile.rect;
+        const int stationId = tile.value;
+        const PortBottomRadioStationInfo *info = PortBottomGetRadioStationInfo(stationId);
+        if (!info)
+            continue;
+
+        const bool active = tile.active;
+        const bool pressed = g_uiState.pointerDown && g_uiState.pressedHit == PORT_BOTTOM_HIT_PICKER_TILE &&
+                             g_uiState.pressedPickerValue == stationId &&
+                             PortBottomRectContains(r, g_uiState.lastX, g_uiState.lastY);
+
+        const CRGBA &fill = pressed ? COL_PRESSED_FILL : (active ? COL_PICKER_ACTIVE_BG : COL_MENU_CARD_BG);
+        const CRGBA &border = (active || pressed) ? COL_GOLD : COL_TRACK_DIVIDER;
+        DrawBorderedRect(r.x0, r.y0, r.x1, r.y1, fill, border);
+
+        const CRGBA accent(info->accentR, info->accentG, info->accentB, 255);
+        DrawSolidRect(r.x0 + 1, r.y0 + 1, r.x0 + 5, r.y1 - 1, accent);
+
+        const int textCx = (r.x0 + 6 + r.x1 - 2) / 2;
+        const int maxTextW = (r.x1 - r.x0) - 10;
+        const CRGBA &nameCol = (stationId == RS_OFF && !active) ? COL_TEXT_MUTED : COL_TEXT_PRIMARY;
+        const bool twoLine = info->line2 && info->line2[0] != '\0';
+
+        if (!twoLine) {
+            if (active) {
+                PrintPickerAscii(textCx, r.y0 + 8, PORT_PICKER_FONT_TILE_SX, PORT_PICKER_FONT_TILE_SY, FO_CENTRE,
+                                 nameCol, info->line1, maxTextW);
+                PrintPickerAscii(textCx, r.y0 + 27, PORT_PICKER_FONT_TILE_COMPACT_SX, PORT_PICKER_FONT_TILE_COMPACT_SY,
+                                 FO_CENTRE, COL_GOLD, (stationId == RS_OFF) ? "MUTED" : "ON AIR", maxTextW);
+            } else {
+                PrintPickerAscii(textCx, r.y0 + 16, PORT_PICKER_FONT_TILE_SX, PORT_PICKER_FONT_TILE_SY, FO_CENTRE,
+                                 nameCol, info->line1, maxTextW);
+            }
+        } else {
+            if (active) {
+                PrintPickerAscii(textCx, r.y0 + 4, PORT_PICKER_FONT_CLOSE_SX, PORT_PICKER_FONT_CLOSE_SY, FO_CENTRE,
+                                 nameCol, info->line1, maxTextW);
+                PrintPickerAscii(textCx, r.y0 + 16, PORT_PICKER_FONT_CLOSE_SX, PORT_PICKER_FONT_CLOSE_SY, FO_CENTRE,
+                                 nameCol, info->line2, maxTextW);
+                PrintPickerAscii(textCx, r.y0 + 30, PORT_PICKER_FONT_TILE_COMPACT_SX, PORT_PICKER_FONT_TILE_COMPACT_SY,
+                                 FO_CENTRE, COL_GOLD, "ON AIR", maxTextW);
+            } else {
+                PrintPickerAscii(textCx, r.y0 + 9, PORT_PICKER_FONT_CLOSE_SX, PORT_PICKER_FONT_CLOSE_SY, FO_CENTRE,
+                                 nameCol, info->line1, maxTextW);
+                PrintPickerAscii(textCx, r.y0 + 23, PORT_PICKER_FONT_CLOSE_SX, PORT_PICKER_FONT_CLOSE_SY, FO_CENTRE,
+                                 nameCol, info->line2, maxTextW);
+            }
+        }
+    }
+}
+
 void DrawFullMapView(const PortBottomLayout &layout, CPlayerPed *ped)
 {
     const bool inInterior = IsPlayerInInterior(ped);
@@ -1466,6 +1840,9 @@ void DrawFullMapView(const PortBottomLayout &layout, CPlayerPed *ped)
     PortBottomRect diagRect;
     if (PortBottomFindButtonRect(layout, PORT_BOTTOM_HIT_DIAG, &diagRect))
         overlays[overlayCount++] = diagRect;
+    PortBottomRect pickerClearance;
+    if (PortBottomComputeMapPickerClearance(layout, &pickerClearance) && overlayCount < PORT_BOTTOM_MAX_MAP_OVERLAYS)
+        overlays[overlayCount++] = pickerClearance;
     if (inInterior && overlayCount < PORT_BOTTOM_MAX_MAP_OVERLAYS)
         overlays[overlayCount++] = ComputeInteriorBadgeRect(layout);
     AppendAircraftTelemetryOverlays(layout, telemetry, overlays, &overlayCount);
@@ -1489,6 +1866,7 @@ void DrawFullMapView(const PortBottomLayout &layout, CPlayerPed *ped)
     if (g_uiState.waypointActive)
         DrawUnboxedButton(layout, PORT_BOTTOM_HIT_CLEAR_WP, "CLEAR", COL_TEXT_PRIMARY, 0.32f, 0.60f, 0, false, false);
     DrawDiagButton(layout, true);
+    DrawMapQuickPickerPills(layout);
     DrawInteriorBadge(layout, inInterior);
     DrawAircraftTelemetry(layout, telemetry);
 }
@@ -1536,6 +1914,9 @@ void DrawExpandedMapView(const PortBottomLayout &layout, CPlayerPed *ped)
     PortBottomRect diagRect;
     if (PortBottomFindButtonRect(layout, PORT_BOTTOM_HIT_DIAG, &diagRect))
         overlays[overlayCount++] = diagRect;
+    PortBottomRect pickerClearance;
+    if (PortBottomComputeMapPickerClearance(layout, &pickerClearance) && overlayCount < PORT_BOTTOM_MAX_MAP_OVERLAYS)
+        overlays[overlayCount++] = pickerClearance;
     if (inInterior && overlayCount < PORT_BOTTOM_MAX_MAP_OVERLAYS)
         overlays[overlayCount++] = ComputeInteriorBadgeRect(layout);
     AppendAircraftTelemetryOverlays(layout, telemetry, overlays, &overlayCount);
@@ -1548,6 +1929,7 @@ void DrawExpandedMapView(const PortBottomLayout &layout, CPlayerPed *ped)
                      COL_MAP_SCRIM_BORDER);
     DrawDistrictAndRange(layout, COL_TEXT_PRIMARY, 1, false);
     DrawDiagButton(layout, true);
+    DrawMapQuickPickerPills(layout);
     DrawInteriorBadge(layout, inInterior);
     DrawAircraftTelemetry(layout, telemetry);
 
@@ -1715,6 +2097,8 @@ const char *ScreenHeaderFallback(int screen)
         return "VIEW CONTROLS";
     case SCR_CONTROLLER_JOYPADSETTINGS:
         return "JOYPAD SETTINGS";
+    case SCR_3DS_AXIS_INVERT:
+        return "AXIS INVERSIONS";
     case SCR_GAME:
         return "GAME";
     case SCR_LOADGAME:
@@ -1799,6 +2183,8 @@ PortBottomMenuItemId ResolveActiveMenuItem(const char **outFallbackScreen)
         return PORT_MENU_ITEM_DISPLAY_HUD_MODE;
     case MENUOPT_ONOFF_SUBTITLES:
         return PORT_MENU_ITEM_DISPLAY_SUBTITLES;
+    case MENUOPT_ONOFF_GALLERY:
+        return PORT_MENU_ITEM_DISPLAY_GALLERY;
     case MENUOPT_SLIDER_LOD:
         return PORT_MENU_ITEM_ADV_DRAW_DISTANCE;
     case MENUOPT_ONOFF_FRAME:
@@ -1845,6 +2231,14 @@ PortBottomMenuItemId ResolveActiveMenuItem(const char **outFallbackScreen)
         return PORT_MENU_ITEM_CTRL_REDEFINE_FOOT;
     case MENUOPT_JUMP_CONTROLS_CAR:
         return PORT_MENU_ITEM_CTRL_REDEFINE_CAR;
+    case MENUOPT_SLIDER_CSTICK_SENS:
+        return PORT_MENU_ITEM_CTRL_CSTICK_SENS;
+    case MENUOPT_SLIDER_CSTICK_DEADZONE:
+        return PORT_MENU_ITEM_CTRL_CSTICK_DEADZONE;
+    case MENUOPT_GYRO_AIM:
+        return PORT_MENU_ITEM_CTRL_GYRO_AIM;
+    case MENUOPT_SLIDER_GYRO_SENS:
+        return PORT_MENU_ITEM_CTRL_GYRO_SENS;
     case MENUOPT_ONOFF_JOY_LEFT_X_INVERSION:
     case MENUOPT_ONOFF_JOY_LEFT_Y_INVERSION:
     case MENUOPT_ONOFF_JOY_LEFT_AXIS_INVERSION:
@@ -1902,6 +2296,9 @@ PortBottomMenuItemId ResolveActiveMenuItem(const char **outFallbackScreen)
                 return PORT_MENU_ITEM_CTRL_JOYPAD;
             if (target == SCR_DEFAULT_CONTROLS)
                 return PORT_MENU_ITEM_CTRL_DEFAULTS;
+        } else if (screen == SCR_CONTROLLER_JOYPADSETTINGS) {
+            if (target == SCR_3DS_AXIS_INVERT)
+                return PORT_MENU_ITEM_CTRL_AXIS_INVERT;
         } else if (screen == SCR_GAME) {
             if (target == SCR_LOADGAME)
                 return PORT_MENU_ITEM_GAME_LOAD;
@@ -2184,6 +2581,9 @@ void PortBottomUiResetForMenu()
     EnsureInitialized();
     g_uiState.diagActive = false;
     g_uiState.fullMapOverride = false;
+    g_uiState.overlayMode = PORT_BOTTOM_OVERLAY_NONE;
+    g_uiState.pendingSelectionValue = -1;
+    g_uiState.pressedPickerValue = -1;
     g_uiState.followPlayer = true;
     g_uiState.rotateWithCamera = true;
     g_uiState.mapRange = PORT_BOTTOM_MAP_DEFAULT_RANGE;
@@ -2295,6 +2695,7 @@ void PortBottomUiRender()
         g_uiState.inMenu = liveMenu;
         g_uiState.inGameplayScene = ComputeLiveGameplayFlag(liveMenu);
     }
+    PortBottomSanitizeOverlay(g_uiState);
 
     PortBottomUiView view = PortBottomResolveView(g_uiState);
     if (view != g_lastRenderedView) {
@@ -2344,7 +2745,12 @@ void PortBottomUiRender()
     PortBottomLayout layout;
     PortBottomGetLayout(view, g_uiState.diagCompiled, g_uiState.waypointActive, g_uiState.radioTunable, &layout);
 
-    if (view == PORT_BOTTOM_VIEW_MENU) {
+    const PortBottomOverlayMode activeOverlay = PortBottomResolveOverlay(g_uiState);
+    if (activeOverlay == PORT_BOTTOM_OVERLAY_WEAPONS && ped) {
+        DrawWeaponPickerOverlay(ped);
+    } else if (activeOverlay == PORT_BOTTOM_OVERLAY_RADIO && ped) {
+        DrawRadioPickerOverlay();
+    } else if (view == PORT_BOTTOM_VIEW_MENU) {
         DrawMenuDescriptionView(layout);
     } else if (view == PORT_BOTTOM_VIEW_FULL_MAP && ped) {
         DrawFullMapView(layout, ped);

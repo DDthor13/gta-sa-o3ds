@@ -26,6 +26,7 @@
 #include "../skeleton/skeleton.h"
 #include "Boat.h"
 #ifdef PLATFORM_3DS
+#include "command_parts_3ds.h"
 #include "fx_fill_3ds.h"
 #include "water_tuning_3ds.h"
 #include <math.h>
@@ -3192,7 +3193,7 @@ void CWaterLevel::RenderWaterFog()
 #ifdef PLATFORM_3DS
     Int32 alpha = m_WaterFogCol.alpha;
     volumeDensity = (1.0f - fWaterFogInsideFader) * volumeDensity;
-    const Int32 maxLayers = 4;
+    const Int32 maxLayers = PortRenderStereoActive() ? 2 : 4;
     if (volumeDensity > maxLayers)
     {
         float ratio = (float)volumeDensity / (float)maxLayers;

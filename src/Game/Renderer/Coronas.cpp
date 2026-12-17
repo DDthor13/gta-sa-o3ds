@@ -32,6 +32,7 @@
 #include "../Core/Pad.h"
 #include "../skeleton/skeleton.h"
 #ifdef PLATFORM_3DS
+#include "command_parts_3ds.h"
 #include "corona_batch_3ds.h"
 #include "lines_rate_3ds.h"
 #include "update_stage_3ds.h"
@@ -212,6 +213,7 @@ struct PortCoronaDrawItem
     unsigned char g;
     unsigned char b;
     short intensity16;
+    bool infinityDepth;
 };
 
 struct PortCoronaFlareItem
@@ -502,7 +504,9 @@ void CCoronas::Render()
                             if (drawnVisible)
                             {
 #ifdef PLATFORM_3DS
-                                if (aCoronas[Index].Identifier == SPECIALCORONA_SUNCORE)
+                                bool infinityDepth = (aCoronas[Index].Identifier == SPECIALCORONA_SUNCORE ||
+                                                      aCoronas[Index].Identifier == SPECIALCORONA_SUNCORONA);
+                                if (infinityDepth)
                                     drawnZ = rwFarClip * 0.99f;
 #endif
                                 float SizeY = aCoronas[Index].Size * drawnScaleY * FogEffect;
@@ -526,6 +530,7 @@ void CCoronas::Render()
                                     item.g = g;
                                     item.b = b;
                                     item.intensity16 = intensity16;
+                                    item.infinityDepth = infinityDepth;
                                     order3D[count3D] = (uint8)count3D;
                                     count3D++;
                                 }
@@ -576,27 +581,31 @@ void CCoronas::Render()
                             float Mult = aCoronas[Index].FadedIntensity * FlareFlicker[Index] * (1.0f / 65536.0f);
 
 #ifdef PLATFORM_3DS
-                            CColPoint colPoint;
-                            CEntity *pHitEntity;
-                            // All entries in a flare sequence share the same corona-to-camera ray.
-                            bool bFlareClear = !CWorld::ProcessLineOfSight(
-                                coronaCoords, camPos, colPoint, pHitEntity, false, true, true, false, false, false,
-                                false, true);
-                            bool bDrawSpectrum =
-                                (aCoronas[Index].FlareType == FLARETYPE_HEADLIGHTS &&
-                                 CWeather::HeadLightsSpectrum != 0.0f && CGame::currArea == AREA_MAIN_MAP);
-
-                            if (pFlareDef && (bFlareClear || bDrawSpectrum) && pFlareDef->Sprite)
+                            // Skip detached screen-plane lens flares during stereoscopic 3D rendering.
+                            if (!PortRenderStereoActive())
                             {
-                                PortCoronaFlareItem &flare = drawFlares[countFlares++];
-                                flare.flareDef = pFlareDef;
-                                flare.screenX = ShinyDudeScreen.x;
-                                flare.screenY = ShinyDudeScreen.y;
-                                flare.mult = Mult;
-                                flare.index = Index;
-                                flare.intensity16 = Intensity16;
-                                flare.bFlareClear = bFlareClear;
-                                flare.bDrawSpectrum = bDrawSpectrum;
+                                CColPoint colPoint;
+                                CEntity *pHitEntity;
+                                // All entries in a flare sequence share the same corona-to-camera ray.
+                                bool bFlareClear = !CWorld::ProcessLineOfSight(
+                                    coronaCoords, camPos, colPoint, pHitEntity, false, true, true, false, false, false,
+                                    false, true);
+                                bool bDrawSpectrum =
+                                    (aCoronas[Index].FlareType == FLARETYPE_HEADLIGHTS &&
+                                     CWeather::HeadLightsSpectrum != 0.0f && CGame::currArea == AREA_MAIN_MAP);
+
+                                if (pFlareDef && (bFlareClear || bDrawSpectrum) && pFlareDef->Sprite)
+                                {
+                                    PortCoronaFlareItem &flare = drawFlares[countFlares++];
+                                    flare.flareDef = pFlareDef;
+                                    flare.screenX = ShinyDudeScreen.x;
+                                    flare.screenY = ShinyDudeScreen.y;
+                                    flare.mult = Mult;
+                                    flare.index = Index;
+                                    flare.intensity16 = Intensity16;
+                                    flare.bFlareClear = bFlareClear;
+                                    flare.bDrawSpectrum = bDrawSpectrum;
+                                }
                             }
 #else
                             RwRenderStateSet(rwRENDERSTATEZTESTENABLE, (void *)FALSE);
@@ -683,13 +692,16 @@ void CCoronas::Render()
     }
 
 #ifdef PLATFORM_3DS
-    // Group additive 3D coronas by raster and emit 2D flares afterwards to minimize flushes.
+    // Group additive 3D coronas by infinity depth and raster to minimize flushes.
     for (Int32 i = 1; i < count3D; i++)
     {
         uint8 key = order3D[i];
+        bool keyInf = draw3D[key].infinityDepth;
         u_native keyRaster = (u_native)draw3D[key].raster;
         Int32 j = i - 1;
-        while (j >= 0 && (u_native)draw3D[order3D[j]].raster > keyRaster)
+        while (j >= 0 && (draw3D[order3D[j]].infinityDepth > keyInf ||
+                          (draw3D[order3D[j]].infinityDepth == keyInf &&
+                           (u_native)draw3D[order3D[j]].raster > keyRaster)))
         {
             order3D[j + 1] = order3D[j];
             j--;
@@ -697,12 +709,18 @@ void CCoronas::Render()
         order3D[j + 1] = key;
     }
 
+    bool currentInfinity = false;
     for (Int32 i = 0; i < count3D; i++)
     {
         const PortCoronaDrawItem &item = draw3D[order3D[i]];
         PortCoronaBatchActions actions = PortCoronaBatchTransition(batchState, item.raster, true);
-        if (actions.flush)
+        if (actions.flush || item.infinityDepth != currentInfinity)
             CSprite::FlushSpriteBuffer();
+        if (item.infinityDepth != currentInfinity)
+        {
+            PortRenderSetInfinityDepth(item.infinityDepth);
+            currentInfinity = item.infinityDepth;
+        }
         if (actions.setZTest)
             RwRenderStateSet(rwRENDERSTATEZTESTENABLE, actions.zTestValue ? (void *)TRUE : (void *)FALSE);
         if (actions.setRaster)
@@ -711,8 +729,13 @@ void CCoronas::Render()
                                                              item.g, item.b, item.intensity16, item.recipZ20, 0.0f,
                                                              255);
     }
+    if (currentInfinity)
+    {
+        CSprite::FlushSpriteBuffer();
+        PortRenderSetInfinityDepth(false);
+    }
 
-    if (countFlares > 0)
+    if (countFlares > 0 && !PortRenderStereoActive())
     {
         RwRaster *flareRaster = RwTextureGetRaster(gpCoronaTexture[CORONATYPE_SHINYSTAR]);
         PortCoronaBatchActions actions = PortCoronaBatchTransition(batchState, flareRaster, false);

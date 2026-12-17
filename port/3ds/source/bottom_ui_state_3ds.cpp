@@ -51,10 +51,15 @@ PortBottomAction HitToAction(PortBottomHitId id)
     case PORT_BOTTOM_HIT_WEAPON_PREV:
         return PORT_BOTTOM_ACT_WEAPON_PREV;
     case PORT_BOTTOM_HIT_WEAPON_NEXT:
-    case PORT_BOTTOM_HIT_WEAPON_ICON:
         return PORT_BOTTOM_ACT_WEAPON_NEXT;
+    case PORT_BOTTOM_HIT_WEAPON_ICON:
+    case PORT_BOTTOM_HIT_QUICK_WEAPONS:
+        return PORT_BOTTOM_ACT_OPEN_WEAPON_PICKER;
     case PORT_BOTTOM_HIT_RADIO_CARD:
-        return PORT_BOTTOM_ACT_RADIO_NEXT;
+    case PORT_BOTTOM_HIT_QUICK_RADIO:
+        return PORT_BOTTOM_ACT_OPEN_RADIO_PICKER;
+    case PORT_BOTTOM_HIT_PICKER_CLOSE:
+        return PORT_BOTTOM_ACT_CLOSE_PICKER;
     case PORT_BOTTOM_HIT_DIAG:
         return PORT_BOTTOM_ACT_OPEN_DIAG;
     case PORT_BOTTOM_HIT_DIAG_EXIT:
@@ -122,6 +127,16 @@ void PopulateWeaponSlot(PortBottomLayout *layout, int prevX0)
     layout->weaponIconRect = MakeRect(iconHitX0 + 6, 32, iconHitX1 - 6, 76);
 }
 
+void PopulateMapPickerPills(PortBottomLayout *layout, bool diagCompiled, bool radioTunable)
+{
+    // Place quick picker pills below the top-right diagnostic trigger when present.
+    const int pillY0 = diagCompiled ? 42 : 10;
+    const int pillY1 = pillY0 + 28;
+    if (radioTunable)
+        AddButton(layout, PORT_BOTTOM_HIT_QUICK_RADIO, 234, pillY0, 270, pillY1, true, true);
+    AddButton(layout, PORT_BOTTOM_HIT_QUICK_WEAPONS, 274, pillY0, 310, pillY1, true, true);
+}
+
 }  // namespace
 
 void PortBottomStateInit(PortBottomUiState &state, bool diagCompiled)
@@ -145,6 +160,12 @@ void PortBottomStateInit(PortBottomUiState &state, bool diagCompiled)
     state.pointerDown = false;
     state.pressedHit = PORT_BOTTOM_HIT_NONE;
     state.touchActionCounter = 0;
+    state.overlayMode = PORT_BOTTOM_OVERLAY_NONE;
+    state.pendingSelectionValue = -1;
+    state.carriedWeaponMask = 1u;
+    state.activeWeaponSlot = 0;
+    state.activeRadioStation = PORT_RADIO_STATION_OFF;
+    state.pressedPickerValue = -1;
 }
 
 int PortBottomClampScreenMode(int mode)
@@ -207,7 +228,14 @@ void PortBottomStateSetScreenMode(PortBottomUiState &state, int mode)
     if (state.screenMode != cleanMode) {
         state.screenMode = cleanMode;
         state.fullMapOverride = false;
+        if (state.overlayMode != PORT_BOTTOM_OVERLAY_NONE) {
+            state.overlayMode = PORT_BOTTOM_OVERLAY_NONE;
+            state.pendingSelectionValue = -1;
+            state.pressedPickerValue = -1;
+            state.touchActionCounter++;
+        }
     }
+    PortBottomSanitizeOverlay(state);
 }
 
 void PortBottomStateSetTopHudMode(PortBottomUiState &state, int mode)
@@ -234,6 +262,49 @@ PortBottomUiView PortBottomResolveView(const PortBottomUiState &state)
     if (state.screenMode == PORT_BOTTOM_MODE_PANORAMA)
         return PORT_BOTTOM_VIEW_PANORAMA;
     return PORT_BOTTOM_VIEW_GROVE_SPLIT;
+}
+
+PortBottomOverlayMode PortBottomResolveOverlay(const PortBottomUiState &state)
+{
+    const PortBottomUiView view = PortBottomResolveView(state);
+    if (!PortBottomViewHasMap(view))
+        return PORT_BOTTOM_OVERLAY_NONE;
+    if (state.overlayMode == PORT_BOTTOM_OVERLAY_RADIO)
+        return state.radioTunable ? PORT_BOTTOM_OVERLAY_RADIO : PORT_BOTTOM_OVERLAY_NONE;
+    if (state.overlayMode == PORT_BOTTOM_OVERLAY_WEAPONS)
+        return PORT_BOTTOM_OVERLAY_WEAPONS;
+    return PORT_BOTTOM_OVERLAY_NONE;
+}
+
+void PortBottomSanitizeOverlay(PortBottomUiState &state)
+{
+    const PortBottomOverlayMode resolved = PortBottomResolveOverlay(state);
+    if (state.overlayMode != resolved) {
+        state.overlayMode = resolved;
+        state.pendingSelectionValue = -1;
+        state.pressedPickerValue = -1;
+        state.touchActionCounter++;
+        if (state.pointerDown &&
+            (state.pressedHit == PORT_BOTTOM_HIT_PICKER_TILE || state.pressedHit == PORT_BOTTOM_HIT_PICKER_CLOSE)) {
+            PortBottomTouchCancel(state);
+        }
+    }
+}
+
+bool PortBottomBuildActivePickerLayout(const PortBottomUiState &state, PortBottomPickerLayout *outLayout)
+{
+    if (!outLayout)
+        return false;
+    const PortBottomOverlayMode overlay = PortBottomResolveOverlay(state);
+    if (overlay == PORT_BOTTOM_OVERLAY_WEAPONS) {
+        PortBottomBuildWeaponPickerLayout(state.carriedWeaponMask, state.activeWeaponSlot, outLayout);
+        return true;
+    }
+    if (overlay == PORT_BOTTOM_OVERLAY_RADIO) {
+        PortBottomBuildRadioPickerLayout(state.activeRadioStation, outLayout);
+        return true;
+    }
+    return false;
 }
 
 bool PortBottomViewHasMap(PortBottomUiView view)
@@ -312,7 +383,8 @@ void PortBottomGetLayout(PortBottomUiView view, bool diagCompiled, bool waypoint
         outLayout->mapViewport = MakeRect(0, 0, PORT_BOTTOM_SCREEN_WIDTH, PORT_BOTTOM_SCREEN_HEIGHT);
         outLayout->districtX = 15;
         outLayout->districtY = 11;
-        outLayout->districtMaxWidth = diagCompiled ? 230 : 286;
+        const int rightLimit = radioTunable ? 230 : (diagCompiled ? 253 : 270);
+        outLayout->districtMaxWidth = rightLimit - outLayout->districtX - 8;
         outLayout->rangeX = 15;
         outLayout->rangeY = 32;
         outLayout->rangeRightAlign = false;
@@ -329,6 +401,7 @@ void PortBottomGetLayout(PortBottomUiView view, bool diagCompiled, bool waypoint
         }
         if (diagCompiled)
             AddButton(outLayout, PORT_BOTTOM_HIT_DIAG, 257, 10, 309, 38, true, true);
+        PopulateMapPickerPills(outLayout, diagCompiled, radioTunable);
         return;
     }
 
@@ -393,6 +466,7 @@ void PortBottomGetLayout(PortBottomUiView view, bool diagCompiled, bool waypoint
         AddButton(outLayout, PORT_BOTTOM_HIT_FULL_TOGGLE, 224, 208, PORT_BOTTOM_SCREEN_WIDTH, 240, false, true);
         if (diagCompiled)
             AddButton(outLayout, PORT_BOTTOM_HIT_DIAG, 257, 10, 309, 38, true, true);
+        PopulateMapPickerPills(outLayout, diagCompiled, radioTunable);
         return;
     }
 
@@ -430,6 +504,31 @@ bool PortBottomFindButtonRect(const PortBottomLayout &layout, PortBottomHitId id
         }
     }
     return false;
+}
+
+bool PortBottomComputeMapPickerClearance(const PortBottomLayout &layout, PortBottomRect *outRect)
+{
+    PortBottomRect wpnRect;
+    PortBottomRect radRect;
+    const bool hasWpn = PortBottomFindButtonRect(layout, PORT_BOTTOM_HIT_QUICK_WEAPONS, &wpnRect);
+    const bool hasRad = PortBottomFindButtonRect(layout, PORT_BOTTOM_HIT_QUICK_RADIO, &radRect);
+    if (!hasWpn && !hasRad)
+        return false;
+
+    PortBottomRect combined = hasWpn ? wpnRect : radRect;
+    if (hasWpn && hasRad) {
+        if (radRect.x0 < combined.x0)
+            combined.x0 = radRect.x0;
+        if (radRect.y0 < combined.y0)
+            combined.y0 = radRect.y0;
+        if (radRect.x1 > combined.x1)
+            combined.x1 = radRect.x1;
+        if (radRect.y1 > combined.y1)
+            combined.y1 = radRect.y1;
+    }
+    if (outRect)
+        *outRect = combined;
+    return true;
 }
 
 void PortBottomSetLiveOrigin(PortBottomUiState &state, float worldX, float worldY)
@@ -508,6 +607,7 @@ void PortBottomTouchDown(PortBottomUiState &state, int x, int y, float sinHeadin
     (void)sinHeading;
     (void)cosHeading;
     PortBottomTouchCancel(state);
+    PortBottomSanitizeOverlay(state);
 
     if (state.diagCompiled && PortBottomWantsDiagConsole(state)) {
         if (state.gameplayStarted && PortBottomRectContains(PortBottomDiagExitRect(), x, y)) {
@@ -519,6 +619,35 @@ void PortBottomTouchDown(PortBottomUiState &state, int x, int y, float sinHeadin
             state.lastY = y;
             state.touchActionCounter++;
         }
+        return;
+    }
+
+    PortBottomPickerLayout picker;
+    if (PortBottomBuildActivePickerLayout(state, &picker)) {
+        int hitValue = -1;
+        const PortBottomPickerHitKind pHit = PortBottomHitTestPicker(picker, x, y, &hitValue);
+        if (pHit == PORT_BOTTOM_PICKER_HIT_TILE) {
+            state.pointerDown = true;
+            state.pressedHit = PORT_BOTTOM_HIT_PICKER_TILE;
+            state.pressedPickerValue = hitValue;
+            state.startX = x;
+            state.startY = y;
+            state.lastX = x;
+            state.lastY = y;
+            state.draggingMap = false;
+            state.touchActionCounter++;
+        } else if (pHit == PORT_BOTTOM_PICKER_HIT_CLOSE) {
+            state.pointerDown = true;
+            state.pressedHit = PORT_BOTTOM_HIT_PICKER_CLOSE;
+            state.pressedPickerValue = -1;
+            state.startX = x;
+            state.startY = y;
+            state.lastX = x;
+            state.lastY = y;
+            state.draggingMap = false;
+            state.touchActionCounter++;
+        }
+        // Isolate all touch input to the active overlay so map taps never bleed through.
         return;
     }
 
@@ -541,8 +670,16 @@ void PortBottomTouchMove(PortBottomUiState &state, int x, int y, float sinHeadin
 {
     (void)sinHeading;
     (void)cosHeading;
+    PortBottomSanitizeOverlay(state);
     if (!state.pointerDown)
         return;
+
+    if (PortBottomResolveOverlay(state) != PORT_BOTTOM_OVERLAY_NONE) {
+        state.lastX = x;
+        state.lastY = y;
+        state.touchActionCounter++;
+        return;
+    }
 
     if (state.pressedHit == PORT_BOTTOM_HIT_MAP_VIEWPORT) {
         bool wasDragging = state.draggingMap;
@@ -575,13 +712,15 @@ void PortBottomTouchMove(PortBottomUiState &state, int x, int y, float sinHeadin
 
 PortBottomAction PortBottomTouchUp(PortBottomUiState &state, int x, int y)
 {
+    PortBottomSanitizeOverlay(state);
     if (!state.pointerDown)
         return PORT_BOTTOM_ACT_NONE;
 
-    PortBottomHitId hit = state.pressedHit;
-    bool wasDrag = state.draggingMap;
-    int dx = x - state.startX;
-    int dy = y - state.startY;
+    const PortBottomHitId hit = state.pressedHit;
+    const int pressedVal = state.pressedPickerValue;
+    const bool wasDrag = state.draggingMap;
+    const int dx = x - state.startX;
+    const int dy = y - state.startY;
     PortBottomTouchCancel(state);
 
     if (hit == PORT_BOTTOM_HIT_DIAG_EXIT) {
@@ -592,6 +731,27 @@ PortBottomAction PortBottomTouchUp(PortBottomUiState &state, int x, int y)
         }
         return PORT_BOTTOM_ACT_NONE;
     }
+
+    if (hit == PORT_BOTTOM_HIT_PICKER_TILE || hit == PORT_BOTTOM_HIT_PICKER_CLOSE) {
+        PortBottomPickerLayout picker;
+        if (!PortBottomBuildActivePickerLayout(state, &picker))
+            return PORT_BOTTOM_ACT_NONE;
+        int releasedVal = -1;
+        const PortBottomPickerHitKind pHit = PortBottomHitTestPicker(picker, x, y, &releasedVal);
+        if (hit == PORT_BOTTOM_HIT_PICKER_CLOSE)
+            return (pHit == PORT_BOTTOM_PICKER_HIT_CLOSE) ? PORT_BOTTOM_ACT_CLOSE_PICKER : PORT_BOTTOM_ACT_NONE;
+        if (pHit == PORT_BOTTOM_PICKER_HIT_TILE && releasedVal == pressedVal && releasedVal >= 0) {
+            state.pendingSelectionValue = releasedVal;
+            if (picker.mode == PORT_BOTTOM_OVERLAY_WEAPONS)
+                return PORT_BOTTOM_ACT_SELECT_WEAPON_SLOT;
+            if (picker.mode == PORT_BOTTOM_OVERLAY_RADIO)
+                return PORT_BOTTOM_ACT_SELECT_RADIO_STATION;
+        }
+        return PORT_BOTTOM_ACT_NONE;
+    }
+
+    if (PortBottomResolveOverlay(state) != PORT_BOTTOM_OVERLAY_NONE)
+        return PORT_BOTTOM_ACT_NONE;
 
     PortBottomUiView view = PortBottomResolveView(state);
     PortBottomHitId releasedHit =
@@ -619,6 +779,7 @@ void PortBottomTouchCancel(PortBottomUiState &state)
         state.touchActionCounter++;
     state.pointerDown = false;
     state.pressedHit = PORT_BOTTOM_HIT_NONE;
+    state.pressedPickerValue = -1;
     state.draggingMap = false;
 }
 
@@ -641,6 +802,9 @@ bool PortBottomApplyStateAction(PortBottomUiState &state, PortBottomAction actio
     case PORT_BOTTOM_ACT_TOGGLE_FULL:
         if (state.screenMode == PORT_BOTTOM_MODE_GROVE_SPLIT || state.screenMode == PORT_BOTTOM_MODE_PANORAMA) {
             state.fullMapOverride = !state.fullMapOverride;
+            state.overlayMode = PORT_BOTTOM_OVERLAY_NONE;
+            state.pendingSelectionValue = -1;
+            state.pressedPickerValue = -1;
             state.touchActionCounter++;
             return true;
         }
@@ -648,6 +812,9 @@ bool PortBottomApplyStateAction(PortBottomUiState &state, PortBottomAction actio
     case PORT_BOTTOM_ACT_OPEN_DIAG:
         if (state.diagCompiled) {
             state.diagActive = true;
+            state.overlayMode = PORT_BOTTOM_OVERLAY_NONE;
+            state.pendingSelectionValue = -1;
+            state.pressedPickerValue = -1;
             state.touchActionCounter++;
             return true;
         }
@@ -656,6 +823,57 @@ bool PortBottomApplyStateAction(PortBottomUiState &state, PortBottomAction actio
         state.diagActive = false;
         state.touchActionCounter++;
         return true;
+    case PORT_BOTTOM_ACT_OPEN_WEAPON_PICKER:
+        if (PortBottomViewHasMap(PortBottomResolveView(state))) {
+            state.overlayMode = PORT_BOTTOM_OVERLAY_WEAPONS;
+            state.pendingSelectionValue = -1;
+            state.pressedPickerValue = -1;
+            state.touchActionCounter++;
+            return true;
+        }
+        return false;
+    case PORT_BOTTOM_ACT_OPEN_RADIO_PICKER:
+        if (PortBottomViewHasMap(PortBottomResolveView(state)) && state.radioTunable) {
+            state.overlayMode = PORT_BOTTOM_OVERLAY_RADIO;
+            state.pendingSelectionValue = -1;
+            state.pressedPickerValue = -1;
+            state.touchActionCounter++;
+            return true;
+        }
+        return false;
+    case PORT_BOTTOM_ACT_CLOSE_PICKER:
+        if (state.overlayMode != PORT_BOTTOM_OVERLAY_NONE) {
+            state.overlayMode = PORT_BOTTOM_OVERLAY_NONE;
+            state.pendingSelectionValue = -1;
+            state.pressedPickerValue = -1;
+            state.touchActionCounter++;
+            return true;
+        }
+        return false;
+    case PORT_BOTTOM_ACT_SELECT_WEAPON_SLOT: {
+        const int slot = state.pendingSelectionValue;
+        const uint16_t mask = (uint16_t)((state.carriedWeaponMask | 1u) & 0x1FFFu);
+        if (PortBottomResolveOverlay(state) == PORT_BOTTOM_OVERLAY_WEAPONS && slot >= 0 &&
+            slot < PORT_BOTTOM_WEAPON_SLOT_COUNT && (mask & (uint16_t)(1u << slot)) != 0) {
+            state.overlayMode = PORT_BOTTOM_OVERLAY_NONE;
+            state.pressedPickerValue = -1;
+            state.touchActionCounter++;
+            return true;
+        }
+        return false;
+    }
+    case PORT_BOTTOM_ACT_SELECT_RADIO_STATION: {
+        const int station = state.pendingSelectionValue;
+        if (PortBottomResolveOverlay(state) == PORT_BOTTOM_OVERLAY_RADIO && state.radioTunable &&
+            PortBottomIsValidRadioPickerStation(station)) {
+            state.activeRadioStation = station;
+            state.overlayMode = PORT_BOTTOM_OVERLAY_NONE;
+            state.pressedPickerValue = -1;
+            state.touchActionCounter++;
+            return true;
+        }
+        return false;
+    }
     default:
         return false;
     }
@@ -728,7 +946,10 @@ bool PortBottomFingerprintEqual(const PortBottomRenderFingerprint &a, const Port
            a.updateProgress == b.updateProgress && a.updateTextHash == b.updateTextHash &&
            a.aircraftTelemetryMode == b.aircraftTelemetryMode && a.altitudeQ == b.altitudeQ &&
            a.pitchQ == b.pitchQ && a.rollQ == b.rollQ && a.airspeedQ == b.airspeedQ &&
-           a.landingGearState == b.landingGearState;
+           a.landingGearState == b.landingGearState && a.overlayMode == b.overlayMode &&
+           a.carriedWeaponMask == b.carriedWeaponMask && a.activeWeaponSlot == b.activeWeaponSlot &&
+           a.activeRadioStation == b.activeRadioStation && a.pressedPickerValue == b.pressedPickerValue &&
+           a.weaponInventoryHash == b.weaponInventoryHash && a.radioTunable == b.radioTunable;
 }
 
 bool PortBottomShouldRender(PortBottomThrottleState &throttle, bool stereoActive,
@@ -740,8 +961,8 @@ bool PortBottomShouldRender(PortBottomThrottleState &throttle, bool stereoActive
         return true;
     }
 
-    // Static menu and idle views skip periodic refreshes until state actually changes.
-    const bool hasMap = PortBottomViewHasMap(view);
+    // Static menu, idle, and full-screen picker overlays refresh only on state changes.
+    const bool hasMap = PortBottomViewHasMap(view) && fp.overlayMode == PORT_BOTTOM_OVERLAY_NONE;
     const int idleLimit = hasMap ? (stereoActive ? PORT_BOTTOM_STEREO_IDLE_FRAMES : PORT_BOTTOM_2D_MAP_IDLE_FRAMES) : 0;
     const bool idleExpired = (idleLimit > 0) && (throttle.idleCounter >= idleLimit);
 
@@ -1079,7 +1300,7 @@ void PortBottomDescribeMenuOption(PortBottomMenuItemId itemId, bool inMainMenu, 
     case PORT_MENU_ITEM_OPT_CONTROLS:
         outDesc->screenTitle = "OPTIONS";
         outDesc->optionTitle = "CONTROLLER SETUP";
-        outDesc->body = "Inspect fixed New 3DS controls and configure Circle Pad and C-Stick axis inversions.";
+        outDesc->body = "Inspect fixed New 3DS controls and tune C-Stick response, Gyro Aim, and axis inversions.";
         break;
     case PORT_MENU_ITEM_OPT_AUDIO:
         outDesc->screenTitle = "OPTIONS";
@@ -1089,7 +1310,7 @@ void PortBottomDescribeMenuOption(PortBottomMenuItemId itemId, bool inMainMenu, 
     case PORT_MENU_ITEM_OPT_DISPLAY:
         outDesc->screenTitle = "OPTIONS";
         outDesc->optionTitle = "DISPLAY & HUD";
-        outDesc->body = "Adjust top and bottom brightness, bottom screen layout, top HUD, radar, HUD mode, subtitles, and map legend.";
+        outDesc->body = "Adjust top and bottom brightness, bottom screen layout, top HUD, radar, HUD mode, subtitles, map legend, and gallery photos.";
         break;
     case PORT_MENU_ITEM_OPT_GRAPHICS:
         outDesc->screenTitle = "OPTIONS";
@@ -1142,10 +1363,15 @@ void PortBottomDescribeMenuOption(PortBottomMenuItemId itemId, bool inMainMenu, 
         outDesc->optionTitle = "SUBTITLES";
         outDesc->body = "Displays spoken dialogue and cutscene subtitles along the bottom of the top screen.";
         break;
+    case PORT_MENU_ITEM_DISPLAY_GALLERY:
+        outDesc->screenTitle = "DISPLAY & HUD";
+        outDesc->optionTitle = "STORE GALLERY PHOTOS";
+        outDesc->body = "Saves photos snapped with the in-game Camera to /3ds/gtasa/user/Gallery as 400x240 JPEG files. Default: On.";
+        break;
     case PORT_MENU_ITEM_DISPLAY_DEFAULTS:
         outDesc->screenTitle = "DISPLAY & HUD";
         outDesc->optionTitle = "RESTORE DEFAULTS";
-        outDesc->body = "Resets top and bottom brightness, bottom screen, top HUD, radar, HUD mode, subtitles, and map legend to defaults.";
+        outDesc->body = "Resets brightness, bottom screen, top HUD, radar, HUD mode, subtitles, map legend, and gallery photos to defaults.";
         break;
     case PORT_MENU_ITEM_ADV_DRAW_DISTANCE:
         outDesc->screenTitle = "GRAPHICS";
@@ -1185,7 +1411,8 @@ void PortBottomDescribeMenuOption(PortBottomMenuItemId itemId, bool inMainMenu, 
     case PORT_MENU_ITEM_VFX_BLOOM:
         outDesc->screenTitle = "ADVANCED EFFECTS";
         outDesc->optionTitle = "BLOOM / RADIOSITY";
-        outDesc->body = "Adds soft glow and warm sunny radiosity highlights over bright scenes in 2D and Stereoscopic 3D. Default: On.";
+        outDesc->body = "Adds soft glow and warm sunny radiosity highlights over bright scenes. Disabled in Stereoscopic 3D to avoid stereo ghosting and save frame time. Default: On.";
+        outDesc->badges = PORT_MENU_BADGE_2D_ONLY;
         break;
     case PORT_MENU_ITEM_VFX_PLAYER_SHADOW:
         outDesc->screenTitle = "ADVANCED EFFECTS";
@@ -1202,26 +1429,25 @@ void PortBottomDescribeMenuOption(PortBottomMenuItemId itemId, bool inMainMenu, 
     case PORT_MENU_ITEM_VFX_STENCIL_SHADOWS:
         outDesc->screenTitle = "ADVANCED EFFECTS";
         outDesc->optionTitle = "STENCIL SHADOWS";
-        outDesc->body = "Casts dynamic volume shadows from nearby vehicles and buildings. Heavy GPU cost; intended for 20 FPS mode. Skipped automatically in Stereoscopic 3D. Default: Off.";
+        outDesc->body = "Casts dynamic volume shadows from nearby vehicles and buildings. Heavy GPU cost; can drop below 30 FPS in dense traffic, best with 20 FPS mode. Skipped automatically in Stereoscopic 3D. Default: Off.";
         outDesc->badges = PORT_MENU_BADGE_20FPS | PORT_MENU_BADGE_2D_ONLY;
         break;
     case PORT_MENU_ITEM_VFX_WORLD_REFLECTIONS:
         outDesc->screenTitle = "ADVANCED EFFECTS";
         outDesc->optionTitle = "WORLD REFLECTIONS";
-        outDesc->body = "Draws environment-mapped chrome and glass reflections on buildings and props. Disabled in Stereoscopic 3D. Default: On.";
+        outDesc->body = "Draws environment-mapped chrome and glass reflections on vehicles, buildings, and props. Disabled in Stereoscopic 3D. Default: On.";
         outDesc->badges = PORT_MENU_BADGE_2D_ONLY;
         break;
     case PORT_MENU_ITEM_VFX_HQ_TEXTURES:
         outDesc->screenTitle = "ADVANCED EFFECTS";
         outDesc->optionTitle = "HQ VEHICLE / FX TEX";
-        outDesc->body = "Loads vehicle and particle TXDs in full 32-bit RGBA8 quality for cleaner lights and effects, using extra RAM. Default: Off.";
+        outDesc->body = "Upgrades transparent vehicle and particle textures to 32-bit RGBA8 for smoother lights and effects while keeping opaque textures compressed (~2.5 MiB extra RAM). Default: Off.";
         outDesc->badges = PORT_MENU_BADGE_RESTART;
         break;
     case PORT_MENU_ITEM_VFX_GPU_SKINNING:
         outDesc->screenTitle = "ADVANCED EFFECTS";
         outDesc->optionTitle = "GPU SKINNING";
-        outDesc->body = "Runs 4-bone character mesh animation on the PICA200 vertex shader instead of Core 2 CPU. Uses CPU in Stereoscopic 3D. Default: On.";
-        outDesc->badges = PORT_MENU_BADGE_2D_ONLY;
+        outDesc->body = "Runs 4-bone character mesh animation on the PICA200 vertex shader instead of Core 2 CPU in both 2D and Stereoscopic 3D. Default: On.";
         break;
     case PORT_MENU_ITEM_VFX_BOTTOM_SCREEN:
         outDesc->screenTitle = "DISPLAY & HUD";
@@ -1236,7 +1462,7 @@ void PortBottomDescribeMenuOption(PortBottomMenuItemId itemId, bool inMainMenu, 
     case PORT_MENU_ITEM_VFX_TOP_2D_MODE:
         outDesc->screenTitle = "GRAPHICS";
         outDesc->optionTitle = "TOP 2D MODE";
-        outDesc->body = "Top-screen 2D mode: native 400x240, 2x AA supersampling, or 800x240 wide LCD. 2x AA increases GPU load and slows heavy scenes compared to 400x240 and 800x240. Reverts to 400x240 in 3D.";
+        outDesc->body = "Top-screen 2D mode: 400x240, 2x AA (480x400), or 800x240 wide LCD. Both 2x AA and 800x240 draw 2x pixels (+887 KiB VRAM) at equal GPU cost; 800x240 is sharpest. Reverts to 400x240 in 3D.";
         outDesc->badges = PORT_MENU_BADGE_2D_ONLY;
         break;
     case PORT_MENU_ITEM_AUDIO_MUSIC_VOL:
@@ -1277,12 +1503,12 @@ void PortBottomDescribeMenuOption(PortBottomMenuItemId itemId, bool inMainMenu, 
     case PORT_MENU_ITEM_CTRL_JOYPAD:
         outDesc->screenTitle = "CONTROLLER SETUP";
         outDesc->optionTitle = "JOYPAD SETTINGS";
-        outDesc->body = "Configure Circle Pad and C-Stick horizontal, vertical, and flight axis inversions.";
+        outDesc->body = "Tune C-Stick sensitivity and deadzone, enable Gyro Aim, and configure Circle Pad or C-Stick axis inversions.";
         break;
     case PORT_MENU_ITEM_CTRL_DEFAULTS:
         outDesc->screenTitle = "CONTROLLER SETUP";
         outDesc->optionTitle = "RESTORE DEFAULTS";
-        outDesc->body = "Resets joypad axis inversion settings back to their defaults.";
+        outDesc->body = "Resets C-Stick sensitivity, deadzone, Gyro Aim, and joypad axis inversions back to defaults.";
         break;
     case PORT_MENU_ITEM_CTRL_REDEFINE_FOOT:
         outDesc->screenTitle = "VIEW CONTROLS";
@@ -1299,8 +1525,33 @@ void PortBottomDescribeMenuOption(PortBottomMenuItemId itemId, bool inMainMenu, 
         outDesc->optionTitle = "FIXED 3DS LAYOUT";
         outDesc->body = "Control bindings follow a fixed PlayStation-style New 3DS layout and are read-only. Scroll with D-Pad or Circle Pad.";
         break;
-    case PORT_MENU_ITEM_CTRL_JOY_INVERT:
+    case PORT_MENU_ITEM_CTRL_CSTICK_SENS:
         outDesc->screenTitle = "JOYPAD SETTINGS";
+        outDesc->optionTitle = "C-STICK SENSITIVITY";
+        outDesc->body = "Scales New 3DS C-Stick camera and aiming speed from 50% to 200%. Default: 100%.";
+        break;
+    case PORT_MENU_ITEM_CTRL_CSTICK_DEADZONE:
+        outDesc->screenTitle = "JOYPAD SETTINGS";
+        outDesc->optionTitle = "C-STICK DEADZONE";
+        outDesc->body = "Sets the circular C-Stick center deadzone (5% to 40%) with smooth rescaling from zero to remove edge jumpiness. Default: 15%.";
+        break;
+    case PORT_MENU_ITEM_CTRL_GYRO_AIM:
+        outDesc->screenTitle = "JOYPAD SETTINGS";
+        outDesc->optionTitle = "GYRO AIM";
+        outDesc->body = "Uses the New 3DS gyroscope for fine aiming during free-aim, sniper, rocket, camera, or turret view. Sensor powers off outside gameplay. Default: Off.";
+        break;
+    case PORT_MENU_ITEM_CTRL_GYRO_SENS:
+        outDesc->screenTitle = "JOYPAD SETTINGS";
+        outDesc->optionTitle = "GYRO SENSITIVITY";
+        outDesc->body = "Adjusts gyroscope aiming responsiveness from 1 to 10, automatically scaled with sniper and camera zoom. Default: 5.";
+        break;
+    case PORT_MENU_ITEM_CTRL_AXIS_INVERT:
+        outDesc->screenTitle = "JOYPAD SETTINGS";
+        outDesc->optionTitle = "AXIS INVERSIONS";
+        outDesc->body = "Configure Circle Pad and C-Stick horizontal, vertical, and flight pitch axis inversions.";
+        break;
+    case PORT_MENU_ITEM_CTRL_JOY_INVERT:
+        outDesc->screenTitle = "AXIS INVERSIONS";
         outDesc->optionTitle = "AXIS INVERSION";
         outDesc->body = "Inverts the selected Circle Pad or C-Stick horizontal, vertical, or flight pitch axis.";
         break;

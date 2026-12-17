@@ -73,6 +73,8 @@
 #include "../Core/ModelIds.h"
 #include "../Control/replay.h"
 #ifdef PLATFORM_3DS
+#include "../FrontEnd/Frontend.h"
+#include "gyro_3ds.h"
 #include "update_stage_3ds.h"
 #include "special_stick_3ds.h"
 #include "vehicle_batch_3ds.h"
@@ -7507,6 +7509,20 @@ void CAutomobile::TankControl()
                     -TANK_ROTATE_RATE * CTimer::GetTimeStep() * pPad->GetCarGunLeftRight() / PAD_STICK_RANGE;
                 GunElevation += TANK_ELEVATE_RATE * CTimer::GetTimeStep() *
                                 pPad->GetCarGunUpDown() / PAD_STICK_RANGE;
+#ifdef PLATFORM_3DS
+                if (!CPad::GetPad(0)->DisablePlayerControls && !pPad->DisablePlayerControls)
+                {
+                    float gyroYaw = 0.0f;
+                    float gyroPitch = 0.0f;
+                    const bool invertX = FrontEndMenuManager.m_PrefsJoyRightXInvert;
+                    const bool invertY = (FrontEndMenuManager.m_PrefsJoyRightYInvert != (CPad::bInvertLook4Pad != 0));
+                    if (PortGyroConsumeTurretDelta(invertX, invertY, &gyroYaw, &gyroPitch))
+                    {
+                        GunOrientation += gyroYaw;
+                        GunElevation += gyroPitch;
+                    }
+                }
+#endif
             }
 
             if (GunOrientation < -PI)

@@ -78,6 +78,7 @@
 #include "Vehicles/Heli.h"
 #include "Vehicles/Planes.h"
 #include "Vehicles/Vehicle.h"
+#include "Weapons/Weapon.h"
 #include "skeleton/skeleton.h"
 
 namespace {
@@ -2065,6 +2066,11 @@ void TestInputCommandUpdate()
             break;
         case PORT3DS_SCRIPT_END_MISSION:
             TestInputEndMission();
+            break;
+        case PORT3DS_SCRIPT_PHOTO:
+            CWeapon::ms_bTakePhoto = true;
+            PortDiagEvent("test input: photo",
+                          FrontEndMenuManager.m_PrefsSavePhotosToGallery ? "gallery=on" : "gallery=off");
             break;
         case PORT3DS_SCRIPT_OPAQUE_SORT: {
             bool enabled = step.args[0] != 0;

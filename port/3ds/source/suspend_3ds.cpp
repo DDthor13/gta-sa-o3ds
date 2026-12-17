@@ -1,4 +1,5 @@
 #include "suspend_3ds.h"
+#include "gyro_3ds.h"
 
 #ifdef __3DS__
 #include <3ds.h>
@@ -77,6 +78,7 @@ void HandleSuspend(bool isHomeSuspend)
     PortPlayerCacheSuspend();
     PortUpdateSuspend();
     PortGammaSuspend();
+    PortGyroSuspend();
 #ifdef __3DS__
     char detail[64];
     snprintf(detail, sizeof(detail), "home=%d elapsed=%lums", isHomeSuspend ? 1 : 0,
@@ -89,8 +91,11 @@ void HandleSuspend(bool isHomeSuspend)
 // Release any paused workers cleanly on exit without triggering resume work.
 void HandleExit()
 {
+    const bool firstExit = !__atomic_load_n(&exiting, __ATOMIC_ACQUIRE);
     __atomic_store_n(&exiting, true, __ATOMIC_RELEASE);
     __atomic_store_n(&resumePending, false, __ATOMIC_RELEASE);
+    if (firstExit)
+        PortGyroSuspend();
     if (workersPaused) {
         workersPaused = false;
         ResumeWorkers();
@@ -188,6 +193,7 @@ bool PortSuspendOnResumeFrame()
     }
     PortRenderOnResumeFrame();
     PortGammaOnResumeFrame();
+    PortGyroOnResumeFrame();
 #ifdef __3DS__
     PortDiagEvent("suspend", "resumed");
 #endif

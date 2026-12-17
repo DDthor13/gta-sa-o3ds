@@ -10,8 +10,10 @@
 #include "diagnostics_3ds.h"
 #include "diagnostics_screen_3ds.h"
 #include "frame_limit_3ds.h"
+#include "fx_fill_3ds.h"
 #include "gamma_3ds.h"
 #include "gpu_release_3ds.h"
+#include "gyro_3ds.h"
 #include "render_stage_3ds.h"
 #include "skin_3ds.h"
 #include "skin_jobs_3ds.h"
@@ -20,14 +22,19 @@
 #include "stream_counters_3ds.h"
 #include "suspend_3ds.h"
 #include "texcache_reader_3ds.h"
+#include "vehicle_lod_3ds.h"
 #include "vfx_settings_3ds.h"
 #include "skeleton/skeleton.h"
+
+void PortGrassReachSetStereo(bool active);
+void PortVfxSetStereoActive(bool active);
 
 extern "C" {
 #include "shaders_shbin.h"
 #include "skin_shaders_shbin.h"
 RwDevice *_rwDeviceGetHandle(void);
 Result __real_GX_ProcessCommandList(u32 *buffer, u32 size, u8 flags);
+bool PortC3dGrowGxQueue(unsigned int newMaxEntries);
 extern u32 __ctru_linear_heap;
 extern u32 __ctru_linear_heap_size;
 }
@@ -145,11 +152,37 @@ u64 paceExitTick;
 u32 paceExitVBlank;
 u64 prevPaceExitTick;
 float prevFrameActiveCpuMs;
+float prevFrameGpuStartMs;
 float prevFrameEndMs;
 bool hasPrevFrameEndMs;
 float lastCompletedFrameMs;
 bool hasCompletedFrameTiming;
 float commandPeak;
+
+void SyncStereoSubsystems(bool active)
+{
+    PortVehicleLodSetStereo(active);
+    PortGrassReachSetStereo(active);
+    PortVfxSetStereoActive(active);
+    PortFxFillSetStereoActive(active);
+}
+
+void InvalidateStereo2DState()
+{
+    InvalidateNativeState(mainContext);
+    mainContext.direct.stageValid = 0;
+    mainContext.direct.bufferValid = false;
+    mainContext.direct.componentsValid = false;
+    mainContext.direct.boolsPending = true;
+    mainContext.direct.cachePending = true;
+    mainContext.direct.farDirty = true;
+    mainContext.direct.units = 0xff;
+    mainContext.objectValid = false;
+    mainContext.passUniforms = true;
+    mainContext.activeProgram = PROGRAM_NONE;
+    mainContext.projectionProgram = PROGRAM_NONE;
+    C3D_BoolUnifsDirty[GPU_VERTEX_SHADER] = true;
+}
 
 void DrainPendingRenderTargetDeletes()
 {
@@ -180,6 +213,7 @@ void ReleaseTopTargets()
         C3D_RenderTargetSetOutput(NULL, GFX_TOP, GFX_RIGHT, 0);
         gfxSet3D(false);
         stereoOutputActive = false;
+        SyncStereoSubsystems(false);
     }
     // Delete shared-depth right-eye render target before freeing primary topTarget
     if (topTargetRight) {
@@ -293,6 +327,7 @@ bool InitializeGraphics()
         gfxExit();
         return false;
     }
+    PortC3dGrowGxQueue(128);
     if (!CreateWhiteTexture()) {
         PortGammaStop();
         C3D_Fini();
@@ -397,6 +432,7 @@ bool InitializeGraphics()
     FindWorldUniforms();
     im2dDepthParamsUniform = shaderInstanceGetUniformLocation(im2dProgram.vertexShader, "im2dDepthParams");
     if (shaderInstanceGetUniformLocation(im2dProgram.vertexShader, "stereoParams") != worldUniforms.stereoParams ||
+        shaderInstanceGetUniformLocation(im2dProgram.vertexShader, "stereoInfinity") != worldUniforms.stereoInfinity ||
         im2dDepthParamsUniform < 0)
         PortDiagFailure("renderer init", "im2d shader uniform mismatch", 0);
 #ifdef GTASA_3DS_TEST_HARNESS
@@ -532,6 +568,7 @@ bool InitializeGraphics()
     fpsWindowFrames = 0;
     currentFps = 0.0f;
     stereoOutputActive = false;
+    SyncStereoSubsystems(false);
     frameStereoActive = false;
     framePaced = false;
     paceExitTick = 0;
@@ -539,6 +576,7 @@ bool InitializeGraphics()
     prevPaceExitTick = 0;
     firstGpuSubmitTick = 0;
     prevFrameActiveCpuMs = 0.0f;
+    prevFrameGpuStartMs = 0.0f;
     prevFrameEndMs = 0.0f;
     hasPrevFrameEndMs = false;
     lastCompletedFrameMs = 0.0f;
@@ -686,8 +724,9 @@ void ShutdownGraphics()
     DVLB_Free(im2dDvlb);
     mainContext.activeProgram = PROGRAM_NONE;
     mainContext.projectionProgram = PROGRAM_NONE;
-    // Restore hardware display gamma ramp before releasing render targets
+    // Restore hardware display gamma ramp and power off gyroscope before releasing render targets.
     PortGammaStop();
+    PortGyroShutdown();
     PortSuspendShutdown();
     PortSkinShutdown();
     // Detach and free bottom render target before closing citro3d
@@ -1333,6 +1372,7 @@ void ApplyStereoModeBeforeFrame()
             gfxSet3D(false);
         }
         stereoOutputActive = wantStereo;
+        SyncStereoSubsystems(stereoOutputActive);
     }
 }
 
@@ -1406,17 +1446,21 @@ void ReplayRecordedSlices(const PortStereoRecorder &rec, C3D_RenderTarget *targe
         overflowLogged = true;
     }
     stereoReplaying = true;
-    EnsureGxQueueRoom((int)rec.count + 8);
+    EnsureGxQueueRoom((int)rec.count + 4);
     if (clearAll)
         C3D_RenderTargetClear(target, C3D_CLEAR_ALL, clearColor, 0);
     if (rec.count > 0) {
         BindStereoTargetPrefix(target, stereoX, stereoY, true);
         for (unsigned i = 0; i < rec.count; i++) {
             EnsureGxQueueRoom(2);
-            GX_ProcessCommandList((u32 *)rec.slices[i].cmdPtr, (u32)(rec.slices[i].words * sizeof(u32)),
-                                  GX_CMDLIST_FLUSH);
+            GX_ProcessCommandList((u32 *)rec.slices[i].cmdPtr, (u32)(rec.slices[i].words * sizeof(u32)), 0);
         }
         __C3D_Context.flags |= BIT(1);
+        if (!PortSuspendExiting() && gspHasGpuRight()) {
+            if (!firstGpuSubmitTick)
+                firstGpuSubmitTick = svcGetSystemTick();
+            gxCmdQueueRun(&__C3D_Context.gxQueue);
+        }
     } else {
         C3D_FrameDrawOn(target);
         ApplyViewSide();
@@ -1523,7 +1567,9 @@ RwBool RasterShow(void *, void *, RwInt32)
         if (!firstGpuSubmitTick)
             firstGpuSubmitTick = frameEndTick;
         u64 frameEndTicks = frameEndTick > prevPaceExitTick ? frameEndTick - prevPaceExitTick : 0;
+        u64 gpuStartTicks = firstGpuSubmitTick > prevPaceExitTick ? firstGpuSubmitTick - prevPaceExitTick : 0;
         prevFrameEndMs = (float)((double)frameEndTicks * 1000.0 / (double)SYSCLOCK_ARM11);
+        prevFrameGpuStartMs = (float)((double)gpuStartTicks * 1000.0 / (double)SYSCLOCK_ARM11);
         hasPrevFrameEndMs = true;
         EnsureGxQueueRoom(6);
         C3D_FrameEnd(GX_CMDLIST_FLUSH);
@@ -1658,8 +1704,8 @@ bool EnsureFrameBegun(bool forTopTarget)
     if (hasPrevFrameEndMs) {
         u64 gpuWaitTicks = frameBeginDone > frameBeginStart ? frameBeginDone - frameBeginStart : 0;
         float gpuWaitMs = (float)((double)gpuWaitTicks * 1000.0 / (double)SYSCLOCK_ARM11);
-        lastCompletedFrameMs =
-            Port3dsStereoCompletedFrameMs(prevFrameActiveCpuMs, gpuWaitMs, prevFrameEndMs, lastGpuDrawMs);
+        lastCompletedFrameMs = Port3dsStereoCompletedFrameMs(prevFrameActiveCpuMs, gpuWaitMs, prevFrameGpuStartMs,
+                                                             prevFrameEndMs, lastGpuDrawMs);
         hasCompletedFrameTiming = true;
     }
     prevPaceExitTick = paceExitTick;
@@ -2468,7 +2514,7 @@ void PortRenderEnd3D()
     ReplayRecordedSlices(stereo3dSlices, topTargetRight, stereoRightX, stereoRightY, true, frameClearColor);
     stereoFarBufferUsedThisFrame = false;
     BindStereoTargetPrefix(topTarget, 0.0f, 0.0f, true);
-    InvalidateStereoDrawState();
+    InvalidateStereo2DState();
     topBound = true;
     stereoPhase = STEREO_PHASE_2D;
     stereo2dSlices.active = true;

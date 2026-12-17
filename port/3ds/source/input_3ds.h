@@ -1,6 +1,9 @@
 #ifndef GTASA_INPUT_3DS_H
 #define GTASA_INPUT_3DS_H
 
+#include <stddef.h>
+#include <stdint.h>
+
 enum Port3dsButton
 {
     PORT3DS_BUTTON_A = 1u << 0,
@@ -29,6 +32,23 @@ enum Port3dsAction
     PORT3DS_ACTION_SCREEN_LOG = 1u << 4,
 };
 
+// Sensitivity and radial deadzone bounds for New 3DS C-Stick response curve tuning.
+const int PORT_3DS_CSTICK_SENS_MIN = 50;
+const int PORT_3DS_CSTICK_SENS_MAX = 200;
+const int PORT_3DS_CSTICK_SENS_DEFAULT = 100;
+const int PORT_3DS_CSTICK_SENS_STEP = 10;
+
+const int PORT_3DS_CSTICK_DEADZONE_MIN = 5;
+const int PORT_3DS_CSTICK_DEADZONE_MAX = 40;
+const int PORT_3DS_CSTICK_DEADZONE_DEFAULT = 15;
+const int PORT_3DS_CSTICK_DEADZONE_STEP = 5;
+
+struct Port3dsCStickConfig
+{
+    int sensitivityPct;
+    int deadzonePct;
+};
+
 struct Port3dsInputState
 {
     unsigned buttons;
@@ -51,7 +71,12 @@ struct Port3dsChordState
     unsigned suppressedPartners;
 };
 
-void Port3dsMapInput(const Port3dsInputState &input, Port3dsMappedState *output, Port3dsChordState *chord);
+int Port3dsClampCStickSensitivity(int pct);
+int Port3dsClampCStickDeadzone(int pct);
+// Map raw C-Stick axes with radial deadzone and sensitivity scaling into pad range.
+void Port3dsMapCStick(int16_t rawX, int16_t rawY, const Port3dsCStickConfig &cfg, int32_t *outX, int32_t *outY);
+void Port3dsMapInput(const Port3dsInputState &input, Port3dsMappedState *output, Port3dsChordState *chord,
+                     const Port3dsCStickConfig *cstick = NULL);
 const char *Port3dsJoyButtonName(int joyButton);
 
 #endif

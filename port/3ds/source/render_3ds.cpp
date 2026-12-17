@@ -173,6 +173,8 @@ const int PED_MAX_LOCAL_LIGHTS = 2;
 const unsigned PARTS_FIRST_DRAWS = 48;
 const unsigned PARTS_STEP_DRAWS = 192;
 const int PARTS_MAX = 6;
+// Limit mid-frame command splits in stereo 3D so right-eye replay avoids excessive tile flushes.
+const int STEREO_PARTS_MAX = 2;
 // GX queue entries kept free for the frame end
 // - final list, display transfer, two spare
 const int PARTS_QUEUE_RESERVE = 4;
@@ -3215,6 +3217,15 @@ void ApplyScissor(RenderContext &c, bool squeezed)
 
 void UpdateIm2DDepthParams(RenderContext &c)
 {
+    if (worldUniforms.stereoInfinity >= 0x68) {
+        bool im2dInfinity = !bottomPassActive && !c.view.offscreenTarget && c.infinityDepth;
+        u16 bit = (u16)BIT(worldUniforms.stereoInfinity - 0x68);
+        bool current = (C3D_BoolUnifs[GPU_VERTEX_SHADER] & bit) != 0;
+        if (current != im2dInfinity) {
+            SetBoolUniform(c, worldUniforms.stereoInfinity, im2dInfinity);
+            c.uniformCache.boolsValid = false;
+        }
+    }
     if (im2dDepthParamsUniform < 0)
         return;
     C3D_FVec value;
@@ -3927,7 +3938,8 @@ void SendPart(RenderContext &c, gxCmdQueue_s *queue)
     if (reopen)
         PortGpuOpen(c.writer);
     if (!parts.count) {
-        firstGpuSubmitTick = svcGetSystemTick();
+        if (!firstGpuSubmitTick)
+            firstGpuSubmitTick = svcGetSystemTick();
         parts.firstTick = start;
     }
     gxCmdQueueRun(queue);
@@ -4352,8 +4364,9 @@ void PortRenderPartPoint()
 {
     if (farVerify.recording)
         return;
+    int maxParts = stereoOutputActive ? STEREO_PARTS_MAX : PARTS_MAX;
     if (!parts.frame || !frameActive || mainContext.view.offscreenTarget ||
-        mainContext.frameStats.draws < parts.nextDraws || parts.count >= PARTS_MAX || mainContext.colourFilter.pending)
+        mainContext.frameStats.draws < parts.nextDraws || parts.count >= maxParts || mainContext.colourFilter.pending)
         return;
     gxCmdQueue_s *queue = &__C3D_Context.gxQueue;
     if (queue->numEntries + PartsQueueReserve() > queue->maxEntries)

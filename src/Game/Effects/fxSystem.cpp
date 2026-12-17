@@ -672,6 +672,50 @@ void FxSystem_c::SetMustCreatePrts(bool8 on)
 
 void FxSystem_c::DoFxAudio(CVector fxPos)
 {
+#ifdef PLATFORM_3DS
+    // Compute uppercase blueprint hashes once and stop after the first matching audio event.
+    static const uint32 hash_fire = CKeyGen::GetUppercaseKey("fire");
+    static const uint32 hash_fireMed = CKeyGen::GetUppercaseKey("fire_med");
+    static const uint32 hash_fireLarge = CKeyGen::GetUppercaseKey("fire_large");
+    static const uint32 hash_fireCar = CKeyGen::GetUppercaseKey("fire_car");
+    static const uint32 hash_fireBike = CKeyGen::GetUppercaseKey("fire_bike");
+    static const uint32 hash_Flame = CKeyGen::GetUppercaseKey("Flame");
+    static const uint32 hash_molotovFlame = CKeyGen::GetUppercaseKey("molotov_flame");
+    static const uint32 hash_waterHydrant = CKeyGen::GetUppercaseKey("water_hydrant");
+    static const uint32 hash_waterFountain = CKeyGen::GetUppercaseKey("water_fountain");
+    static const uint32 hash_waterFountainTimed = CKeyGen::GetUppercaseKey("water_fnt_tme");
+    static const uint32 hash_smokeFlare = CKeyGen::GetUppercaseKey("smoke_flare");
+    static const uint32 hash_teargas = CKeyGen::GetUppercaseKey("teargas");
+    static const uint32 hash_heliDust = CKeyGen::GetUppercaseKey("heli_dust");
+
+    const uint32 hashName = m_bpPtr->m_hashName;
+    if (hashName == hash_fire)
+        m_FireAudioEntity.AddAudioEvent(AUDIO_EVENT_FIRE, fxPos);
+    else if (hashName == hash_fireMed)
+        m_FireAudioEntity.AddAudioEvent(AUDIO_EVENT_FIRE_MEDIUM, fxPos);
+    else if (hashName == hash_fireLarge)
+        m_FireAudioEntity.AddAudioEvent(AUDIO_EVENT_FIRE_LARGE, fxPos);
+    else if (hashName == hash_fireCar)
+        m_FireAudioEntity.AddAudioEvent(AUDIO_EVENT_FIRE_CAR, fxPos);
+    else if (hashName == hash_fireBike)
+        m_FireAudioEntity.AddAudioEvent(AUDIO_EVENT_FIRE_BIKE, fxPos);
+    else if (hashName == hash_Flame)
+        m_FireAudioEntity.AddAudioEvent(AUDIO_EVENT_FIRE_FLAME, fxPos);
+    else if (hashName == hash_molotovFlame)
+        m_FireAudioEntity.AddAudioEvent(AUDIO_EVENT_FIRE_MOLOTOV_FLAME, fxPos);
+    else if (hashName == hash_waterHydrant)
+        m_FireAudioEntity.AddAudioEvent(AUDIO_EVENT_FIRE_HYDRANT, fxPos);
+    else if (hashName == hash_waterFountain)
+        m_FireAudioEntity.AddAudioEvent(AUDIO_EVENT_FIRE_HYDRANT, fxPos);
+    else if (hashName == hash_waterFountainTimed)
+        m_FireAudioEntity.AddAudioEvent(AUDIO_EVENT_FIRE_HYDRANT, fxPos);
+    else if (hashName == hash_smokeFlare)
+        m_FireAudioEntity.AddAudioEvent(AUDIO_EVENT_SMOKE_FLARE, fxPos);
+    else if (hashName == hash_teargas)
+        m_FireAudioEntity.AddAudioEvent(AUDIO_EVENT_TEARGAS, fxPos);
+    else if (hashName == hash_heliDust)
+        m_FireAudioEntity.AddAudioEvent(AUDIO_EVENT_HELI_DUST, fxPos);
+#else
     const uint32 hash_fire = CKeyGen::GetUppercaseKey("fire");
     const uint32 hash_fireMed = CKeyGen::GetUppercaseKey("fire_med");
     const uint32 hash_fireLarge = CKeyGen::GetUppercaseKey("fire_large");
@@ -724,4 +768,5 @@ void FxSystem_c::DoFxAudio(CVector fxPos)
 
     if (m_bpPtr->m_hashName == hash_heliDust)
         m_FireAudioEntity.AddAudioEvent(AUDIO_EVENT_HELI_DUST, fxPos);
+#endif
 }

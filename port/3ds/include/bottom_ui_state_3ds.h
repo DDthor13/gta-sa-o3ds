@@ -3,8 +3,7 @@
 
 #include <stdint.h>
 
-const int PORT_BOTTOM_SCREEN_WIDTH = 320;
-const int PORT_BOTTOM_SCREEN_HEIGHT = 240;
+#include "bottom_pickers_3ds.h"
 
 const float PORT_BOTTOM_MAP_MIN_RANGE = 120.0f;
 const float PORT_BOTTOM_MAP_MAX_RANGE = 900.0f;
@@ -12,7 +11,7 @@ const float PORT_BOTTOM_MAP_DEFAULT_RANGE = 180.0f;
 const float PORT_BOTTOM_WORLD_HALF_SIZE = 3000.0f;
 const int PORT_BOTTOM_DRAG_THRESHOLD_SQ = 25;
 const int PORT_BOTTOM_WAYPOINT_HIT_RADIUS_SQ = 256;
-const int PORT_BOTTOM_MAX_BUTTONS = 12;
+const int PORT_BOTTOM_MAX_BUTTONS = 16;
 const int PORT_BOTTOM_WANTED_STARS = 6;
 const int PORT_BOTTOM_STEREO_IDLE_FRAMES = 6;
 const int PORT_BOTTOM_2D_MAP_IDLE_FRAMES = 12;
@@ -88,6 +87,7 @@ enum PortBottomMenuItemId {
     PORT_MENU_ITEM_DISPLAY_RADAR_MODE,
     PORT_MENU_ITEM_DISPLAY_HUD_MODE,
     PORT_MENU_ITEM_DISPLAY_SUBTITLES,
+    PORT_MENU_ITEM_DISPLAY_GALLERY,
     PORT_MENU_ITEM_DISPLAY_DEFAULTS,
     PORT_MENU_ITEM_ADV_DRAW_DISTANCE,
     PORT_MENU_ITEM_ADV_FRAME_LIMITER,
@@ -118,6 +118,11 @@ enum PortBottomMenuItemId {
     PORT_MENU_ITEM_CTRL_REDEFINE_FOOT,
     PORT_MENU_ITEM_CTRL_REDEFINE_CAR,
     PORT_MENU_ITEM_CTRL_REDEFINE_LIST,
+    PORT_MENU_ITEM_CTRL_CSTICK_SENS,
+    PORT_MENU_ITEM_CTRL_CSTICK_DEADZONE,
+    PORT_MENU_ITEM_CTRL_GYRO_AIM,
+    PORT_MENU_ITEM_CTRL_GYRO_SENS,
+    PORT_MENU_ITEM_CTRL_AXIS_INVERT,
     PORT_MENU_ITEM_CTRL_JOY_INVERT,
     PORT_MENU_ITEM_GAME_NEW,
     PORT_MENU_ITEM_GAME_LOAD,
@@ -154,7 +159,11 @@ enum PortBottomHitId {
     PORT_BOTTOM_HIT_WEAPON_ICON,
     PORT_BOTTOM_HIT_RADIO_CARD,
     PORT_BOTTOM_HIT_DIAG,
-    PORT_BOTTOM_HIT_DIAG_EXIT
+    PORT_BOTTOM_HIT_DIAG_EXIT,
+    PORT_BOTTOM_HIT_QUICK_WEAPONS,
+    PORT_BOTTOM_HIT_QUICK_RADIO,
+    PORT_BOTTOM_HIT_PICKER_TILE,
+    PORT_BOTTOM_HIT_PICKER_CLOSE
 };
 
 enum PortBottomAction {
@@ -169,14 +178,12 @@ enum PortBottomAction {
     PORT_BOTTOM_ACT_WEAPON_NEXT,
     PORT_BOTTOM_ACT_RADIO_NEXT,
     PORT_BOTTOM_ACT_OPEN_DIAG,
-    PORT_BOTTOM_ACT_EXIT_DIAG
-};
-
-struct PortBottomRect {
-    int x0;
-    int y0;
-    int x1;
-    int y1;
+    PORT_BOTTOM_ACT_EXIT_DIAG,
+    PORT_BOTTOM_ACT_OPEN_WEAPON_PICKER,
+    PORT_BOTTOM_ACT_OPEN_RADIO_PICKER,
+    PORT_BOTTOM_ACT_SELECT_WEAPON_SLOT,
+    PORT_BOTTOM_ACT_SELECT_RADIO_STATION,
+    PORT_BOTTOM_ACT_CLOSE_PICKER
 };
 
 struct PortBottomButton {
@@ -252,6 +259,13 @@ struct PortBottomUiState {
     int releaseX;
     int releaseY;
     uint32_t touchActionCounter;
+
+    PortBottomOverlayMode overlayMode;
+    int pendingSelectionValue;
+    uint16_t carriedWeaponMask;
+    int activeWeaponSlot;
+    int activeRadioStation;
+    int pressedPickerValue;
 };
 
 struct PortBottomRenderFingerprint {
@@ -302,6 +316,13 @@ struct PortBottomRenderFingerprint {
     int rollQ;
     int airspeedQ;
     int landingGearState;
+    int overlayMode;
+    uint16_t carriedWeaponMask;
+    int activeWeaponSlot;
+    int activeRadioStation;
+    int pressedPickerValue;
+    uint32_t weaponInventoryHash;
+    bool radioTunable;
 };
 
 struct PortBottomThrottleState {
@@ -321,6 +342,9 @@ float PortBottomStepZoom(float current, int delta);
 void PortBottomStateSetScreenMode(PortBottomUiState &state, int mode);
 void PortBottomStateSetTopHudMode(PortBottomUiState &state, int mode);
 PortBottomUiView PortBottomResolveView(const PortBottomUiState &state);
+PortBottomOverlayMode PortBottomResolveOverlay(const PortBottomUiState &state);
+void PortBottomSanitizeOverlay(PortBottomUiState &state);
+bool PortBottomBuildActivePickerLayout(const PortBottomUiState &state, PortBottomPickerLayout *outLayout);
 bool PortBottomViewHasMap(PortBottomUiView view);
 bool PortBottomViewHasHud(PortBottomUiView view);
 bool PortBottomWantsGpuOutput(const PortBottomUiState &state);
@@ -336,6 +360,7 @@ void PortBottomGetLayout(PortBottomUiView view, bool diagCompiled, bool waypoint
 PortBottomHitId PortBottomHitTest(PortBottomUiView view, bool diagCompiled, bool waypointActive, bool radioTunable, int x,
                                   int y);
 bool PortBottomFindButtonRect(const PortBottomLayout &layout, PortBottomHitId id, PortBottomRect *outRect);
+bool PortBottomComputeMapPickerClearance(const PortBottomLayout &layout, PortBottomRect *outRect);
 
 void PortBottomSetLiveOrigin(PortBottomUiState &state, float worldX, float worldY);
 void PortBottomWorldToScreen(const PortBottomRect &viewport, float originX, float originY, float range, float sinHeading,

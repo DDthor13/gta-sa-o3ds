@@ -878,7 +878,12 @@ void CFire::ProcessFire()
             pVehicle = VehPool.GetSlot(i);
             if (pVehicle && !pVehicle->m_pFire && pVehicle->GetModelIndex() != MODEL_FIRETRUK)
             {
+#ifdef PLATFORM_3DS
+                if ((pVehicle->GetPosition() - m_vLocation).MagnitudeSqr() <
+                    (FIRE_VEHICLE_CATCH_DIST * FIRE_VEHICLE_CATCH_DIST))
+#else
                 if ((pVehicle->GetPosition() - m_vLocation).Magnitude() < FIRE_VEHICLE_CATCH_DIST)
+#endif
                 {
                     if (pVehicle->GetVehicleType() == VEHICLE_TYPE_BMX)
                     {
@@ -969,7 +974,12 @@ void CFire::ProcessFire()
         if (&gFireManager.m_Fires[RandomFire] != this && gFireManager.m_Fires[RandomFire].m_bActive &&
             !gFireManager.m_Fires[RandomFire].m_bCreatedByScript && gFireManager.m_Fires[RandomFire].m_Strength <= 1.0f)
         {
+#ifdef PLATFORM_3DS
+            if ((m_vLocation - gFireManager.m_Fires[RandomFire].m_vLocation).MagnitudeSqr() <
+                (FIRE_MERGE_DIST * FIRE_MERGE_DIST))
+#else
             if ((m_vLocation - gFireManager.m_Fires[RandomFire].m_vLocation).Magnitude() < FIRE_MERGE_DIST)
+#endif
             {
                 m_vLocation = 0.7f * m_vLocation + 0.3f * gFireManager.m_Fires[RandomFire].m_vLocation;
                 m_Strength += 1.0f;
@@ -1007,7 +1017,12 @@ void CFire::ProcessFire()
     // ordinary one (every mission's clean-up, Burning Desire's and the firefighter's) PC burns it down a level at once.
     // The signed difference alone had 0 ahead of the clock from 2^31 ms on, so those fires burned on while seen
     if ((m_nTimeToBurn != 0 && CTimer::IsAhead(m_nTimeToBurn) &&
+#ifdef PLATFORM_3DS
+         m_RemovalDist > 0.0f &&
+         (TheCamera.GetPosition() - m_vLocation).Magnitude2DSqr() < (m_RemovalDist * m_RemovalDist)) ||
+#else
          (TheCamera.GetPosition() - m_vLocation).Magnitude2D() < m_RemovalDist) ||
+#endif
         m_bCreatedByScript)
     {
         int16 Brightness = CGeneral::GetRandomNumber() & 127;
@@ -1166,7 +1181,12 @@ void CFireManager::Update()
         for (Int32 C = 0; C < MAX_NUM_FIRES; C++)
         {
             if (!bFireUsed[C] && m_Fires[C].m_bActive &&
+#ifdef PLATFORM_3DS
+                (m_Fires[C].m_vLocation - m_Fires[BiggestFire].m_vLocation).Magnitude2DSqr() <
+                    (FIRE_GROUP_RADIUS * FIRE_GROUP_RADIUS))
+#else
                 (m_Fires[C].m_vLocation - m_Fires[BiggestFire].m_vLocation).Magnitude2D() < FIRE_GROUP_RADIUS)
+#endif
             {
                 TotalStrength += m_Fires[C].m_Strength;
                 Int32 Weight = CMaths::Ceil(m_Fires[C].m_Strength);

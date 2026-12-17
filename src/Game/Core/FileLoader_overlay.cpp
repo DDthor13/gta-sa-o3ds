@@ -47,6 +47,7 @@
 #include "geocache_3ds.h"
 #include "memory_3ds.h"
 #include "raster_texels_3ds.h"
+#include "stencil_shadow_3ds.h"
 #include "vfx_settings_3ds.h"
 #endif
 #include "../Peds/population.h"
@@ -3019,12 +3020,12 @@ void CVehicleModelInfo::SetupCommonData()
 #ifdef PLATFORM_3DS
     bool hqTextures = PortVfxGetHqTextures();
     if (hqTextures)
-        Port3dsPushRgba8Textures(true);
+        Port3dsPushHqAlphaTextures(true);
 #endif
     CTxdStore::LoadTxd(txdSlot, "MODELS\\GENERIC\\VEHICLE.TXD");
 #ifdef PLATFORM_3DS
     if (hqTextures)
-        Port3dsPushRgba8Textures(false);
+        Port3dsPushHqAlphaTextures(false);
 #endif
     CTxdStore::AddRef(txdSlot);
 

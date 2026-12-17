@@ -172,6 +172,9 @@ void CClouds::Render()
 
             if (CSprite::CalcScreenCoors(Coors, &ScreenCoors, &ScaleX, &ScaleY, false, true))
             {
+#ifdef PLATFORM_3DS
+                PortRenderSetInfinityDepth(true);
+#endif
                 const float RecipZ = 1.0f / CDraw::GetFarClipZ();
                 float LunarCycle = CClock::GetGameClockDays() / MOON_CYCLE_DAYS;
 
@@ -225,6 +228,9 @@ void CClouds::Render()
 
                 RwRenderStateSet(rwRENDERSTATESRCBLEND, (void *)rwBLENDONE);
                 RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void *)rwBLENDONE);
+#ifdef PLATFORM_3DS
+                PortRenderSetInfinityDepth(false);
+#endif
             }
         }
     }
@@ -246,6 +252,9 @@ void CClouds::Render()
             RwRenderStateSet(rwRENDERSTATETEXTURERASTER,
                              RwTextureGetRaster(gpCoronaTexture[CCoronas::CORONATYPE_SHINYSTAR]));
 
+#ifdef PLATFORM_3DS
+            PortRenderSetInfinityDepth(true);
+#endif
             // eleven stars from nine positions: the last two mirror the first two to the other side
             for (int32 Stars = 0; Stars < NUM_STARS; Stars++)
             {
@@ -302,6 +311,9 @@ void CClouds::Render()
             }
 
             CSprite::FlushSpriteBuffer();
+#ifdef PLATFORM_3DS
+            PortRenderSetInfinityDepth(false);
+#endif
         }
     }
 
@@ -332,9 +344,19 @@ void CClouds::Render()
         if (CSprite::CalcScreenCoors(Coors, &ScreenCoors, &ScaleX, &ScaleY, false, true))
         {
             const float RecipZ = 1.0f / ScreenCoors.z;
+#ifdef PLATFORM_3DS
+            float drawnZ = ScreenCoors.z;
+            const float maxCloudZ = CDraw::GetFarClipZ() * 0.995f;
+            if (drawnZ > maxCloudZ)
+                drawnZ = maxCloudZ;
+            CSprite::RenderBufferedOneXLUSprite_Rotate_Dimension(ScreenCoors.x, ScreenCoors.y, drawnZ,
+                                                                 ScaleX * 320.0f, ScaleY * 40.0f, CloudRed, CloudGreen,
+                                                                 CloudBlue, 255, RecipZ, ms_cameraRoll, 255);
+#else
             CSprite::RenderBufferedOneXLUSprite_Rotate_Dimension(ScreenCoors.x, ScreenCoors.y, ScreenCoors.z,
                                                                  ScaleX * 320.0f, ScaleY * 40.0f, CloudRed, CloudGreen,
                                                                  CloudBlue, 255, RecipZ, ms_cameraRoll, 255);
+#endif
         }
     }
     CSprite::FlushSpriteBuffer();
@@ -344,6 +366,9 @@ void CClouds::Render()
         RwRenderStateSet(rwRENDERSTATETEXTURERASTER,
                          RwTextureGetRaster(gpCoronaTexture[CCoronas::CORONATYPE_SHINYSTAR]));
 
+#ifdef PLATFORM_3DS
+        PortRenderSetInfinityDepth(true);
+#endif
         for (int32 Bit = 0; Bit < NUM_RAINBOW_BANDS; Bit++)
         {
             CVector Coors(Bit * 1.5f, 100.0f, 5.0f);
@@ -366,6 +391,9 @@ void CClouds::Render()
             }
         }
         CSprite::FlushSpriteBuffer();
+#ifdef PLATFORM_3DS
+        PortRenderSetInfinityDepth(false);
+#endif
     }
 
     RwRenderStateSet(rwRENDERSTATESRCBLEND, (void *)rwBLENDSRCALPHA);
@@ -391,6 +419,21 @@ void CClouds::Render()
             float AlongLine2 = (400 - StarTime) * 2.0f + 50.0f;
             CVector Coors1 = Coors + AlongLine1 * Dir;
             CVector Coors2 = Coors + AlongLine2 * Dir;
+#ifdef PLATFORM_3DS
+            const CVector camPos = TheCamera.GetPosition();
+            const float maxStarDist = CDraw::GetFarClipZ() * 0.85f;
+            if (maxStarDist > 10.0f)
+            {
+                CVector rel1 = Coors1 - camPos;
+                float d1 = rel1.Magnitude();
+                if (d1 > maxStarDist)
+                    Coors1 = camPos + rel1 * (maxStarDist / d1);
+                CVector rel2 = Coors2 - camPos;
+                float d2 = rel2.Magnitude();
+                if (d2 > maxStarDist)
+                    Coors2 = camPos + rel2 * (maxStarDist / d2);
+            }
+#endif
 
             RwIm3DVertexSetRGBA(&TempVertexBuffer.m_3d[0], 255, 255, 255, 225);
             RwIm3DVertexSetPos(&TempVertexBuffer.m_3d[0], Coors1.x, Coors1.y, Coors1.z);
@@ -401,11 +444,17 @@ void CClouds::Render()
             // the sprites before it set (the rainbow's or the coronas'), and with no UVs on the line's vertices the
             // texture's corner came out black, so the shooting star was a black streak
             RwRenderStateSet(rwRENDERSTATETEXTURERASTER, NULL);
+#ifdef PLATFORM_3DS
+            PortRenderSetInfinityDepth(true);
+#endif
             if (RwIm3DTransform(TempVertexBuffer.m_3d, 2, NULL, rwIM3D_VERTEXXYZ | rwIM3D_VERTEXRGBA))
             {
                 RwIm3DRenderIndexedPrimitive(rwPRIMTYPEPOLYLINE, LTrailIndices, 2);
                 RwIm3DEnd();
             }
+#ifdef PLATFORM_3DS
+            PortRenderSetInfinityDepth(false);
+#endif
         }
     }
 }

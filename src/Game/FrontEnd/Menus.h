@@ -75,6 +75,7 @@ enum
 #ifdef PLATFORM_3DS
     SCR_UPDATE,
     SCR_3DS_EFFECTS,
+    SCR_3DS_AXIS_INVERT,
 #endif
     NUM_MENU_SCREENS,  // real name unknown: the tables' size
 };
@@ -195,6 +196,10 @@ enum
     MENUOPT_3DS_TOP_HUD,
     MENUOPT_3DS_TOP_2D,
     MENUOPT_3DS_BOTTOM_BRIGHTNESS,
+    MENUOPT_SLIDER_CSTICK_SENS,
+    MENUOPT_SLIDER_CSTICK_DEADZONE,
+    MENUOPT_GYRO_AIM,
+    MENUOPT_SLIDER_GYRO_SENS,
 #endif
     MENUOPT_ONOFF_VSYNC,  // Display Setup's Vertical Sync row (Frontend_PC.cpp's GetVerticalSync), not PC's
     MENUOPT_ONOFF_DISCORD,  // Display Setup > Advanced's Discord Presence row (discord_presence.cpp), not PC's

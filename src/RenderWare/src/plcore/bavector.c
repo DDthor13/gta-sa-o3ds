@@ -26,6 +26,7 @@ static const char rcsid[] = "@@(#)$Id: //RenderWare/RW36Active/rwsdk/src/plcore/
 
 static RwModuleInfo vectorModule;
 
+#ifndef PLATFORM_3DS
 static void SqrtTableDestroy(void)
 {
     if (RWVECTORGLOBAL(SqrtTab))
@@ -128,6 +129,7 @@ static RwBool InvSqrtTableCreate(void)
 
     return TRUE;
 }
+#endif
 
 static RwV3d *VectorMultPoints(RwV3d *pointsOut, const RwV3d *pointsIn, RwInt32 numPoints, const RwMatrix *matrix);
 static RwV3d *VectorMultPoint(RwV3d *pointOut, const RwV3d *pointIn, const RwMatrix *matrix);
@@ -332,6 +334,9 @@ RwReal RwV3dLength(const RwV3d *in)
 
 RwReal _rwSqrt(const RwReal num)
 {
+#ifdef PLATFORM_3DS
+    return num > 0.0f ? sqrtf(num) : 0.0f;
+#else
     RwSplitBits result;
 
     result.nReal = num;
@@ -346,10 +351,14 @@ RwReal _rwSqrt(const RwReal num)
     }
 
     return result.nReal;
+#endif
 }
 
 RwReal _rwInvSqrt(const RwReal num)
 {
+#ifdef PLATFORM_3DS
+    return num > 0.0f ? (1.0f / sqrtf(num)) : 0.0f;
+#else
     RwSplitBits result;
 
     result.nReal = num;
@@ -364,6 +373,7 @@ RwReal _rwInvSqrt(const RwReal num)
     }
 
     return result.nReal;
+#endif
 }
 
 RwReal RwV2dLength(const RwV2d *in)
@@ -420,8 +430,10 @@ RwV3d *RwV3dTransformVectors(RwV3d *vectorsOut, const RwV3d *vectorsIn, RwInt32 
 
 void *_rwVectorClose(void *instance, RwInt32 offset, RwInt32 size)
 {
+#ifndef PLATFORM_3DS
     InvSqrtTableDestroy();
     SqrtTableDestroy();
+#endif
 
     vectorModule.numInstances--;
 
@@ -434,6 +446,10 @@ void *_rwVectorOpen(void *instance, RwInt32 offset, RwInt32 size)
 
     _rwVectorSetMultFn(NULL, NULL, NULL, NULL);
 
+#ifdef PLATFORM_3DS
+    RWVECTORGLOBAL(SqrtTab) = NULL;
+    RWVECTORGLOBAL(InvSqrtTab) = NULL;
+#else
     if (!SqrtTableCreate())
     {
         return NULL;
@@ -443,6 +459,7 @@ void *_rwVectorOpen(void *instance, RwInt32 offset, RwInt32 size)
     {
         return NULL;
     }
+#endif
 
     vectorModule.numInstances++;
 

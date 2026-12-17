@@ -102,11 +102,13 @@ inline bool Port3dsStereoFrameHasHeadroom(float lastCompletedMs)
     return lastCompletedMs < PORT_3DS_STEREO_HEADROOM_MS;
 }
 
-// Compute pipelined frame completion time from CPU work, GPU wait, and post-submit GPU tail.
-inline float Port3dsStereoCompletedFrameMs(float activeCpuMs, float gpuWaitMs, float frameEndMs, float gpuDrawMs)
+// Compute pipelined frame completion time from CPU work, GPU wait, first GPU submit, and draw time.
+inline float Port3dsStereoCompletedFrameMs(float activeCpuMs, float gpuWaitMs, float gpuStartMs, float frameEndMs,
+                                           float gpuDrawMs)
 {
     float cpuTotalMs = activeCpuMs + gpuWaitMs;
-    float gpuEndMs = frameEndMs + gpuDrawMs;
+    float gpuFinishMs = gpuStartMs + gpuDrawMs;
+    float gpuEndMs = frameEndMs > gpuFinishMs ? frameEndMs : gpuFinishMs;
     return cpuTotalMs > gpuEndMs ? cpuTotalMs : gpuEndMs;
 }
 

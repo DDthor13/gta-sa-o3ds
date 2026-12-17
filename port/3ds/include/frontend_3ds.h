@@ -60,6 +60,16 @@ void SetTop2DMode(int32 mode);
 int32 GetBottomBrightness();
 void SetBottomBrightness(int32 level);
 
+// Persisted 3DS C-Stick response curve and gyroscope aiming settings.
+int32 GetCStickSensitivity();
+void SetCStickSensitivity(int32 pct);
+int32 GetCStickDeadzone();
+void SetCStickDeadzone(int32 pct);
+int32 GetGyroAimMode();
+void SetGyroAimMode(int32 mode);
+int32 GetGyroSensitivity();
+void SetGyroSensitivity(int32 level);
+
 // Shared frontend typography helpers for 3DS menu screens.
 void PortSetMenuTierScale(PortUiFrontendTier tier, bool useLangScale);
 void PortPrintFitInBox(float x, float y, char *text, PortUiFrontendTier tier, float maxWidth);
@@ -70,6 +80,7 @@ void PortFrontendOnLoadSettings(CMenuManager *menu);
 bool PortFrontendHandleOption(CMenuManager *menu, uint8 action, int8 leftRight);
 void PortFrontendResetDisplayHudDefaults();
 void PortFrontendResetGraphicsDefaults();
+void PortFrontendResetControlsDefaults();
 bool PortFrontendDrawHelperText(CMenuManager *menu, char *passedHelper);
 bool8 PortFrontendScanMissionPacks(CMenuManager *menu);
 int PortFrontendRedefineFirst(int selection, int rows);

@@ -343,6 +343,12 @@ const UserSettingsKey UserSettingsKeys[] = {
     {"Controls", "InvertPadLeftAxis", "0 or 1"},
     {"Controls", "InvertPadRightAxis", "0 or 1"},
     {"Controls", "Vibration", "1 the pad shakes, 0 it doesn't"},
+#ifdef PLATFORM_3DS
+    {"Controls", "CStickSensitivity", "C-Stick camera sensitivity in percent, 50 to 200 (100 the default)"},
+    {"Controls", "CStickDeadzone", "C-Stick radial deadzone in percent, 5 to 40 (15 the default)"},
+    {"Controls", "GyroAim", "0 off (the default), 1 active while aiming"},
+    {"Controls", "GyroSensitivity", "Gyroscope aiming sensitivity, 1 to 10 (5 the default)"},
+#endif
 #define BINDING(name) {"Bindings", #name, NULL}
     BINDING(PED_FIREWEAPON),
     BINDING(PED_FIREWEAPON_ALT),
@@ -1134,6 +1140,9 @@ struct NamedKey
         TEXT,
         BOOL,
         NUMBER,
+#ifdef PLATFORM_3DS
+        CLAMPED,
+#endif
     } kind;
     long lowest, highest;
     // the value in sa.ini (VerticalSync's, not AllowTearing's) the game takes when there's none, as its reader's
@@ -1167,6 +1176,12 @@ const NamedKey NamedKeys[] = {
     {"SubtitleOpacity", "Display", "SubtitleOpacity", false, NamedKey::NUMBER, 25, 100, "75"},
     {"MouseSmoothing", "Controls", "MouseSmoothing", false, NamedKey::NUMBER, 0, 50, "0"},
     {"Vibration", "Controls", "Vibration", false, NamedKey::BOOL, 0, 1, "1"},
+#ifdef PLATFORM_3DS
+    {"CStickSensitivity", "Controls", "CStickSensitivity", false, NamedKey::CLAMPED, 50, 200, "100"},
+    {"CStickDeadzone", "Controls", "CStickDeadzone", false, NamedKey::CLAMPED, 5, 40, "15"},
+    {"GyroAim", "Controls", "GyroAim", false, NamedKey::BOOL, 0, 1, "0"},
+    {"GyroSensitivity", "Controls", "GyroSensitivity", false, NamedKey::CLAMPED, 1, 10, "5"},
+#endif
 #ifdef PLATFORM_3DS
     {"SkipIntro", "Game", "SkipIntro", false, NamedKey::BOOL, 0, 1, "0"},
 #else
@@ -1500,6 +1515,32 @@ bool UserSettingsGetNamed(const char *name, char *value, unsigned size)
     if (named && named->kind != NamedKey::TEXT)
     {
         long number;
+#ifdef PLATFORM_3DS
+        if (named->kind == NamedKey::CLAMPED)
+        {
+            if (!ParseInt(text, &number))
+            {
+                static std::vector<std::string> saidClamped;
+                bool before = false;
+                for (size_t i = 0; i < saidClamped.size(); i++)
+                    before = before || saidClamped[i] == name;
+                if (!before)
+                {
+                    char what[64];
+                    sprintf(what, "a number from %ld to %ld", named->lowest, named->highest);
+                    SayUnread(section, key, text, what);
+                    saidClamped.push_back(name);
+                }
+                return false;
+            }
+            if (number < named->lowest)
+                number = named->lowest;
+            else if (number > named->highest)
+                number = named->highest;
+            text = IntText(number);
+        }
+        else
+#endif
         if (!ParseInt(text, &number) || number < named->lowest || number > named->highest)
         {
             static std::vector<std::string> said;

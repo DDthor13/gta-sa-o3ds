@@ -25,6 +25,8 @@
 #include "../Vehicles/Automobile.h"
 #include "../Core/ModelIds.h"
 #ifdef PLATFORM_3DS
+#include "../FrontEnd/Frontend.h"
+#include "gyro_3ds.h"
 #include "watercannon_batch_3ds.h"
 #endif
 
@@ -578,6 +580,20 @@ void CAutomobile::FireTruckControl(CFire *pFire)
                               PLAYER_FIRETRUCK_ROTATE_RATE / PAD_STICK_RANGE;
             GunElevation += CPad::GetPad(0)->GetCarGunUpDown() * CTimer::ms_fTimeStep * PLAYER_FIRETRUCK_ELEVATE_RATE /
                             PAD_STICK_RANGE;
+#ifdef PLATFORM_3DS
+            if (!CPad::GetPad(0)->DisablePlayerControls)
+            {
+                float gyroYaw = 0.0f;
+                float gyroPitch = 0.0f;
+                const bool invertX = FrontEndMenuManager.m_PrefsJoyRightXInvert;
+                const bool invertY = (FrontEndMenuManager.m_PrefsJoyRightYInvert != (CPad::bInvertLook4Pad != 0));
+                if (PortGyroConsumeTurretDelta(invertX, invertY, &gyroYaw, &gyroPitch))
+                {
+                    GunOrientation += gyroYaw;
+                    GunElevation += gyroPitch;
+                }
+            }
+#endif
         }
 
         if (GunOrientation < -PI)

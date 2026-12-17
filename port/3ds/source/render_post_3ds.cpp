@@ -4,6 +4,7 @@
 
 #include "ctru_abi_3ds.h"
 #include "diagnostics_3ds.h"
+#include "screen_grab_3ds.h"
 #include "skin_jobs_3ds.h"
 #include "suspend_3ds.h"
 
@@ -199,7 +200,8 @@ RwBool RasterRenderFast(void *srcIn, void *rectIn, RwInt32)
     parts.flushed = transientUsed;
     PortGpuFrameFlush();
     EnsureGxQueueRoom(4);
-    C3D_FrameSplit(GX_CMDLIST_FLUSH);
+    if (PortGpuWords(mainContext.writer) > 0 || (__C3D_Context.flags & BIT(1)) != 0)
+        C3D_FrameSplit(GX_CMDLIST_FLUSH);
     if (!data->cameraCleared) {
         GX_MemoryFill((u32 *)data->texture.data, 0, (u32 *)((u8 *)data->texture.data + layout.totalBytes),
                       GX_FILL_TRIGGER | GX_FILL_32BIT_DEPTH, NULL, 0, NULL, 0);
@@ -213,12 +215,16 @@ RwBool RasterRenderFast(void *srcIn, void *rectIn, RwInt32)
     data->cameraCopy = true;
     data->copyLayout = layout;
     if (stereoOutputActive && stereo2dSlices.active) {
-        // Rebind topTarget outside 2D slice capture so right-eye replay never retargets left eye.
-        stereo2dSlices.active = false;
-        BindStereoTargetPrefix(copyTarget, 0.0f, 0.0f, true);
-        InvalidateStereoDrawState();
-        topBound = true;
-        stereo2dSlices.active = true;
+        if (copyTarget == topTarget && topBound && !mainContext.view.offscreenTarget && stereo2dSlices.count == 0) {
+            mainContext.native.textureValid = false;
+        } else {
+            // Rebind topTarget outside 2D slice capture so right-eye replay never retargets left eye.
+            stereo2dSlices.active = false;
+            BindStereoTargetPrefix(copyTarget, 0.0f, 0.0f, true);
+            InvalidateStereoDrawState();
+            topBound = true;
+            stereo2dSlices.active = true;
+        }
     } else {
         // Force texture cache clear and rebind target on next draw
         mainContext.native.textureValid = false;
@@ -235,31 +241,6 @@ RwBool RasterRenderFast(void *srcIn, void *rectIn, RwInt32)
 void PortRenderSetCameraCopy(bool enabled)
 {
     cameraCopyEnabled = enabled;
-}
-
-static void UnrotateBgr8ToRgbx(const u8 *srcBgr, int srcFbW, int srcFbH, RwUInt8 *rgbxOut)
-{
-    bool wide = (srcFbH == DISPLAY_WIDTH * 2);
-    for (int y = 0; y < DISPLAY_HEIGHT; y++) {
-        int srcRow = srcFbW - 1 - y;
-        RwUInt8 *dst = rgbxOut + (size_t)y * DISPLAY_WIDTH * 4;
-        for (int x = 0; x < DISPLAY_WIDTH; x++) {
-            if (wide) {
-                const u8 *p0 = srcBgr + ((size_t)(x * 2) * (size_t)srcFbW + (size_t)srcRow) * 3;
-                const u8 *p1 = srcBgr + ((size_t)(x * 2 + 1) * (size_t)srcFbW + (size_t)srcRow) * 3;
-                dst[0] = (RwUInt8)(((unsigned)p0[2] + p1[2] + 1u) >> 1);
-                dst[1] = (RwUInt8)(((unsigned)p0[1] + p1[1] + 1u) >> 1);
-                dst[2] = (RwUInt8)(((unsigned)p0[0] + p1[0] + 1u) >> 1);
-            } else {
-                const u8 *p = srcBgr + ((size_t)x * (size_t)srcFbW + (size_t)srcRow) * 3;
-                dst[0] = p[2];
-                dst[1] = p[1];
-                dst[2] = p[0];
-            }
-            dst[3] = 255;
-            dst += 4;
-        }
-    }
 }
 
 // Capture top screen into 400x240 RGBX8, using display transfer when frame is active
@@ -279,6 +260,7 @@ bool PortRenderGrabTopScreen(RwUInt8 *rgbxOut, int width, int height)
             CollectFarList();
             FarBreak(FAR_BREAK_PART);
             ExitDirect(mainContext);
+            UnbindPedLightEnv(mainContext);
             mainContext.direct.drawn = false;
             PortSkinJobsJoinDrawn();
             FlushForGpu(transientBuffer + parts.flushed, transientUsed - parts.flushed);
@@ -287,16 +269,26 @@ bool PortRenderGrabTopScreen(RwUInt8 *rgbxOut, int width, int height)
             EnsureGxQueueRoom(3);
             C3D_FrameSplit(GX_CMDLIST_FLUSH);
             u32 inDim = GX_BUFFER_DIM(topTargetWidth, topTargetHeight);
-            u32 outDim = GX_BUFFER_DIM(outW, outH);
-            GX_DisplayTransfer((u32 *)topTarget->frameBuf.colorBuf, inDim, (u32 *)linear, outDim,
+            // Match C3D_FrameBufTransfer: GX_DisplayTransfer takes source dimensions in both inDim and outDim.
+            GX_DisplayTransfer((u32 *)topTarget->frameBuf.colorBuf, inDim, (u32 *)linear, inDim,
                                PortTop2DTransferFlags(activeTop2DMode));
             DrainGxQueueNow();
             GSPGPU_InvalidateDataCache(linear, transferBytes);
-            UnrotateBgr8ToRgbx(linear, outW, outH, rgbxOut);
+            PortScreenGrabUnrotateBgr8ToRgbx(linear, outW, outH, rgbxOut, width, height);
             linearFree(linear);
-            topBound = false;
+            if (stereoOutputActive && stereo2dSlices.active) {
+                stereo2dSlices.active = false;
+                BindStereoTargetPrefix(topTarget, 0.0f, 0.0f, true);
+                InvalidateStereoDrawState();
+                topBound = true;
+                stereo2dSlices.active = true;
+            } else {
+                mainContext.native.textureValid = false;
+                topBound = false;
+            }
             return true;
         }
+        PortDiagEvent("screen grab", "linearAlloc failed; using framebuffer fallback");
     }
     if (!frameActive)
         DrainGxQueueNow();
@@ -306,7 +298,7 @@ bool PortRenderGrabTopScreen(RwUInt8 *rgbxOut, int width, int height)
         gfxGetScreenFormat(GFX_TOP) != GSP_BGR8_OES)
         return false;
     GSPGPU_InvalidateDataCache(fb, (size_t)fbW * fbH * 3);
-    UnrotateBgr8ToRgbx(fb, fbW, fbH, rgbxOut);
+    PortScreenGrabUnrotateBgr8ToRgbx(fb, fbW, fbH, rgbxOut, width, height);
     return true;
 }
 

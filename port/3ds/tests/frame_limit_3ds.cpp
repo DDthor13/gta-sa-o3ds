@@ -64,10 +64,22 @@ static void CheckOverrunReanchor()
     CHECK(Port3dsStereoFrameOverran(25.0f, 3));
     CHECK(Port3dsStereoFrameHasHeadroom(32.9f));
     CHECK(!Port3dsStereoFrameHasHeadroom(33.0f));
-    // Pipelined completion uses max(activeCpu + gpuWait, frameEnd + gpuDraw).
-    CHECK(Port3dsStereoCompletedFrameMs(25.5f, 0.0f, 13.4f, 19.0f) < PORT_3DS_STEREO_HEADROOM_MS);
-    CHECK(!Port3dsStereoFrameHasHeadroom(Port3dsStereoCompletedFrameMs(31.0f, 0.0f, 15.0f, 27.0f)));
-    CHECK(!Port3dsStereoFrameHasHeadroom(Port3dsStereoCompletedFrameMs(28.0f, 6.0f, 13.0f, 16.0f)));
+    // Pipelined completion uses max(activeCpu + gpuWait, max(frameEnd, gpuStart + gpuDraw)).
+    // Overlapped CPU+GPU frame: GPU started at 8.0 ms and ran 22.0 ms (finishing at 30.0 ms < 33.0 ms).
+    float overlappedMs = Port3dsStereoCompletedFrameMs(25.5f, 0.0f, 8.0f, 24.0f, 22.0f);
+    CHECK(overlappedMs > 29.99f && overlappedMs < 30.01f);
+    CHECK(Port3dsStereoFrameHasHeadroom(overlappedMs));
+    // Short GPU draw finishing before frameEnd is bounded below by frameEnd.
+    float shortGpuMs = Port3dsStereoCompletedFrameMs(25.0f, 0.0f, 8.0f, 24.0f, 10.0f);
+    CHECK(shortGpuMs > 24.99f && shortGpuMs < 25.01f);
+    CHECK(Port3dsStereoFrameHasHeadroom(shortGpuMs));
+    // Non-overlapped fallback (gpuStart == frameEnd) matches frameEnd + gpuDraw.
+    CHECK(Port3dsStereoCompletedFrameMs(25.5f, 0.0f, 13.4f, 13.4f, 19.0f) < PORT_3DS_STEREO_HEADROOM_MS);
+    CHECK(!Port3dsStereoFrameHasHeadroom(Port3dsStereoCompletedFrameMs(31.0f, 0.0f, 15.0f, 15.0f, 27.0f)));
+    // Heavy GPU tail past 33 ms even with early submit prevents premature upshift.
+    CHECK(!Port3dsStereoFrameHasHeadroom(Port3dsStereoCompletedFrameMs(26.0f, 0.0f, 8.0f, 24.0f, 26.0f)));
+    // CPU + GPU wait exceeding 33 ms prevents premature upshift.
+    CHECK(!Port3dsStereoFrameHasHeadroom(Port3dsStereoCompletedFrameMs(28.0f, 6.0f, 8.0f, 13.0f, 16.0f)));
 }
 
 static void CheckStereoPacingHysteresis()
@@ -127,6 +139,19 @@ static void CheckStereoPacingHysteresis()
     CHECK(state.upshiftStreak == 0);
     CHECK(state.downshiftStreak == 0);
     CHECK(Port3dsStereoPacingStep(state, 1u, true, true, false) == 1u);
+
+    // Overlapped stereo frames under 33 ms completed time upshift cleanly from 3 to 2 VBlanks.
+    Port3dsStereoPacingReset(state, 2u);
+    for (int i = 0; i < PORT_3DS_STEREO_DOWNSHIFT_STREAK; i++)
+        Port3dsStereoPacingStep(state, 2u, true, true, false);
+    CHECK(state.effectiveVBlanks == 3u);
+    for (int i = 0; i < PORT_3DS_STEREO_UPSHIFT_STREAK; i++) {
+        float completedMs = Port3dsStereoCompletedFrameMs(26.0f, 0.0f, 8.0f, 24.0f, 22.0f);
+        bool hasHeadroom = Port3dsStereoFrameHasHeadroom(completedMs) && Port3dsStereoFrameHasHeadroom(26.0f);
+        unsigned int vblanks = Port3dsStereoPacingStep(state, 2u, true, false, hasHeadroom);
+        CHECK(vblanks == (i + 1 < PORT_3DS_STEREO_UPSHIFT_STREAK ? 3u : 2u));
+    }
+    CHECK(state.effectiveVBlanks == 2u);
 }
 
 int main()

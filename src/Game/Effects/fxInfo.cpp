@@ -627,7 +627,27 @@ void FxInfoFriction_c::GetValue(float st, float pt, float dt, float len, bool8 u
     float values[FX_INFO_MAX_ATTRIBS];
     m_interpInfo.GetVal(values, time);
 
+#ifdef PLATFORM_3DS
+    // Cache the last friction base and exponent to avoid repeated powf calls per frame.
+    static float cachedVal = 0.0f;
+    static float cachedExp = -1.0f;
+    static float cachedScale = 1.0f;
+    const float expVal = dt * 50.0f;
+    float scale;
+    if (values[0] == cachedVal && expVal == cachedExp)
+    {
+        scale = cachedScale;
+    }
+    else
+    {
+        scale = CMaths::Pow(values[0], expVal);
+        cachedVal = values[0];
+        cachedExp = expVal;
+        cachedScale = scale;
+    }
+#else
     float scale = CMaths::Pow(values[0], dt * 50.0f);
+#endif
 
     RwV3dScale(&((MovementInfo_t *)settings)->vel, &((MovementInfo_t *)settings)->vel, scale);
 }
@@ -743,6 +763,10 @@ void FxInfoGroundCollide_c::Load(s_native fileId, int32 version)
 
 void FxInfoGroundCollide_c::GetValue(float st, float pt, float dt, float len, bool8 useConst, void *settings)
 {
+#ifdef PLATFORM_3DS
+    // Ground test compares pos.z against itself, so bounce code is unreachable.
+    return;
+#else
     float time;
     if (m_timeModeParticle)
         time = pt;
@@ -808,6 +832,7 @@ void FxInfoGroundCollide_c::GetValue(float st, float pt, float dt, float len, bo
             ((MovementInfo_t *)settings)->pos.z = groundLevel;
         }
     }
+#endif
 }
 
 FxInfoWind_c::FxInfoWind_c()

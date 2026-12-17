@@ -17,6 +17,8 @@ PortDrawDistanceSource PortVehicleLodLoad(const char *text);
 float PortVehicleLodScale();
 // Test scripts: this scale from now on
 void PortVehicleLodSet(float scale);
+// Scale effective vehicle LOD switch distance tighter during stereoscopic 3D output.
+void PortVehicleLodSetStereo(bool active);
 // Log and screen text, for example "0.536 default"
 void PortVehicleLodDescribe(char *text, unsigned size);
 

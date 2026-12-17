@@ -143,29 +143,93 @@ static void CheckClasses()
     ResetClasses();
 }
 
-// Verify default 4.0 screenful budget and optional per-particle cap bypass
+// Verify default 2.8 screenful budget, exhaustion queries, and cap bypass.
 static void CheckDefaultBudget()
 {
     PortFxFillBeginFrame();
+    CHECK(!PortFxFillExhausted());
     CHECK(!PortFxFillTake(0.3f));
     CHECK(PortFxFillTake(0.25f));
+    CHECK(!PortFxFillExhausted());
 
     PortFxFillBeginFrame();
+    CHECK(!PortFxFillExhausted());
     CHECK(PortFxFillTake(1.0f, false));
     CHECK(PortFxFillTake(1.0f, false));
-    CHECK(PortFxFillTake(1.0f, false));
-    CHECK(PortFxFillTake(1.0f, false));
+    CHECK(!PortFxFillExhausted());
+    CHECK(PortFxFillTake(0.8f, false));
+    CHECK(PortFxFillExhausted());
     CHECK(!PortFxFillTake(0.1f, false));
     CHECK(!PortFxFillTake(0.1f));
 
     PortFxFillBeginFrame();
     CHECK(PortFxFillTake(0.25f));
-    CHECK(PortFxFillTake(3.75f, false));
+    CHECK(PortFxFillTake(2.55f, false));
+    CHECK(PortFxFillExhausted());
     CHECK(!PortFxFillTake(0.01f, false));
+}
+
+// Verify stereoscopic scaling tightens both per-particle cap and total budget.
+static void CheckStereoScaling()
+{
+    PortFxFillSetCap(25);
+    PortFxFillSetBudget(28);
+    PortFxFillSetStereoActive(true);
+
+    PortFxFillBeginFrame();
+    CHECK(!PortFxFillExhausted());
+    CHECK(!PortFxFillTake(0.19f));
+    CHECK(PortFxFillTake(0.18f));
+    CHECK(!PortFxFillExhausted());
+
+    // Default 2.8 screens scales by 0.60x to 1.68 screens in stereo mode.
+    PortFxFillBeginFrame();
+    CHECK(PortFxFillTake(1.0f, false));
+    CHECK(!PortFxFillExhausted());
+    CHECK(PortFxFillTake(0.68f, false));
+    CHECK(PortFxFillExhausted());
+    CHECK(!PortFxFillTake(0.05f, false));
+
+    // Restoring mono mode re-enables exact 25 percent cap and 2.8 screen budget.
+    PortFxFillSetStereoActive(false);
+    PortFxFillBeginFrame();
+    CHECK(!PortFxFillExhausted());
+    CHECK(PortFxFillTake(0.25f));
+    CHECK(!PortFxFillTake(0.26f));
+    CHECK(PortFxFillTake(2.55f, false));
+    CHECK(PortFxFillExhausted());
+}
+
+// Verify heat-haze mask quad visibility and clamped normalized screen bounds tracking.
+static void CheckHeatHazeBounds()
+{
+    float minX = -1.0f, minY = -1.0f, maxX = -1.0f, maxY = -1.0f;
+    PortFxHeatHazeBegin();
+    CHECK(!PortFxHeatHazeGetBounds(&minX, &minY, &maxX, &maxY));
+
+    // Completely off-screen quads must not mark heat haze visible.
+    PortFxHeatHazeRecordQuad(-0.5f, 0.2f, 0.0f, 0.4f);
+    PortFxHeatHazeRecordQuad(1.0f, 0.2f, 1.5f, 0.4f);
+    PortFxHeatHazeRecordQuad(0.2f, -0.5f, 0.4f, 0.0f);
+    PortFxHeatHazeRecordQuad(0.2f, 1.0f, 0.4f, 1.5f);
+    CHECK(!PortFxHeatHazeGetBounds(&minX, &minY, &maxX, &maxY));
+
+    // Partially off-screen and inverted quads expand and clamp to [0, 1].
+    PortFxHeatHazeRecordQuad(0.3f, 0.2f, 0.5f, 0.4f);
+    CHECK(PortFxHeatHazeGetBounds(&minX, &minY, &maxX, &maxY));
+    CHECK(Near(minX, 0.3f) && Near(minY, 0.2f) && Near(maxX, 0.5f) && Near(maxY, 0.4f));
+
+    PortFxHeatHazeRecordQuad(0.8f, 1.2f, -0.2f, 0.7f);
+    CHECK(PortFxHeatHazeGetBounds(&minX, &minY, &maxX, &maxY));
+    CHECK(Near(minX, 0.0f) && Near(minY, 0.2f) && Near(maxX, 0.8f) && Near(maxY, 1.0f));
+
+    PortFxHeatHazeBegin();
+    CHECK(!PortFxHeatHazeGetBounds(&minX, &minY, &maxX, &maxY));
 }
 
 static void ResetFill()
 {
+    PortFxFillSetStereoActive(false);
     PortFxFillSetCap(0);
     PortFxFillSetBudget(0);
     PortFxFillBeginFrame();
@@ -244,15 +308,20 @@ static void CheckBudget()
     ResetFill();
     PortFxFillSetBudget(5);
     PortFxFillBeginFrame();
+    CHECK(!PortFxFillExhausted());
     CHECK(PortFxFillTake(0.3f));
+    CHECK(!PortFxFillExhausted());
     CHECK(PortFxFillTake(0.3f));
+    CHECK(PortFxFillExhausted());
     CHECK(!PortFxFillTake(0.3f));
     CHECK(!PortFxFillTake(0.01f));
     PortFxFillBeginFrame();
+    CHECK(!PortFxFillExhausted());
     CHECK(PortFxFillTake(0.3f));
 
     PortFxFillSetCap(0);
     PortFxFillSetBudget(0);
+    CHECK(!PortFxFillExhausted());
     CHECK(PortFxFillTake(0.5f));
     CHECK(PortFxFillTake(0.25f));
     CHECK(PortFxFillTake(1.0f));
@@ -266,6 +335,8 @@ int main()
     CheckTriangles();
     CheckClasses();
     CheckDefaultBudget();
+    CheckStereoScaling();
+    CheckHeatHazeBounds();
     CheckWindowTotals();
     CheckCap();
     CheckWindows();

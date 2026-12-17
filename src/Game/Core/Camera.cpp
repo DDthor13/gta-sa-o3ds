@@ -107,7 +107,18 @@
 // after mblur.h and PostEffects.h, -17); Camera's room goes from -1..+11 to -7..+5
 #include "MovieTool.h"
 #ifdef PLATFORM_3DS
+#include "gyro_3ds.h"
 #include "special_stick_3ds.h"
+
+// Consume pending gyroscope aiming deltas using the active look inversion settings.
+static inline bool PortConsumeCameraGyro(float fovDeg, float *outBeta, float *outAlpha)
+{
+    if (CPad::GetPad(0)->DisablePlayerControls)
+        return false;
+    const bool invertX = FrontEndMenuManager.m_PrefsJoyRightXInvert;
+    const bool invertY = (FrontEndMenuManager.m_PrefsJoyRightYInvert != (CPad::bInvertLook4Pad != 0));
+    return PortGyroConsumeAimDelta(fovDeg, invertX, invertY, outBeta, outAlpha);
+}
 #endif
 
 // Android's Camera.cpp declares these two here (106-107), ahead of gHandShaker
@@ -2006,6 +2017,17 @@ void CCam::Process_1rstPersonPedOnPC(const CVector &ThisCamsTarget, float Target
 
             Beta += StickBetaOffset;
             Alpha += StickAlphaOffset;
+#ifdef PLATFORM_3DS
+            {
+                float gyroBeta = 0.0f;
+                float gyroAlpha = 0.0f;
+                if (PortConsumeCameraGyro(FOV, &gyroBeta, &gyroAlpha))
+                {
+                    Beta += gyroBeta;
+                    Alpha += gyroAlpha;
+                }
+            }
+#endif
             ClipBeta();
 
             if (Alpha > 1.0471976f)
@@ -2779,6 +2801,17 @@ void CCam::Process_M16_1stPerson(const CVector &ThisCamsTarget, float TargetOrie
 
         Beta += StickBetaOffset;
         Alpha += StickAlphaOffset;
+#ifdef PLATFORM_3DS
+        {
+            float gyroBeta = 0.0f;
+            float gyroAlpha = 0.0f;
+            if (PortConsumeCameraGyro(FOV, &gyroBeta, &gyroAlpha))
+            {
+                Beta += gyroBeta;
+                Alpha += gyroAlpha;
+            }
+        }
+#endif
         ClipBeta();
 
         // A fix of PC's own (#4427, camA): PC tests `m_nCamBumpedTime > 0` and ends the bump at `now > bumped + 600`.
@@ -3133,6 +3166,17 @@ void CCam::Process_Rocket(const CVector &ThisCamsTarget, float TargetOrientation
 
         Beta += StickBetaOffset;
         Alpha += StickAlphaOffset;
+#ifdef PLATFORM_3DS
+        {
+            float gyroBeta = 0.0f;
+            float gyroAlpha = 0.0f;
+            if (PortConsumeCameraGyro(FOV, &gyroBeta, &gyroAlpha))
+            {
+                Beta += gyroBeta;
+                Alpha += gyroAlpha;
+            }
+        }
+#endif
         ClipBeta();
 
         float MaxRotationUp = 60.0f * PI / 180.0f;
@@ -11350,6 +11394,12 @@ void CCam::Process_AimWeapon(const CVector &ThisCamsTarget, float TargetOrientat
         AlphaSpeed = fRate * AlphaSpeed + fOneMinusRate * StickAlphaOffset;
         StickBetaOffset = BetaSpeed * CTimer::GetTimeStep();  // the speeds are a time step's (above)
         StickAlphaOffset = AlphaSpeed * CTimer::GetTimeStep();
+#ifdef PLATFORM_3DS
+        float gyroBeta = 0.0f;
+        float gyroAlpha = 0.0f;
+        if (pPed->GetWeaponLockOnTarget() == NULL)
+            PortConsumeCameraGyro(FOV, &gyroBeta, &gyroAlpha);
+#endif
 
         if (pPed->m_nPedFlags.bInVehicle && pPed->m_pMyVehicle && pPed->m_pMyVehicle->pDriver != pPed)
         {
@@ -11368,7 +11418,11 @@ void CCam::Process_AimWeapon(const CVector &ThisCamsTarget, float TargetOrientat
         }
         else if (pPed->m_nPedFlags.bInVehicle && pPed->m_pMyVehicle && pPed->m_pMyVehicle->pDriver == pPed)
         {
+#ifdef PLATFORM_3DS
+            if (fStickX != 0.0f || fStickY != 0.0f || gyroBeta != 0.0f || gyroAlpha != 0.0f)
+#else
             if (fStickX != 0.0f || fStickY != 0.0f)
+#endif
                 ACQUIRED_FREEAIM_INCAR_IDLE_COUNTER = 0;
             else if (!CPad::GetPad(0)->GetWeapon((CPlayerPed *)pPed))
                 ACQUIRED_FREEAIM_INCAR_IDLE_COUNTER += CTimer::GetTimeElapsedInMilliseconds();
@@ -11486,6 +11540,9 @@ void CCam::Process_AimWeapon(const CVector &ThisCamsTarget, float TargetOrientat
             else
             {
                 Alpha += StickAlphaOffset;
+#ifdef PLATFORM_3DS
+                Alpha += gyroAlpha;
+#endif
             }
         }
         else
@@ -11493,6 +11550,10 @@ void CCam::Process_AimWeapon(const CVector &ThisCamsTarget, float TargetOrientat
             ACQUIRED_FREEAIM_PEDHEADING = -1001.0f;
             Beta += StickBetaOffset;
             Alpha += StickAlphaOffset;
+#ifdef PLATFORM_3DS
+            Beta += gyroBeta;
+            Alpha += gyroAlpha;
+#endif
         }
     }
 

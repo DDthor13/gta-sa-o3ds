@@ -562,10 +562,11 @@ void CCustomCarEnvMapPipeline::CustomPipeRenderCB(RwResEntry *repEntry, void *ob
     ctx.bScorched = (atomicId & VEHICLE_ATOMIC_PIPE_NO_EXTRA_PASSES) && !(RpLightGetFlags(pDirect) & rpLIGHTLIGHTATOMICS);
     ctx.lighting = PortPipeLightingEnabled();
     ctx.fLightingMult = m_EnvMapLightingMult * 1.85f;
-    const bool matfxEnvOn = PortVfxGetMatFxEnv() && !PortRenderStereoActive();
+    const bool stereoActive = PortRenderStereoActive();
+    const bool matfxEnvOn = PortVfxGetMatFxEnv() && !stereoActive;
     ctx.allowEnvMap1 = !bNoExtraPasses && matfxEnvOn;
     ctx.allowEnvMap2 = ctx.allowEnvMap1 && ((geometryFlags & rpGEOMETRYTEXTURED2) != 0);
-    ctx.allowSpecMap = !ctx.bScorched && (!bNoExtraPasses || g_fx.GetFxQuality() >= FX_QUALITY_HIGH);
+    ctx.allowSpecMap = !stereoActive && !ctx.bScorched && (!bNoExtraPasses || g_fx.GetFxQuality() >= FX_QUALITY_HIGH);
     int32 env2Shininess = (int32)(ctx.fLightingMult * 24.0f);
     if (env2Shininess > 255)
         env2Shininess = 255;
@@ -578,7 +579,7 @@ void CCustomCarEnvMapPipeline::CustomPipeRenderCB(RwResEntry *repEntry, void *ob
     ctx.passActive = false;
     ctx.env1ScaleValid = false;
     ctx.env1ShininessValid = false;
-    ctx.applySpec = ctx.lighting && !ctx.bScorched;
+    ctx.applySpec = ctx.lighting && !ctx.bScorched && !stereoActive;
     if (ctx.applySpec)
     {
         RwV3d specDir = specularLight.Direction;

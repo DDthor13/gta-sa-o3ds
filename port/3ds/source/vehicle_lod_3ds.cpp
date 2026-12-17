@@ -16,6 +16,8 @@ bool vehicleLodScripted;
 bool vehicleFarWheels;
 // Combine a vehicle's wheel atomics into batched wheel sets.
 bool vehicleWheelSets = true;
+// Tighten vehicle LOD distance multiplier during stereoscopic 3D output.
+bool vehicleLodStereo;
 
 float Clamp(float scale, bool *clamped)
 {
@@ -50,7 +52,12 @@ PortDrawDistanceSource PortVehicleLodLoad(const char *text)
 
 float PortVehicleLodScale()
 {
-    return vehicleLodScale;
+    return vehicleLodStereo ? vehicleLodScale * 0.75f : vehicleLodScale;
+}
+
+void PortVehicleLodSetStereo(bool active)
+{
+    vehicleLodStereo = active;
 }
 
 void PortVehicleLodSet(float scale)

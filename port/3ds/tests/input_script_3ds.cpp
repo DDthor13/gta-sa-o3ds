@@ -1214,6 +1214,18 @@ static void CheckBike()
     CHECK(Port3dsParseInputScript("0 bike 1 2 north\n", &script) == 1);
 }
 
+// Verify photo script command accepts zero trailing arguments.
+static void CheckPhoto()
+{
+    CHECK(Port3dsParseInputScript("0 photo\n10 PHOTO\n", &script) == 0);
+    CHECK(script.count == 2);
+    CHECK(script.steps[0].command == PORT3DS_SCRIPT_PHOTO);
+    CHECK(script.steps[1].command == PORT3DS_SCRIPT_PHOTO);
+    CHECK(Port3dsParseInputScript("0 photo 0\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 photo now\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 photo 1 2\n", &script) == 1);
+}
+
 int main()
 {
     CheckCommands();
@@ -1255,6 +1267,7 @@ int main()
     CheckEndMission();
     CheckOpaqueSortAndEarlyDepth();
     CheckBike();
+    CheckPhoto();
     CheckSteer();
     CheckPace();
     CheckParse();

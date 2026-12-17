@@ -11,6 +11,7 @@
 #include "gpu_release_3ds.h"
 #include "raster_texels_3ds.h"
 #include "render_hooks_3ds.h"
+#include "stencil_shadow_3ds.h"
 #include "suspend_3ds.h"
 #include "texcache.h"
 #include "texcache_reader_3ds.h"
@@ -47,6 +48,10 @@ int pendingEtcFormat = -1;
 bool pendingAlphaOnly = false;
 // Re-entrant nesting depth forcing RGBA8 format for new textures
 int rgba8TextureDepth = 0;
+// Re-entrant nesting depth upgrading alpha-bearing decoded textures to RGBA8 format.
+int hqAlphaTextureDepth = 0;
+// Carries the decoded texture name across CreateDecodedRaster into CreateGpuTexture.
+const char *pendingTextureName = NULL;
 
 bool degradedLogged;
 
@@ -1274,9 +1279,19 @@ bool CreateGpuTexture(RwRaster *raster, RasterData *data, RwUInt32 levels, bool 
     } else if (pendingAlphaOnly) {
         gpuFormat = GPU_A8;
         level0 = width * height;
-    } else if (rgba8TextureDepth > 0) {
-        gpuFormat = GPU_RGBA8;
-        level0 = width * height * 4;
+    } else {
+        PortDecodedTextureFormat decodedFormat =
+            PortSelectDecodedTextureFormat(alpha, rgba8TextureDepth, hqAlphaTextureDepth, pendingTextureName);
+        if (decodedFormat == PORT_DECODED_TEX_RGBA8) {
+            gpuFormat = GPU_RGBA8;
+            level0 = width * height * 4;
+        } else if (decodedFormat == PORT_DECODED_TEX_RGBA4) {
+            gpuFormat = GPU_RGBA4;
+            level0 = width * height * 2;
+        } else {
+            gpuFormat = GPU_RGB565;
+            level0 = width * height * 2;
+        }
     }
     size_t bytes = C3D_TexCalcTotalSize(level0, maxLevel);
     bool refusingEtc = pendingEtcFormat >= 0 && PortRenderRefusingEtc();
@@ -1446,7 +1461,9 @@ RwBool NativeTextureRead(void *streamIn, void *textureOut, RwInt32)
     bool mipFallback = !PortTexCacheIsActive();
     bool isRadar = mipFallback && TexCache::IsRadarTextureName(header.name);
     RwUInt32 skip = 0;
+    pendingTextureName = header.name;
     RwRaster *raster = CreateDecodedRaster(header.width, header.height, levels, alpha, isRadar, mipFallback, &skip);
+    pendingTextureName = NULL;
     if (!raster) {
         if (preReadLevel0) {
             PortMemoryRasterFree(preReadLevel0Size);
@@ -1800,6 +1817,14 @@ void Port3dsPushRgba8Textures(bool enable)
         rgba8TextureDepth++;
     else if (rgba8TextureDepth > 0)
         rgba8TextureDepth--;
+}
+
+void Port3dsPushHqAlphaTextures(bool enabled)
+{
+    if (enabled)
+        hqAlphaTextureDepth++;
+    else if (hqAlphaTextureDepth > 0)
+        hqAlphaTextureDepth--;
 }
 
 void Port3dsGenerateMipmaps(RwRaster *raster)

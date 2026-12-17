@@ -157,15 +157,26 @@ static void CheckNonOverlappingPitches()
     CHECK(382.0f + primaryLine < 417.2f);
     CHECK(382.0f + 47.0f < 448.0f);
 
-    // SCR_DISPLAY rows (88..298 step 30), Restore Defaults (340), and Back (376) fit cleanly.
-    const float displayLastRowY = 88.0f + 7.0f * 30.0f;
-    CHECK(88.0f - 5.0f > titleBottom);
-    CHECK((88.0f - 1.0f) + 26.0f < 118.0f);
-    CHECK((118.0f - 1.0f) + 26.0f < 148.0f);
-    CHECK(displayLastRowY + 30.0f <= 340.0f);
-    CHECK(340.0f + 30.0f <= 376.0f);
-    CHECK(376.0f + 30.0f < 417.2f);
-    CHECK(376.0f + 47.0f < 448.0f);
+    // SCR_DISPLAY rows (82..306 step 28), Restore Defaults (348), and Back (382) fit cleanly.
+    const float displayLastRowY = 82.0f + 8.0f * 28.0f;
+    CHECK(82.0f - 5.0f > titleBottom);
+    CHECK((82.0f - 1.0f) + 26.0f < 110.0f);
+    CHECK((110.0f - 1.0f) + 26.0f < 138.0f);
+    CHECK(displayLastRowY + 28.0f <= 348.0f);
+    CHECK(348.0f + 28.0f <= 382.0f);
+    CHECK(382.0f + 28.0f < 417.2f);
+    CHECK(382.0f + 47.0f < 448.0f);
+
+    // SCR_CONTROLLER_JOYPADSETTINGS (110..212 step 34, Axis Inversions 256, Back 360) fits cleanly.
+    CHECK(110.0f - 5.0f > titleBottom);
+    CHECK(212.0f + 34.0f <= 256.0f);
+    CHECK(256.0f + 34.0f < 360.0f);
+    CHECK(360.0f + 47.0f < 448.0f);
+
+    // SCR_3DS_AXIS_INVERT (108..172 and 214..278 step 32, Back 360) fits cleanly.
+    CHECK(108.0f - 5.0f > titleBottom);
+    CHECK(172.0f + 32.0f <= 214.0f);
+    CHECK(278.0f + 32.0f < 360.0f);
 
     // SCR_DISPLAY_ADVANCED rows (100..280 step 30), Restore Defaults (336), and Back (374) fit cleanly.
     const float gfxLastRowY = 100.0f + 6.0f * 30.0f;

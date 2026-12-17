@@ -530,6 +530,9 @@ void CMenuManager::DrawBackground()
         break;
     case SCR_CONTROLLER_CONFIG_PC:
     case SCR_CONTROLLER_MOUSESETTINGS:
+#ifdef PLATFORM_3DS
+    case SCR_3DS_AXIS_INVERT:
+#endif
         backgroundToDraw = SPRITEI_MENU_BACKGROUND6;
         break;
     case SCR_AUDIO:
@@ -1682,6 +1685,7 @@ void CMenuManager::DrawStandardMenus(bool8 DrawingCurrentScreen)
     case SCR_DISPLAY_ADVANCED:
 #ifdef PLATFORM_3DS
     case SCR_3DS_EFFECTS:
+    case SCR_3DS_AXIS_INVERT:
 #endif
     case SCR_CONTROLLER_CONFIG_PC:
     case SCR_CONTROLLER_MOUSESETTINGS:

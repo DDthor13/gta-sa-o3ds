@@ -449,10 +449,18 @@ target_include_directories(pixel_font_3ds_test PRIVATE ../include ../source)
 add_test(NAME pixel_font_3ds COMMAND pixel_font_3ds_test)
 
 # Verify bottom screen map and touch HUD layouts, coordinates, and pointer state
-add_executable(bottom_ui_3ds_test bottom_ui_3ds.cpp ../source/bottom_ui_state_3ds.cpp)
+add_executable(bottom_ui_3ds_test bottom_ui_3ds.cpp ../source/bottom_ui_state_3ds.cpp ../source/bottom_pickers_3ds.cpp)
 set_property(TARGET bottom_ui_3ds_test PROPERTY CXX_STANDARD 98)
 target_include_directories(bottom_ui_3ds_test PRIVATE ../include)
 add_test(NAME bottom_ui_3ds COMMAND bottom_ui_3ds_test)
+
+# Verify bottom screen quick weapon and radio picker grids, hit testing, and auto-dismiss rules
+add_executable(bottom_pickers_3ds_test bottom_pickers_3ds.cpp ../source/bottom_pickers_3ds.cpp
+  ../source/bottom_ui_state_3ds.cpp)
+set_property(TARGET bottom_pickers_3ds_test PROPERTY CXX_STANDARD 98)
+target_compile_definitions(bottom_pickers_3ds_test PRIVATE GTASA_3DS_HOST_TEST=1)
+target_include_directories(bottom_pickers_3ds_test PRIVATE ../include)
+add_test(NAME bottom_pickers_3ds COMMAND bottom_pickers_3ds_test)
 
 # Verify top-screen 2D super-resolution mode resolution, target sizing, transfer flags, and scissor bounds
 add_executable(wide_aa_3ds_test wide_aa_3ds.cpp ../source/vfx_settings_3ds.cpp)
@@ -478,3 +486,21 @@ target_compile_features(bank_loader_3ds_test PRIVATE cxx_std_98)
 target_compile_definitions(bank_loader_3ds_test PRIVATE PLATFORM_3DS __int64=long\ long)
 target_include_directories(bank_loader_3ds_test PRIVATE ../include ../../../src/Game ../../../src/RenderWare/include)
 add_test(NAME bank_loader_3ds COMMAND bank_loader_3ds_test)
+
+# Verify stencil shadow culling, caching, and alpha-only high-quality texture selection
+add_executable(stencil_shadow_3ds_test stencil_shadow_3ds.cpp)
+set_property(TARGET stencil_shadow_3ds_test PROPERTY CXX_STANDARD 98)
+target_include_directories(stencil_shadow_3ds_test PRIVATE ../include)
+add_test(NAME stencil_shadow_3ds COMMAND stencil_shadow_3ds_test)
+
+# Verify top-screen BGR8 framebuffer unrotation and wide 2:1 downscaling for Gallery photos
+add_executable(screen_grab_3ds_test screen_grab_3ds.cpp)
+set_property(TARGET screen_grab_3ds_test PROPERTY CXX_STANDARD 98)
+target_include_directories(screen_grab_3ds_test PRIVATE ../source)
+add_test(NAME screen_grab_3ds COMMAND screen_grab_3ds_test)
+
+# Verify New 3DS gyroscope filter math, FOV scaling, and refcount-safe power transitions
+add_executable(gyro_3ds_test gyro_3ds.cpp ../source/gyro_3ds.cpp)
+set_property(TARGET gyro_3ds_test PROPERTY CXX_STANDARD 98)
+target_include_directories(gyro_3ds_test PRIVATE ../include)
+add_test(NAME gyro_3ds COMMAND gyro_3ds_test)

@@ -1199,13 +1199,42 @@ bool CPad::LastStationJustUp()
 #ifdef PLATFORM_3DS
 static int s_touchWeaponPending = 0;
 static int s_touchWeaponPulse = 0;
+static int s_touchWeaponSlotPending = -1;
+static int s_touchWeaponSlotPulse = -1;
 
 void CPad::PortQueueTouchWeaponCycle(int step)
 {
     if (step < 0)
+    {
         s_touchWeaponPending = -1;
+        s_touchWeaponSlotPending = -1;
+    }
     else if (step > 0)
+    {
         s_touchWeaponPending = 1;
+        s_touchWeaponSlotPending = -1;
+    }
+}
+
+void CPad::PortQueueTouchWeaponSlot(int slot)
+{
+    if (slot >= 0 && slot <= 12)
+    {
+        s_touchWeaponSlotPending = slot;
+        s_touchWeaponPending = 0;
+    }
+}
+
+bool CPad::PortConsumeTouchWeaponSlot(int *outSlot)
+{
+    if (DisablePlayerControls || bDisablePlayerCycleWeapon)
+        return false;
+    if (this != &Pads[0] || s_touchWeaponSlotPulse < 0)
+        return false;
+    if (outSlot)
+        *outSlot = s_touchWeaponSlotPulse;
+    s_touchWeaponSlotPulse = -1;
+    return true;
 }
 #endif
 
@@ -2016,6 +2045,8 @@ void CPad::Clear(bool bOkToClearTheDisableFlag, bool bReinit)
     {
         s_touchWeaponPending = 0;
         s_touchWeaponPulse = 0;
+        s_touchWeaponSlotPending = -1;
+        s_touchWeaponSlotPulse = -1;
     }
 #endif
 
@@ -2069,6 +2100,8 @@ void CPad::Update(Int16 PadNum)
     {
         s_touchWeaponPulse = s_touchWeaponPending;
         s_touchWeaponPending = 0;
+        s_touchWeaponSlotPulse = s_touchWeaponSlotPending;
+        s_touchWeaponSlotPending = -1;
     }
 #endif
     OldState = NewState;

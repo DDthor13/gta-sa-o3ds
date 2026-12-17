@@ -205,6 +205,8 @@ void PortRenderLinearSnap(const char *label);
 void PortRenderSetCameraCopy(bool enabled);
 // Enable or disable promoting hot textures into VRAM, demoting resident entries when disabled.
 void PortRenderSetVramTexEnabled(bool enabled);
+// Upgrade alpha-bearing decoded textures to RGBA8 inside scoped dictionary loads.
+void Port3dsPushHqAlphaTextures(bool enabled);
 // Configure renderer draw paths, command-list partitioning, and diagnostic comparison switches.
 void PortRenderSetDirectDraws(bool enabled);
 void PortRenderSetWorldApart(bool apart);

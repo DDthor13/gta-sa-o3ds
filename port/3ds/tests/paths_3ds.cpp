@@ -2,6 +2,7 @@
 #include "platform/platform.h"
 #include "diagnostics_3ds.h"
 
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -52,11 +53,15 @@ void CheckRead(const char *path, const char *mode, const char *expected)
     CHECK(strcmp(buffer, expected) == 0);
 }
 
+int diagEvents;
+int diagFailures;
+int diagReports;
+
 }  // namespace
 
-void PortDiagEvent(const char *, const char *) {}
-void PortDiagFailure(const char *, const char *, int) {}
-void PortDiagReport(const char *, const char *) {}
+void PortDiagEvent(const char *, const char *) { diagEvents++; }
+void PortDiagFailure(const char *, const char *, int) { diagFailures++; }
+void PortDiagReport(const char *, const char *) { diagReports++; }
 
 int main()
 {
@@ -71,11 +76,13 @@ int main()
 
     std::string rootDir(root);
     std::string userDir = rootDir + "/user";
+    std::string galleryDir = userDir + "/Gallery";
     std::string dataDir = rootDir + "/data";
     std::string audioDir = rootDir + "/audio";
     std::string configDir = audioDir + "/CONFIG";
 
     CHECK(mkdir(userDir.c_str(), 0755) == 0);
+    CHECK(mkdir(galleryDir.c_str(), 0755) == 0);
     CHECK(mkdir(dataDir.c_str(), 0755) == 0);
     CHECK(mkdir(audioDir.c_str(), 0755) == 0);
     CHECK(mkdir(configDir.c_str(), 0755) == 0);
@@ -126,11 +133,64 @@ int main()
     }
     CheckRead("user\\CREATED.BIN", "rb", "ok");
 
+    // Gallery photo probing normalizes backslashes without diagnostic error side effects.
+    CHECK(gtasa_chdir(userDir.c_str()) == 0);
+    CHECK(ResolvePath("Gallery\\gallery1.jpg") == "Gallery/gallery1.jpg");
+    int beforeEvents = diagEvents;
+    int beforeFailures = diagFailures;
+    int beforeReports = diagReports;
+    errno = 0;
+    CHECK(!PortStatPath("Gallery\\gallery1.jpg", &info));
+    CHECK(errno == ENOENT);
+    CHECK(diagEvents == beforeEvents && diagFailures == beforeFailures && diagReports == beforeReports);
+
+    // Sequential gallery photo creation advances cleanly from gallery1.jpg to gallery2.jpg.
+    FILE *photo1 = PortOpenPath("Gallery\\gallery1.jpg", "wb");
+    CHECK(photo1 != NULL);
+    if (photo1) {
+        fwrite("jpg1", 1, 4, photo1);
+        fclose(photo1);
+    }
+    memset(&info, 0, sizeof(info));
+    CHECK(PortStatPath("Gallery\\gallery1.jpg", &info));
+    CHECK(info.st_size == 4);
+    CHECK(stat((galleryDir + "/gallery1.jpg").c_str(), &info) == 0);
+
+    int photoIndex = 1;
+    char photoPath[64];
+    snprintf(photoPath, sizeof(photoPath), "Gallery\\gallery%d.jpg", photoIndex);
+    errno = 0;
+    while (PortStatPath(photoPath, &info)) {
+        photoIndex++;
+        snprintf(photoPath, sizeof(photoPath), "Gallery\\gallery%d.jpg", photoIndex);
+        errno = 0;
+    }
+    CHECK(photoIndex == 2);
+    CHECK(strcmp(photoPath, "Gallery\\gallery2.jpg") == 0);
+    CHECK(errno == ENOENT);
+    CHECK(diagEvents == beforeEvents && diagFailures == beforeFailures && diagReports == beforeReports);
+
+    FILE *photo2 = PortOpenPath(photoPath, "wb");
+    CHECK(photo2 != NULL);
+    if (photo2) {
+        fwrite("jpg2", 1, 4, photo2);
+        fclose(photo2);
+    }
+    memset(&info, 0, sizeof(info));
+    CHECK(PortStatPath("Gallery\\gallery2.jpg", &info));
+    CHECK(info.st_size == 4);
+    CHECK(stat((galleryDir + "/gallery2.jpg").c_str(), &info) == 0);
+    CheckRead("Gallery\\gallery1.jpg", "rb", "jpg1");
+    CheckRead("Gallery\\gallery2.jpg", "rb", "jpg2");
+
     CHECK(chdir(originalCwd) == 0);
+    unlink((galleryDir + "/gallery1.jpg").c_str());
+    unlink((galleryDir + "/gallery2.jpg").c_str());
     unlink((userDir + "/created.bin").c_str());
     unlink((dataDir + "/fonts.dat").c_str());
     unlink((dataDir + "/handling.cfg").c_str());
     unlink((configDir + "/BankSlot.dat").c_str());
+    rmdir(galleryDir.c_str());
     rmdir(configDir.c_str());
     rmdir(audioDir.c_str());
     rmdir(dataDir.c_str());

@@ -453,6 +453,8 @@ public:
     bool CycleWeaponRightJustDown();
 #ifdef PLATFORM_3DS
     static void PortQueueTouchWeaponCycle(int step);
+    static void PortQueueTouchWeaponSlot(int slot);
+    bool PortConsumeTouchWeaponSlot(int *outSlot);
 #endif
     Bool8 GetTarget();
     bool TargetJustDown();

@@ -268,6 +268,18 @@ void RotateVecIntoVec(RwV3d *vecRes, RwV3d *vec, RwV3d *vecAlign)
     RwV3dNormalize(&vecOrth1, &vecOrth1);
     RwV3dCrossProduct(&vecOrth2, vecAlign, &vecOrth1);
 
+#ifdef PLATFORM_3DS
+    // Multiply directly by the orthonormal basis instead of allocating a temporary RenderWare matrix.
+    const float vx = vec->x;
+    const float vy = vec->y;
+    const float vz = vec->z;
+    const float ax = vecAlign->x;
+    const float ay = vecAlign->y;
+    const float az = vecAlign->z;
+    vecRes->x = vx * vecOrth1.x + vy * ax + vz * vecOrth2.x;
+    vecRes->y = vx * vecOrth1.y + vy * ay + vz * vecOrth2.y;
+    vecRes->z = vx * vecOrth1.z + vy * az + vz * vecOrth2.z;
+#else
     RwMatrix *pMat = g_fxMan.FxRwMatrixCreate();
 
     pMat->right.x = vecOrth1.x;
@@ -291,6 +303,7 @@ void RotateVecIntoVec(RwV3d *vecRes, RwV3d *vec, RwV3d *vecAlign)
     RwV3dTransformVectors(vecRes, vec, 1, pMat);
 
     g_fxMan.FxRwMatrixDestroy(pMat);
+#endif
 }
 
 void RotateVecAboutVec(RwV3d *vecRes, RwV3d *vec, RwV3d *axis, float angle)
@@ -430,6 +443,14 @@ void FxEmitterBP_c::Render(RwCamera *camPtr, uint32 txdHashKey, float brightness
         return;
     }
 
+#ifdef PLATFORM_3DS
+    // Skip emitter setup and particle traversal once the per-frame fill budget is exhausted.
+    if (PortFxFillExhausted())
+    {
+        return;
+    }
+#endif
+
     static RwImVertexIndex axisVertexIndices[4];
     RwV3d prtUp, prtRight, prtAt;
     RwRaster *pRaster = RwTextureGetRaster(m_texturePtr);
@@ -463,6 +484,10 @@ void FxEmitterBP_c::Render(RwCamera *camPtr, uint32 txdHashKey, float brightness
     FxEmitterPrt_c *prtPtr = (FxEmitterPrt_c *)m_particleList.GetHead();
     while (prtPtr)
     {
+#ifdef PLATFORM_3DS
+        if (PortFxFillExhausted())
+            break;
+#endif
         RwV3d prtPos;
 
         if (prtPtr->m_localToSystem)
@@ -490,6 +515,19 @@ void FxEmitterBP_c::Render(RwCamera *camPtr, uint32 txdHashKey, float brightness
         if (renderInfo.smokeType > -1 &&
             FxParticlesThisFrame(FX_TRAIL_SMOKE_PER_FRAME, (uint32)(prtPtr - g_fxMan.m_emitterParticles)) > 0)
         {
+#ifdef PLATFORM_3DS
+            const float inv255 = 1.0f / 255.0f;
+            float bright = CGeneral::GetRandomNumberInRange(-renderInfo.smokeBright, renderInfo.smokeBright) * inv255;
+
+            FxPrtMult_c fxMults;
+            fxMults.m_red = MIN(1.0f, renderInfo.smokeRed * inv255 + bright);
+            fxMults.m_red = MAX(0.0f, fxMults.m_red);
+            fxMults.m_green = MIN(1.0f, renderInfo.smokeGreen * inv255 + bright);
+            fxMults.m_green = MAX(0.0f, fxMults.m_green);
+            fxMults.m_blue = MIN(1.0f, renderInfo.smokeBlue * inv255 + bright);
+            fxMults.m_blue = MAX(0.0f, fxMults.m_blue);
+            fxMults.m_alpha = renderInfo.smokeAlpha * inv255;
+#else
             float bright = CGeneral::GetRandomNumberInRange(-renderInfo.smokeBright, renderInfo.smokeBright) / 255.0f;
 
             FxPrtMult_c fxMults;
@@ -504,6 +542,7 @@ void FxEmitterBP_c::Render(RwCamera *camPtr, uint32 txdHashKey, float brightness
             fxMults.m_blue = MIN(1.0f, renderInfo.smokeBlue / 255.0f + bright);
             fxMults.m_blue = MAX(0.0f, fxMults.m_blue);
             fxMults.m_alpha = renderInfo.smokeAlpha / 255.0f;
+#endif
             fxMults.m_size = renderInfo.smokeSize;
             fxMults.m_rot = 1.0f;
             fxMults.m_life = renderInfo.smokeTime;
@@ -514,8 +553,14 @@ void FxEmitterBP_c::Render(RwCamera *camPtr, uint32 txdHashKey, float brightness
                                                  FX_LIGHT_MULT_LIMIT, false);
         }
 
+#ifdef PLATFORM_3DS
+        const float invMultScale = 1.0f / FX_PRT_MULT_SCALE;
+        renderInfo.size.x = renderInfo.size.x + (prtPtr->m_randR * invMultScale - 0.5f) * renderInfo.sizeBias.x;
+        renderInfo.size.y = renderInfo.size.y + (prtPtr->m_randG * invMultScale - 0.5f) * renderInfo.sizeBias.y;
+#else
         renderInfo.size.x = renderInfo.size.x + (prtPtr->m_randR / FX_PRT_MULT_SCALE - 0.5f) * renderInfo.sizeBias.x;
         renderInfo.size.y = renderInfo.size.y + (prtPtr->m_randG / FX_PRT_MULT_SCALE - 0.5f) * renderInfo.sizeBias.y;
+#endif
 
         // statics in libGTASA's DWARF (849/850, plain floats, before the parameters), which mobile's fade folds
         // in. PC has no fade and doesn't read them (unused, they cost nothing under cl, nor as plain consts now)
@@ -524,8 +569,13 @@ void FxEmitterBP_c::Render(RwCamera *camPtr, uint32 txdHashKey, float brightness
 
         if (prtPtr->m_multSize < FX_PRT_MULT_ONE)
         {
+#ifdef PLATFORM_3DS
+            renderInfo.size.x = renderInfo.size.x * (prtPtr->m_multSize * invMultScale);
+            renderInfo.size.y = renderInfo.size.y * (prtPtr->m_multSize * invMultScale);
+#else
             renderInfo.size.x = renderInfo.size.x * (prtPtr->m_multSize / FX_PRT_MULT_SCALE);
             renderInfo.size.y = renderInfo.size.y * (prtPtr->m_multSize / FX_PRT_MULT_SCALE);
+#endif
         }
 
         RwV3d prevToCurrVec;
@@ -579,8 +629,8 @@ void FxEmitterBP_c::Render(RwCamera *camPtr, uint32 txdHashKey, float brightness
             prtPtr = (FxEmitterPrt_c *)m_particleList.GetNext(prtPtr);
             continue;
         }
-        float halfWidth = renderInfo.size.x * (renderInfo.spriteRect.z - renderInfo.spriteRect.w) * 0.5f;
-        float halfHeight = renderInfo.size.y * (renderInfo.spriteRect.x - renderInfo.spriteRect.y) * 0.5f;
+        float halfWidth = fabsf(renderInfo.size.x * (renderInfo.spriteRect.z - renderInfo.spriteRect.w) * 0.5f);
+        float halfHeight = fabsf(renderInfo.size.y * (renderInfo.spriteRect.x - renderInfo.spriteRect.y) * 0.5f);
         float screens = PortFxQuadScreens(halfWidth, halfHeight, depth, viewWindow->x, viewWindow->y);
         if (!PortFxFillTake(screens))
         {
@@ -710,9 +760,15 @@ void FxEmitterBP_c::Render(RwCamera *camPtr, uint32 txdHashKey, float brightness
 
         if (renderInfo.colId == FX_COLOUR_RANGE)
         {
+#ifdef PLATFORM_3DS
+            red = (renderInfo.colour2.red - red) * (prtPtr->m_randR * invMultScale) + red;
+            green = (renderInfo.colour2.green - green) * (prtPtr->m_randG * invMultScale) + green;
+            blue = (renderInfo.colour2.blue - blue) * (prtPtr->m_randB * invMultScale) + blue;
+#else
             red = (renderInfo.colour2.red - red) * (prtPtr->m_randR / FX_PRT_MULT_SCALE) + red;
             green = (renderInfo.colour2.green - green) * (prtPtr->m_randG / FX_PRT_MULT_SCALE) + green;
             blue = (renderInfo.colour2.blue - blue) * (prtPtr->m_randB / FX_PRT_MULT_SCALE) + blue;
+#endif
         }
         else if (renderInfo.colId == FX_COLOUR_BRIGHT)
         {
@@ -750,22 +806,38 @@ void FxEmitterBP_c::Render(RwCamera *camPtr, uint32 txdHashKey, float brightness
 
         if (prtPtr->m_multR < FX_PRT_MULT_ONE)
         {
+#ifdef PLATFORM_3DS
+            red = (prtPtr->m_multR * invMultScale) * red;
+#else
             red = (prtPtr->m_multR / FX_PRT_MULT_SCALE) * red;
+#endif
         }
 
         if (prtPtr->m_multG < FX_PRT_MULT_ONE)
         {
+#ifdef PLATFORM_3DS
+            green = (prtPtr->m_multG * invMultScale) * green;
+#else
             green = (prtPtr->m_multG / FX_PRT_MULT_SCALE) * green;
+#endif
         }
 
         if (prtPtr->m_multB < FX_PRT_MULT_ONE)
         {
+#ifdef PLATFORM_3DS
+            blue = (prtPtr->m_multB * invMultScale) * blue;
+#else
             blue = (prtPtr->m_multB / FX_PRT_MULT_SCALE) * blue;
+#endif
         }
 
         if (prtPtr->m_multA < FX_PRT_MULT_ONE)
         {
+#ifdef PLATFORM_3DS
+            alpha = (prtPtr->m_multA * invMultScale) * alpha;
+#else
             alpha = (prtPtr->m_multA / FX_PRT_MULT_SCALE) * alpha;
+#endif
         }
 
         if (renderInfo.isSelfLit)
@@ -907,6 +979,19 @@ void FxEmitterBP_c::RenderHeatHaze(RwCamera *camPtr, uint32 txdHashKey, float br
         m_fxInfoMan.ProcessRenderInfo(prtPtr->m_fxSysPtr->m_currTime, prtPtr->m_currLife / prtPtr->m_life, 0.0f,
                                       prtPtr->m_fxSysPtr->m_bpPtr->m_length, false, &renderInfo);
 
+#ifdef PLATFORM_3DS
+        const float invMultScale = 1.0f / FX_PRT_MULT_SCALE;
+        renderInfo.size.x =
+            renderInfo.size.x + (((prtPtr->m_randR * invMultScale) - 0.5f) * renderInfo.sizeBias.x);
+        renderInfo.size.y =
+            renderInfo.size.y + (((prtPtr->m_randG * invMultScale) - 0.5f) * renderInfo.sizeBias.y);
+
+        if (prtPtr->m_multSize < FX_PRT_MULT_ONE)
+        {
+            renderInfo.size.x = renderInfo.size.x * (prtPtr->m_multSize * invMultScale);
+            renderInfo.size.y = renderInfo.size.y * (prtPtr->m_multSize * invMultScale);
+        }
+#else
         renderInfo.size.x =
             renderInfo.size.x + (((prtPtr->m_randR / FX_PRT_MULT_SCALE) - 0.5f) * renderInfo.sizeBias.x);
         renderInfo.size.y =
@@ -917,6 +1002,7 @@ void FxEmitterBP_c::RenderHeatHaze(RwCamera *camPtr, uint32 txdHashKey, float br
             renderInfo.size.x = renderInfo.size.x * (prtPtr->m_multSize / FX_PRT_MULT_SCALE);
             renderInfo.size.y = renderInfo.size.y * (prtPtr->m_multSize / FX_PRT_MULT_SCALE);
         }
+#endif
 
         float maxTop = fabsf(renderInfo.size.y * renderInfo.spriteRect.x);
         float maxBot = fabsf(renderInfo.size.y * renderInfo.spriteRect.y);
@@ -935,8 +1021,8 @@ void FxEmitterBP_c::RenderHeatHaze(RwCamera *camPtr, uint32 txdHashKey, float br
             prtPtr = (FxEmitterPrt_c *)m_particleList.GetNext(prtPtr);
             continue;
         }
-        float halfWidth = renderInfo.size.x * (renderInfo.spriteRect.z - renderInfo.spriteRect.w) * 0.5f;
-        float halfHeight = renderInfo.size.y * (renderInfo.spriteRect.x - renderInfo.spriteRect.y) * 0.5f;
+        float halfWidth = fabsf(renderInfo.size.x * (renderInfo.spriteRect.z - renderInfo.spriteRect.w) * 0.5f);
+        float halfHeight = fabsf(renderInfo.size.y * (renderInfo.spriteRect.x - renderInfo.spriteRect.y) * 0.5f);
         float screens = PortFxQuadScreens(halfWidth, halfHeight, depth, viewWindow->x, viewWindow->y);
         if (!PortFxFillTake(screens))
         {
@@ -1077,11 +1163,84 @@ void FxEmitterBP_c::RenderHeatHaze(RwCamera *camPtr, uint32 txdHashKey, float br
         RwV3dScale(&left, &prtRight, renderInfo.size.x * renderInfo.spriteRect.z);
         RwV3dScale(&right, &prtRight, renderInfo.size.x * renderInfo.spriteRect.w);
 
+#ifdef PLATFORM_3DS
+        const float tlX = prtPos.x + top.x + left.x;
+        const float tlY = prtPos.y + top.y + left.y;
+        const float tlZ = prtPos.z + top.z + left.z;
+        const float brX = prtPos.x + bottom.x + right.x;
+        const float brY = prtPos.y + bottom.y + right.y;
+        const float brZ = prtPos.z + bottom.z + right.z;
+        const float trX = prtPos.x + top.x + right.x;
+        const float trY = prtPos.y + top.y + right.y;
+        const float trZ = prtPos.z + top.z + right.z;
+        const float blX = prtPos.x + bottom.x + left.x;
+        const float blY = prtPos.y + bottom.y + left.y;
+        const float blZ = prtPos.z + bottom.z + left.z;
+
+        // Project drawn heat-haze corners into normalized screen bounds for post-effect culling.
+        {
+            const float cx[4] = {tlX, brX, trX, blX};
+            const float cy[4] = {tlY, brY, trY, blY};
+            const float cz[4] = {tlZ, brZ, trZ, blZ};
+            const RwMatrix *viewMat = &camPtr->viewMatrix;
+            const float nearZ = camPtr->nearPlane > 0.05f ? camPtr->nearPlane : 0.05f;
+            float qMinX = 1.0f;
+            float qMinY = 1.0f;
+            float qMaxX = 0.0f;
+            float qMaxY = 0.0f;
+            bool straddlesNear = false;
+            int inFront = 0;
+            for (int c = 0; c < 4; c++)
+            {
+                const float vz = cx[c] * viewMat->right.z + cy[c] * viewMat->up.z + cz[c] * viewMat->at.z + viewMat->pos.z;
+                if (vz <= nearZ)
+                {
+                    straddlesNear = true;
+                    continue;
+                }
+                inFront++;
+                const float recipZ = 1.0f / vz;
+                const float sx =
+                    (cx[c] * viewMat->right.x + cy[c] * viewMat->up.x + cz[c] * viewMat->at.x + viewMat->pos.x) * recipZ;
+                const float sy =
+                    (cx[c] * viewMat->right.y + cy[c] * viewMat->up.y + cz[c] * viewMat->at.y + viewMat->pos.y) * recipZ;
+                if (inFront == 1)
+                {
+                    qMinX = qMaxX = sx;
+                    qMinY = qMaxY = sy;
+                }
+                else
+                {
+                    if (sx < qMinX)
+                        qMinX = sx;
+                    if (sx > qMaxX)
+                        qMaxX = sx;
+                    if (sy < qMinY)
+                        qMinY = sy;
+                    if (sy > qMaxY)
+                        qMaxY = sy;
+                }
+            }
+            if (straddlesNear)
+            {
+                if (inFront > 0 || depth + maxRadius > nearZ)
+                    PortFxHeatHazeRecordQuad(0.0f, 0.0f, 1.0f, 1.0f);
+            }
+            else if (inFront == 4)
+            {
+                PortFxHeatHazeRecordQuad(qMinX, qMinY, qMaxX, qMaxY);
+            }
+        }
+
+        RenderAddQuad(tlX, tlY, tlZ, brX, brY, brZ, trX, trY, trZ, blX, blY, blZ,
+                      renderInfo.colour.red, renderInfo.colour.green, renderInfo.colour.blue, renderInfo.colour.alpha);
+#else
         RenderAddQuad(prtPos.x + top.x + left.x, prtPos.y + top.y + left.y, prtPos.z + top.z + left.z,
                       prtPos.x + bottom.x + right.x, prtPos.y + bottom.y + right.y, prtPos.z + bottom.z + right.z,
                       prtPos.x + top.x + right.x, prtPos.y + top.y + right.y, prtPos.z + top.z + right.z,
                       prtPos.x + bottom.x + left.x, prtPos.y + bottom.y + left.y, prtPos.z + bottom.z + left.z,
                       renderInfo.colour.red, renderInfo.colour.green, renderInfo.colour.blue, renderInfo.colour.alpha);
+#endif
 
         prtPtr = (FxEmitterPrt_c *)m_particleList.GetNext(prtPtr);
     }
@@ -1143,6 +1302,23 @@ bool8 FxEmitterBP_c::UpdateParticle(float deltaTime, FxEmitterPrt_c *prtPtr)
     if ((movementInfo.rot[0] > 0.0f || movementInfo.rot[1] > 0.0f) &&
         (movementInfo.rot[2] > 0.0f || movementInfo.rot[3] > 0.0f))
     {
+#ifdef PLATFORM_3DS
+        const float invMultScale = 1.0f / FX_PRT_MULT_SCALE;
+        if (prtPtr->m_randR < 128)
+        {
+            float d = prtPtr->m_randR * (1.0f / 128.0f);
+            float rotSpeed = movementInfo.rot[0] + d * (movementInfo.rot[1] - movementInfo.rot[0]);
+            float rotFrame = deltaTime * rotSpeed * prtPtr->m_multRot * invMultScale;
+            prtPtr->m_currRot += rotFrame;
+        }
+        else
+        {
+            float d = (prtPtr->m_randR - 128.0f) * (1.0f / 128.0f);
+            float rotSpeed = movementInfo.rot[2] + d * (movementInfo.rot[3] - movementInfo.rot[2]);
+            float rotFrame = deltaTime * rotSpeed * prtPtr->m_multRot * invMultScale;
+            prtPtr->m_currRot -= rotFrame;
+        }
+#else
         if (prtPtr->m_randR < 128)
         {
             float d = prtPtr->m_randR / 128.0f;
@@ -1157,19 +1333,34 @@ bool8 FxEmitterBP_c::UpdateParticle(float deltaTime, FxEmitterPrt_c *prtPtr)
             float rotFrame = deltaTime * rotSpeed * prtPtr->m_multRot / FX_PRT_MULT_SCALE;
             prtPtr->m_currRot -= rotFrame;
         }
+#endif
     }
     else if (movementInfo.rot[0] > 0.0f || movementInfo.rot[1] > 0.0f)
     {
+#ifdef PLATFORM_3DS
+        const float invMultScale = 1.0f / FX_PRT_MULT_SCALE;
+        float d = prtPtr->m_randR * invMultScale;
+        float rotSpeed = movementInfo.rot[0] + d * (movementInfo.rot[1] - movementInfo.rot[0]);
+        float rotFrame = deltaTime * rotSpeed * prtPtr->m_multRot * invMultScale;
+#else
         float d = prtPtr->m_randR / FX_PRT_MULT_SCALE;
         float rotSpeed = movementInfo.rot[0] + d * (movementInfo.rot[1] - movementInfo.rot[0]);
         float rotFrame = deltaTime * rotSpeed * prtPtr->m_multRot / FX_PRT_MULT_SCALE;
+#endif
         prtPtr->m_currRot += rotFrame;
     }
     else if (movementInfo.rot[2] > 0.0f || movementInfo.rot[3] > 0.0f)
     {
+#ifdef PLATFORM_3DS
+        const float invMultScale = 1.0f / FX_PRT_MULT_SCALE;
+        float d = prtPtr->m_randR * invMultScale;
+        float rotSpeed = movementInfo.rot[2] + d * (movementInfo.rot[3] - movementInfo.rot[2]);
+        float rotFrame = deltaTime * rotSpeed * prtPtr->m_multRot * invMultScale;
+#else
         float d = prtPtr->m_randR / FX_PRT_MULT_SCALE;
         float rotSpeed = movementInfo.rot[2] + d * (movementInfo.rot[3] - movementInfo.rot[2]);
         float rotFrame = deltaTime * rotSpeed * prtPtr->m_multRot / FX_PRT_MULT_SCALE;
+#endif
         prtPtr->m_currRot -= rotFrame;
     }
 
@@ -1444,6 +1635,26 @@ FxEmitterPrt_c *FxEmitter_c::CreateParticle(EmissionInfo_t *emissionInfo, RwMatr
 
         float randX, randY, randZ;
 
+#ifdef PLATFORM_3DS
+        if (fabsf(emissionInfo->radius) >= 0.001f)
+        {
+            float scale;
+
+            randX = FX_RAND_SIGNED();
+            randY = FX_RAND_SIGNED();
+            randZ = FX_RAND_SIGNED();
+            const float lenSq = randX * randX + randY * randY + randZ * randZ;
+            scale = lenSq > 0.0f ? (1.0f / sqrtf(lenSq)) : 0.0f;
+            if (emissionInfo->radius >= 0.0f)
+            {
+                scale = (0.0f + (rand() % 10000) * 0.0001f) * scale;
+            }
+
+            randX *= scale * emissionInfo->radius;
+            randY *= scale * emissionInfo->radius;
+            randZ *= scale * emissionInfo->radius;
+        }
+#else
         if (fabs(emissionInfo->radius) >= (double)0.001f)
         {
             float scale;
@@ -1465,6 +1676,7 @@ FxEmitterPrt_c *FxEmitter_c::CreateParticle(EmissionInfo_t *emissionInfo, RwMatr
             randY *= scale * emissionInfo->radius;
             randZ *= scale * emissionInfo->radius;
         }
+#endif
         else
         {
             randX = emissionInfo->sizeMin.x +

@@ -16,6 +16,9 @@
 #include "../skeleton/skeleton.h"
 #include "Weapon.h"
 #include "WeaponInfo.h"
+#ifdef PLATFORM_3DS
+#include "command_parts_3ds.h"
+#endif
 
 CWeaponEffects gCrossHair[NUM_CROSSHAIRS];
 RwTexture *gpCrossHairTex;
@@ -406,6 +409,19 @@ void CWeaponEffects::Render()
         // PC draws the passenger's crosshair whatever the ammo, at half Android's size
         // Fix from SilentPatch (MIT, by Silent): the passenger's crosshair and lock-on box scale to the resolution;
         // PC's sizes are pixels
+#ifdef PLATFORM_3DS
+        if (PortRenderStereoActive())
+        {
+            RwRGBA crosshairCol = {255, 128, 0, 255};
+            CSprite::RenderOneXLUSprite2D_Rotate_Dimension(
+                (TheCamera.Cams[TheCamera.ActiveCam].X_Targetting + 1.0f) * RsGlobal.screenWidth * 0.5f,
+                (TheCamera.Cams[TheCamera.ActiveCam].Y_Targetting + 1.0f) * RsGlobal.screenHeight * 0.5f,
+                SCALE_HUD_X(10.0f), SCALE_HUD_Y(10.0f), crosshairCol, 128,
+                (CTimer::GetTimeInMilliseconds() % 1024) * (TWOPI / 1024.0f), 255);
+            RwRenderStateSet(rwRENDERSTATEZTESTENABLE, (void *)false);
+        }
+        else
+#endif
         CSprite::RenderOneXLUSprite_Rotate_Aspect(
             (TheCamera.Cams[TheCamera.ActiveCam].X_Targetting + 1.0f) * RsGlobal.screenWidth * 0.5f,
             (TheCamera.Cams[TheCamera.ActiveCam].Y_Targetting + 1.0f) * RsGlobal.screenHeight * 0.5f, 100.0f,

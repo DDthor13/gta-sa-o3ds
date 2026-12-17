@@ -16,10 +16,13 @@ const char *const vfxNames[PORT_VFX_COUNT] = {
 };
 
 int top2dMode = PORT_TOP_2D_NORMAL;
+bool stereoActive;
 
 }  // namespace
 
-bool PortVfxGetBloom() { return vfxEnabled[PORT_VFX_BLOOM]; }
+void PortVfxSetStereoActive(bool active) { stereoActive = active; }
+
+bool PortVfxGetBloom() { return vfxEnabled[PORT_VFX_BLOOM] && !stereoActive; }
 void PortVfxSetBloom(bool enabled) { vfxEnabled[PORT_VFX_BLOOM] = enabled; }
 
 bool PortVfxGetRealTimeShadow() { return vfxEnabled[PORT_VFX_REALTIME_SHADOW]; }

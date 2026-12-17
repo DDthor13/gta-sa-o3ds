@@ -149,9 +149,11 @@ void FxManager_c::Update(RwCamera *camPtr, float deltaTime)
 void FxManager_c::Render(RwCamera *camPtr, bool8 doHeatHaze)
 {
 #ifdef PLATFORM_3DS
-    // Skip frame counter reset during the mid-frame heat-haze mask pass.
+    // Reset particle fill tracking on the main pass and heat-haze bounds on the mask pass.
     if (!doHeatHaze)
         PortFxFillBeginFrame();
+    else
+        PortFxHeatHazeBegin();
 #endif
     float brightness = 1.0f;
 
@@ -390,6 +392,30 @@ void FxManager_c::SetWindData(RwV3d *dir, float *strength)
 
 void FxManager_c::FreeUpParticle()
 {
+#ifdef PLATFORM_3DS
+    // Walk active systems once from a round-robin start so saturation cannot spin indefinitely.
+    const int32 numSystems = m_fxSystemList.GetNumItems();
+    if (numSystems <= 0)
+        return;
+
+    static int32 s_evictOffset = 0;
+    const int32 startOffset = s_evictOffset % numSystems;
+    s_evictOffset = (startOffset + 1) % numSystems;
+
+    FxSystem_c *pFxSys = (FxSystem_c *)m_fxSystemList.GetItemOffset(true, startOffset);
+    for (int32 checked = 0; checked < numSystems; checked++)
+    {
+        if (!pFxSys)
+            pFxSys = (FxSystem_c *)m_fxSystemList.GetHead();
+        if (!pFxSys)
+            return;
+
+        if (!pFxSys->m_mustCreatePrts && pFxSys->m_bpPtr->FreePrtFromSystem(pFxSys))
+            return;
+
+        pFxSys = (FxSystem_c *)m_fxSystemList.GetNext(pFxSys);
+    }
+#else
     // libGTASA's location list for done holds 0 from the prologue and 1 from the call's test on (+0x10). An r15c
     // splice gives that only with `if (...FreePrtFromSystem(pFxSys)) done = true;`. Android's
     // `done = ...FreePrtFromSystem(...)` leaves done as const_value 0. The call's row is two lines below the test, and
@@ -410,6 +436,7 @@ void FxManager_c::FreeUpParticle()
             }
         }
     }
+#endif
 }
 
 RwMatrix *FxManager_c::FxRwMatrixCreate()

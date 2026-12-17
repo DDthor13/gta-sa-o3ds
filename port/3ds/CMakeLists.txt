@@ -319,6 +319,7 @@ add_library(gtasa_platform OBJECT
   ${PLATFORM_GAME_SOURCES}
   ${PLATFORM_OPTIONAL_SOURCES}
   source/early_screen_3ds.cpp
+  source/bottom_pickers_3ds.cpp
   source/bottom_ui_state_3ds.cpp
   source/audio_stats_3ds.cpp
   source/updater_core_3ds.cpp
@@ -326,6 +327,7 @@ add_library(gtasa_platform OBJECT
   source/updater_net_3ds.c
   source/gpu_release_3ds.cpp
   source/gamma_3ds.cpp
+  source/gyro_3ds.cpp
   source/suspend_3ds.cpp
   source/stream_failure_3ds.cpp
   source/coll_lines_3ds.cpp
