@@ -336,6 +336,12 @@ void TestStatusAndRoots()
     }
     CHECK(beginCount == 12 && endCount == 12);
     CHECK(GTASA_3DS_UPDATER_ROOT_CAS[sizeof(GTASA_3DS_UPDATER_ROOT_CAS) - 1] == '\0');
+
+    CHECK(!PortUpdateAutoRestartElapsed(0, 5000, 1000));
+    CHECK(!PortUpdateAutoRestartElapsed(1000, 1999, 1000));
+    CHECK(PortUpdateAutoRestartElapsed(1000, 2000, 1000));
+    CHECK(PortUpdateAutoRestartElapsed(1000, 2500, 1000));
+    CHECK(!PortUpdateAutoRestartElapsed(1000, 999, 1000));
 }
 
 }  // namespace

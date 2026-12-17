@@ -73,5 +73,6 @@ void PortUpdateSha256Update(PortUpdateSha256 *ctx, const uint8_t *data, size_t s
 void PortUpdateSha256Final(PortUpdateSha256 *ctx, uint8_t digest[32]);
 void PortUpdateSha256Hex(const uint8_t digest[32], char hex[65]);
 bool PortUpdateFindSha256(const char *text, const char *assetName, char outHex[65]);
+bool PortUpdateAutoRestartElapsed(uint64_t readyAtMs, uint64_t nowMs, uint64_t delayMs);
 
 #endif

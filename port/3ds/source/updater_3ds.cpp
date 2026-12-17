@@ -40,6 +40,7 @@ const size_t UPDATER_STACK_SIZE = 96 * 1024;
 const size_t DOWNLOAD_FILE_BUFFER_BYTES = 64 * 1024;
 const uint64_t DOWNLOAD_SPACE_MARGIN = 1024 * 1024;
 const u64 SUSPEND_WAIT_MAX_MS = 250;
+const uint64_t AUTO_RESTART_DELAY_MS = 1000;
 const size_t MAX_JSON_BYTES = 256 * 1024;
 const size_t MAX_CHECKSUM_BYTES = 32 * 1024;
 const int MAX_REDIRECTS = 5;
@@ -61,6 +62,7 @@ bool mockActive;
 bool autoOpenPending;
 #endif
 bool restartPending;
+uint64_t readyRestartAtMs;
 
 LightLock workerGate;
 Thread workerThread;
@@ -532,7 +534,11 @@ void RunInstall()
     if (PortUpdateNetInstallCia(finalPath, OnCiaInstallProgress, CheckCancelled, NULL, error, sizeof(error)) == 0) {
         unlink(finalPath);
         PortDiagEvent("updater installed cia", rel.tag);
-        SetState(PORT_UPDATE_READY_RESTART, "CIA installed - restart now");
+        LockState();
+        readyRestartAtMs = osGetTime();
+        currentStatus.state = PORT_UPDATE_READY_RESTART;
+        snprintf(currentStatus.detail, sizeof(currentStatus.detail), "Update installed - restarting...");
+        UnlockState();
         return;
     }
     if (CheckCancelled(NULL)) {
@@ -570,6 +576,9 @@ bool StartWorker(WorkerAction action)
     }
     workerStackReserved = true;
     activeAction = action;
+    LockState();
+    readyRestartAtMs = 0;
+    UnlockState();
     __atomic_store_n(&cancelFlag, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&workerDone, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&workerRunning, 1, __ATOMIC_RELEASE);
@@ -691,6 +700,7 @@ extern "C" void PortUpdateInit(int argc, char **argv, bool installedCia)
 
     backgroundCheckStarted = false;
     restartPending = false;
+    readyRestartAtMs = 0;
 #ifdef GTASA_3DS_TEST_HARNESS
     mockActive = false;
     autoOpenPending = false;
@@ -738,6 +748,9 @@ extern "C" void PortUpdateCancel()
     if (!stateInitialized)
         return;
     __atomic_store_n(&cancelFlag, 1, __ATOMIC_RELEASE);
+    LockState();
+    readyRestartAtMs = 0;
+    UnlockState();
 }
 
 extern "C" void PortUpdateShutdown()
@@ -805,6 +818,22 @@ extern "C" bool PortUpdateConsumeAutoOpen()
 #else
     return false;
 #endif
+}
+
+extern "C" bool PortUpdateAutoRestartReady()
+{
+    if (!stateInitialized || restartPending)
+        return false;
+#ifdef GTASA_3DS_TEST_HARNESS
+    if (mockActive)
+        return false;
+#endif
+    ReapWorkerIfDone();
+    LockState();
+    const bool ready = currentStatus.state == PORT_UPDATE_READY_RESTART &&
+                       PortUpdateAutoRestartElapsed(readyRestartAtMs, osGetTime(), AUTO_RESTART_DELAY_MS);
+    UnlockState();
+    return ready;
 }
 
 extern "C" void PortUpdateRequestRestart()

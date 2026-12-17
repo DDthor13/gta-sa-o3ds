@@ -1593,6 +1593,13 @@ void CMenuManager::ProcessUpdateScreenInput(bool8 GoDownMenu, bool8 GoUpMenu, bo
     PortUpdateStatus status;
     PortUpdateGetStatus(&status);
 
+    if (status.state == PORT_UPDATE_READY_RESTART && PortUpdateAutoRestartReady())
+    {
+        PortUpdateRequestRestart();
+        SwitchToNewScreen(SCR_QUITTING_TO_OS);
+        return;
+    }
+
     UpdateUiAction actions[3];
     const char *labels[3];
     int actionCount = PortUpdateActions(status, actions, labels);

@@ -1011,3 +1011,10 @@ bool PortUpdateFindSha256(const char *text, const char *assetName, char outHex[6
     }
     return false;
 }
+
+bool PortUpdateAutoRestartElapsed(uint64_t readyAtMs, uint64_t nowMs, uint64_t delayMs)
+{
+    if (readyAtMs == 0 || nowMs < readyAtMs)
+        return false;
+    return (nowMs - readyAtMs) >= delayMs;
+}

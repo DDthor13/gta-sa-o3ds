@@ -703,9 +703,8 @@ int PortUpdateNetInstallCia(const char *ciaPath, PortUpdateProgressFn onProgress
 
 int PortUpdateNetRelaunchCia(uint64_t titleId)
 {
-    if (R_FAILED(APT_PrepareToDoApplicationJump(0, titleId, MEDIATYPE_SD)))
-        return -1;
-    if (R_FAILED(APT_DoApplicationJump(NULL, 0, NULL)))
-        return -1;
+    (void)titleId;
+    /* Hand off to libctru aptExit chainloader so APT_CloseApplication is skipped cleanly. */
+    aptSetChainloaderToSelf();
     return 0;
 }

@@ -43,6 +43,7 @@ void PortUpdateShutdown();
 void PortUpdateGetStatus(PortUpdateStatus *out);
 bool PortUpdateHasAvailable();
 bool PortUpdateConsumeAutoOpen();
+bool PortUpdateAutoRestartReady();
 void PortUpdateRequestRestart();
 bool PortUpdateRestartPending();
 void PortUpdateFinishRestart(uint64_t titleId);
