@@ -32,7 +32,7 @@ jobs:
       version: ${{ steps.version.outputs.version }}
       draft: ${{ steps.version.outputs.draft }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 1
           persist-credentials: false
@@ -75,7 +75,7 @@ jobs:
     env:
       VERSION: ${{ needs.version.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 1
           persist-credentials: false
@@ -84,20 +84,132 @@ jobs:
         env:
           DEBIAN_FRONTEND: noninteractive
         run: |
-          sudo apt-get update -q
-          sudo apt-get install -y --no-install-recommends ninja-build
+          retry() {
+            local max="$1" delay="$2" attempt=1
+            shift 2
+            until "$@"; do
+              if [ "$attempt" -ge "$max" ]; then
+                return 1
+              fi
+              echo "::warning::Command failed (attempt $attempt/$max): $*; retrying in ${delay}s"
+              sleep "$delay"
+              attempt=$((attempt + 1))
+              delay=$((delay * 2))
+            done
+          }
+
+          retry 4 5 sudo apt-get update -q
+          retry 4 5 sudo apt-get install -y --no-install-recommends ninja-build
           sudo mkdir -p /opt/devkitpro
           sudo chown "$(id -u):$(id -g)" /opt/devkitpro
-          docker pull devkitpro/devkitarm:latest
+          retry 4 10 docker pull devkitpro/devkitarm:latest
           docker run --rm -v /opt/devkitpro:/out devkitpro/devkitarm:latest bash -c '
             set -euo pipefail
-            dkp-pacman -Syu --noconfirm
-            dkp-pacman -S --noconfirm --needed 3ds-dev 3ds-mbedtls
-            mkdir -p /out/portlibs
+            pkgs=(3ds-mbedtls)
+            if ! dkp-pacman -Q 3ds-dev >/dev/null 2>&1; then
+              pkgs=(3ds-dev 3ds-mbedtls)
+            fi
+            if ! dkp-pacman -Q 3ds-mbedtls >/dev/null 2>&1 || [ "${#pkgs[@]}" -gt 1 ]; then
+              installed=0
+              for delay in 5 10 20 30 45; do
+                if dkp-pacman -Sy --noconfirm --needed "${pkgs[@]}"; then
+                  installed=1
+                  break
+                fi
+                echo "::warning::dkp-pacman failed for ${pkgs[*]}; retrying in ${delay}s"
+                sleep "$delay"
+              done
+              if [ "$installed" -ne 1 ]; then
+                if ! dkp-pacman -Q 3ds-dev >/dev/null 2>&1; then
+                  echo "::error::dkp-pacman failed to install required 3ds-dev toolchain"
+                  exit 1
+                fi
+                echo "::warning::dkp-pacman could not install 3ds-mbedtls; falling back to source build"
+              fi
+            fi
+            mkdir -p /out/portlibs/3ds
             cp -a /opt/devkitpro/devkitARM /opt/devkitpro/libctru /opt/devkitpro/tools /out/
-            cp -a /opt/devkitpro/portlibs/3ds /out/portlibs/
+            if [ -d /opt/devkitpro/portlibs/3ds ]; then
+              cp -a /opt/devkitpro/portlibs/3ds/. /out/portlibs/3ds/
+            fi
             chown -R '"$(id -u):$(id -g)"' /out
           '
+
+          export DEVKITPRO=/opt/devkitpro
+          export DEVKITARM=/opt/devkitpro/devkitARM
+          if [ ! -f "$DEVKITPRO/portlibs/3ds/lib/libmbedtls.a" ] || [ ! -f "$DEVKITPRO/portlibs/3ds/include/mbedtls/ssl.h" ]; then
+            echo "::notice::Building pinned Mbed TLS 2.28.8 from source for 3DS"
+            tmpdir=$(mktemp -d)
+            trap 'rm -rf "$tmpdir"' EXIT
+            curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$tmpdir/mbedtls.tar.bz2" \
+              "https://github.com/Mbed-TLS/mbedtls/releases/download/v2.28.8/mbedtls-2.28.8.tar.bz2"
+            echo "241c68402cef653e586be3ce28d57da24598eb0df13fcdea9d99bfce58717132  $tmpdir/mbedtls.tar.bz2" | sha256sum -c -
+            tar -xjf "$tmpdir/mbedtls.tar.bz2" -C "$tmpdir"
+            src="$tmpdir/mbedtls-2.28.8"
+            python3 - "$src" <<'PATCH_PY'
+          import pathlib, re, sys
+          src = pathlib.Path(sys.argv[1])
+
+          entropy_path = src / "library" / "entropy.c"
+          entropy = entropy_path.read_text(encoding="utf-8")
+          anchor = "void mbedtls_entropy_free(mbedtls_entropy_context *ctx)"
+          assert anchor in entropy, "entropy anchor not found"
+          poll_code = (
+              "#ifdef __3DS__\n"
+              "#include <3ds.h>\n"
+              "int mbedtls_hardware_poll(void *data, unsigned char *output, size_t len, size_t *olen)\n"
+              "{\n"
+              "    (void) data;\n"
+              "    sslcGenerateRandomData(output, len);\n"
+              "    if (olen) {\n"
+              "        *olen = len;\n"
+              "    }\n"
+              "    return 0;\n"
+              "}\n"
+              "#endif\n\n"
+          )
+          entropy_path.write_text(entropy.replace(anchor, poll_code + anchor, 1), encoding="utf-8")
+
+          net_path = src / "library" / "net_sockets.c"
+          net = net_path.read_text(encoding="utf-8")
+          old_guard = "!defined(__HAIKU__) && !defined(__midipix__)"
+          new_guard = "!defined(__HAIKU__) && !defined(__midipix__) && !defined(__3DS__)"
+          assert old_guard in net, "net guard not found"
+          net = net.replace(old_guard, new_guard, 1)
+          v6_re = re.compile(
+              r"([ \t]*\}\s*else\s*\{\s*\n"
+              r"[ \t]*struct sockaddr_in6 \*addr6 = .*?\n"
+              r".*?"
+              r"[ \t]*memcpy\(client_ip, &addr6->sin6_addr\.s6_addr, \*cip_len\);\s*\n)"
+              r"([ \t]*\})",
+              re.DOTALL,
+          )
+          net_patched, count = v6_re.subn(r"#ifndef __3DS__\n\1#endif\n\2", net, count=1)
+          assert count == 1, f"expected 1 sockaddr_in6 block, patched {count}"
+          net_path.write_text(net_patched, encoding="utf-8")
+          PATCH_PY
+            python3 "$src/scripts/config.py" -f "$src/include/mbedtls/config.h" set MBEDTLS_ENTROPY_HARDWARE_ALT
+            python3 "$src/scripts/config.py" -f "$src/include/mbedtls/config.h" set MBEDTLS_NO_PLATFORM_ENTROPY
+            python3 "$src/scripts/config.py" -f "$src/include/mbedtls/config.h" set MBEDTLS_CMAC_C
+            python3 "$src/scripts/config.py" -f "$src/include/mbedtls/config.h" unset MBEDTLS_SELF_TEST
+            python3 "$src/scripts/config.py" -f "$src/include/mbedtls/config.h" unset MBEDTLS_TIMING_C
+            cmake -S "$src" -B "$tmpdir/build" -G Ninja \
+              -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+              -DCMAKE_TOOLCHAIN_FILE="$GITHUB_WORKSPACE/port/3ds/arm11-toolchain.cmake" \
+              -DCMAKE_BUILD_TYPE=Release \
+              -DCMAKE_INSTALL_PREFIX="$DEVKITPRO/portlibs/3ds" \
+              -DCMAKE_C_FLAGS="-march=armv6k -mtune=mpcore -mfloat-abi=hard -mtp=soft -mword-relocations -D__3DS__ -I$DEVKITPRO/libctru/include -ffunction-sections -fdata-sections" \
+              -DENABLE_TESTING=OFF \
+              -DENABLE_PROGRAMS=OFF \
+              -DUSE_SHARED_MBEDTLS_LIBRARY=OFF \
+              -DUSE_STATIC_MBEDTLS_LIBRARY=ON
+            cmake --build "$tmpdir/build" -j "$(nproc)"
+            cmake --install "$tmpdir/build"
+          fi
+          test -s "$DEVKITPRO/portlibs/3ds/lib/libmbedtls.a"
+          test -s "$DEVKITPRO/portlibs/3ds/lib/libmbedx509.a"
+          test -s "$DEVKITPRO/portlibs/3ds/lib/libmbedcrypto.a"
+          test -s "$DEVKITPRO/portlibs/3ds/include/mbedtls/ssl.h"
           echo "DEVKITPRO=/opt/devkitpro" >> "$GITHUB_ENV"
           echo "DEVKITARM=/opt/devkitpro/devkitARM" >> "$GITHUB_ENV"
           echo "/opt/devkitpro/tools/bin" >> "$GITHUB_PATH"
@@ -107,12 +219,12 @@ jobs:
           tmpdir=$(mktemp -d)
           trap 'rm -rf "$tmpdir"' EXIT
 
-          curl -fsSL -o "$tmpdir/makerom.zip" \
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$tmpdir/makerom.zip" \
             "https://github.com/jakcron/Project_CTR/releases/download/makerom-v0.19.0/makerom-v0.19.0-ubuntu_x86_64.zip"
           echo "287b809dec064e0ad597e3d272c49ecb7eed41693d5ee6fef9d8a8aa24c2497e  $tmpdir/makerom.zip" | sha256sum -c -
           unzip -oj "$tmpdir/makerom.zip" makerom -d "$DEVKITPRO/tools/bin"
 
-          curl -fsSL -o "$tmpdir/bannertool.tar.gz" \
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$tmpdir/bannertool.tar.gz" \
             "https://github.com/carstene1ns/3ds-bannertool/releases/download/1.2.3/bannertool-1.2.3-linux.tar.gz"
           echo "748519d200519db18e9fd00c332ac32f5411e41230258291e89953a76c1f7155  $tmpdir/bannertool.tar.gz" | sha256sum -c -
           tar -xzf "$tmpdir/bannertool.tar.gz" -C "$DEVKITPRO/tools/bin" \
@@ -147,7 +259,7 @@ jobs:
           test -s "dist/gtasa-3ds-${VERSION}.cia"
           ls -lh dist
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: dist
           path: dist
@@ -158,11 +270,11 @@ jobs:
     name: build texcache-convert (Linux x64)
     needs: [version]
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 30
     env:
       VERSION: ${{ needs.version.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 1
           persist-credentials: false
@@ -182,7 +294,7 @@ jobs:
           test -s "dist-texcache-linux/texcache-convert-${VERSION}-linux-x64.tar.gz"
           ls -lh dist-texcache-linux
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: texcache-linux
           path: dist-texcache-linux
@@ -193,11 +305,11 @@ jobs:
     name: build texcache-convert (macOS arm64)
     needs: [version]
     runs-on: macos-15
-    timeout-minutes: 15
+    timeout-minutes: 45
     env:
       VERSION: ${{ needs.version.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 1
           persist-credentials: false
@@ -217,7 +329,7 @@ jobs:
           test -s "dist-texcache-macos/texcache-convert-${VERSION}-macos-arm64.tar.gz"
           ls -lh dist-texcache-macos
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: texcache-macos
           path: dist-texcache-macos
@@ -228,11 +340,11 @@ jobs:
     name: build texcache-convert (Windows x64)
     needs: [version]
     runs-on: windows-2022
-    timeout-minutes: 15
+    timeout-minutes: 30
     env:
       VERSION: ${{ needs.version.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 1
           persist-credentials: false
@@ -268,7 +380,7 @@ jobs:
           }
           Get-ChildItem dist-texcache-windows
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: texcache-windows
           path: dist-texcache-windows
@@ -278,7 +390,7 @@ jobs:
   release:
     needs: [version, build, texcache-linux, texcache-macos, texcache-windows]
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 20
     permissions:
       contents: write
     env:
@@ -286,28 +398,28 @@ jobs:
       DRAFT: ${{ needs.version.outputs.draft }}
       GH_TOKEN: ${{ github.token }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
           fetch-tags: true
           persist-credentials: false
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: dist
           path: dist
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: texcache-linux
           path: dist
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: texcache-macos
           path: dist
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: texcache-windows
           path: dist
@@ -316,8 +428,15 @@ jobs:
         env:
           DEBIAN_FRONTEND: noninteractive
         run: |
-          sudo apt-get update -q
-          sudo apt-get install -y --no-install-recommends qrencode
+          for attempt in 1 2 3 4; do
+            if sudo apt-get update -q && sudo apt-get install -y --no-install-recommends qrencode; then
+              break
+            fi
+            if [ "$attempt" -eq 4 ]; then
+              exit 1
+            fi
+            sleep $((attempt * 5))
+          done
           qr_file="dist/gtasa-3ds-${VERSION}-cia-qr.png"
           cia_url="https://github.com/${{ github.repository }}/releases/download/${VERSION}/gtasa-3ds-${VERSION}.cia"
           qrencode -s 8 -m 4 -l M -o "$qr_file" "$cia_url"
