@@ -17,8 +17,20 @@ struct EntityInfo;
 
 // the render lists' sizes (ms_aVisibleEntityPtrs, ms_aVisibleLodPtrs, ms_aVisibleSuperLodPtrs and
 // ms_aInVisibleEntityPtrs, the off-screen entities whose pre-render effects still run)
-#define MAX_VISIBLE_ENTITY_PTRS 1000  // real name unknown
-#define MAX_VISIBLE_LOD_PTRS 1000  // real name unknown
+// #5729: 8000 each, PC's 1000 times eight, for a Draw Distance up to 4.0 and DrawDistanceToFog; PC wrote past a full
+// list. Full, AddEntityToRenderList leaves out what doesn't fit
+#ifdef PLATFORM_3DS
+// Keep compact render list capacities within New 3DS static memory limits.
+#define MAX_VISIBLE_ENTITY_PTRS 1000
+#define MAX_VISIBLE_LOD_PTRS 1000
+#define MAX_LOD_RENDER_LIST 1021
+#else
+#define MAX_VISIBLE_ENTITY_PTRS 8000  // real name unknown
+#define MAX_VISIBLE_LOD_PTRS 8000  // real name unknown
+// #5729: the LOD render list's size (PC's was what PC_Scratch had room for: 1021 entries); full, AddToLodRenderList
+// leaves out what doesn't fit
+#define MAX_LOD_RENDER_LIST 8192  // ours
+#endif
 #define MAX_VISIBLE_SUPERLOD_PTRS 50  // real name unknown
 #define MAX_INVISIBLE_ENTITY_PTRS 150  // real name unknown
 
@@ -44,6 +56,17 @@ public:
 #else
     static float GetLodDistanceScale() { return ms_lodDistScale; }
 #endif
+    // new (#5729): Renderer.cpp's SetupDrawDistances has their comment
+    static float ms_fSectorScanDist;
+    static float ms_fFogDrawDist;
+    static float ms_fFogPixelScale;
+    static float GetFogDrawDistance() { return ms_fFogDrawDist; }
+    static float GetFogDrawDistance(CEntity *pEntity, float boundRadius);
+    static float GetMapEntityDrawDistance(CEntity *pEntity, CBaseModelInfo *pModelInfo, float lodDist);
+    // #5729: how much further out than PC the map's streamed IPLs are loaded (CIplStore::SetIplsRequired)
+    static float ms_fIplLoadMargin;
+    static float GetIplLoadMargin() { return ms_fIplLoadMargin; }
+    static void SetupDrawDistances();
 protected:
     static int32 ms_nNoOfVisibleEntities;
     static int32 ms_nNoOfVisibleLods;

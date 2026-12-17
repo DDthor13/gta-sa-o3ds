@@ -67,11 +67,12 @@ enum
 // them back. SilentPatch made it 1250, which was still full in every moving run at draw distance 1.8, with 840 to
 // 5970 forced deletes a run: it limited the world before the streaming memory did. With the list unbounded, the low
 // flight and the drive over LS used at most 3190 links, at every budget from 128 MB up (#5708, smem1's
-// measurements), so this is about twice that. A link is three pointers: 144 KB on the 64-bit builds
+// measurements), so this is about twice that. A link is three pointers: 144 KB on the 64-bit builds.
+// #5729: 16000 (384 KB on the 64-bit builds): with DrawDistanceToFog the 60 m/s drive over LS filled the 6000
 #ifdef PLATFORM_3DS
 #define NUM_RW_OBJECT_INSTANCES 1250
 #else
-#define NUM_RW_OBJECT_INSTANCES 6000
+#define NUM_RW_OBJECT_INSTANCES 16000
 #endif
 
 // CStreamingInfo::m_status: the DWARF's anonymous enum of Streaming.h

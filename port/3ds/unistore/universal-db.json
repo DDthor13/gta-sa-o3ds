@@ -19,7 +19,7 @@
   "image": "https://raw.githubusercontent.com/haritos90/gta-sa-3ds/main/port/3ds/packaging/banner.png",
   "source": "https://github.com/haritos90/gta-sa-3ds",
   "wiki": "https://github.com/haritos90/gta-sa-3ds/tree/main/docs",
-  "preinstall_message": "Requires a New Nintendo 3DS / New 2DS XL (Old 3DS/2DS unsupported) and clean PC 1.0 US game files in sdmc:/3ds/gtasa/ (at least 6 GiB free on SD). Pre-converting textures.cache on Windows, macOS, or Linux with texcache-convert is strongly recommended; on-console conversion TAKES APPROXIMATELY 8.4-14 HOURS ON HARDWARE.",
+  "preinstall_message": "Requires a New Nintendo 3DS / New 2DS XL (Old 3DS/2DS unsupported) and clean PC 1.0 US game files in sdmc:/3ds/gtasa/ (at least 6 GiB free on SD). Pre-converting textures.cache on Windows, macOS, or Linux with haritos90/gta-sa-3ds-texcache-convert is strongly recommended; on-console conversion TAKES APPROXIMATELY 8.4-14 HOURS ON HARDWARE.",
   "screenshots": [
     {
       "url": "https://raw.githubusercontent.com/haritos90/gta-sa-3ds/main/docs/screenshots/01-las-venturas-sunset-flight.png",

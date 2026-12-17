@@ -299,7 +299,10 @@ const UserSettingsKey UserSettingsKeys[] = {
     {"Display", "VerticalSync", "1 waits for the display's refresh (no tearing), 0 doesn't (the least latency)"},
     {"Display", "FramePacing", "1 starts a frame once the last one is shown (Vulkan), 0 doesn't"},
     {"Display", "Brightness", "0 to 384"},
-    {"Display", "DrawDistance", "0.925 to 1.8"},
+    {"Display", "DrawDistance", "0.925 to 4.0 (PC's most was 1.8)"},
+    {"Display", "DrawDistanceToFog",
+     "1 (the default) draws the map out into the fog, each thing as far as it can still be seen through it, so"
+     " nothing pops in in clear air; 0 is PC's: each model's own range times DrawDistance"},
     {"Display", "VisualFXQuality", "0 low, 1 medium, 2 high, 3 very high"},
     {"Display", "Antialiasing", "1 none, 2 to 4 (PC's levels), 8 or 16 samples, as far as the graphics card has them"},
     {"Display", "FXAA", "1 for FXAA (with any Antialiasing), 0 for none"},
@@ -1150,8 +1153,10 @@ const NamedKey NamedKeys[] = {
     {"FXAA", "Display", "FXAA", false, NamedKey::BOOL, 0, 1, "0"},
     {"SmoothGradients", "Display", "SmoothGradients", false, NamedKey::BOOL, 0, 1, "1"},
 #ifdef PLATFORM_3DS
+    {"DrawDistanceToFog", "Display", "DrawDistanceToFog", false, NamedKey::BOOL, 0, 1, "0"},
     {"MenuStyle", "Display", "MenuStyle", false, NamedKey::BOOL, 0, 1, "0"},
 #else
+    {"DrawDistanceToFog", "Display", "DrawDistanceToFog", false, NamedKey::BOOL, 0, 1, "1"},  // #5729
     {"MenuStyle", "Display", "MenuStyle", false, NamedKey::BOOL, 0, 1, "1"},  // #5680
 #endif
     {"HudAspect", "Display", "HudAspect", false, NamedKey::BOOL, 0, 1, "0"},  // Display's HUD page

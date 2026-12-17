@@ -1,4 +1,6 @@
 #include "Renderer.h"
+#include "../Renderer/Draw.h"
+#include "../skeleton/skeleton.h"
 #include "Camera.h"
 #include "Clock.h"
 #include "Entity.h"
@@ -144,6 +146,10 @@ bool CRenderer::ms_bRenderOutsideTunnels;
 bool CRenderer::ms_bRenderTunnels;
 float CRenderer::ms_lodDistScale = 1.2f;
 float CRenderer::ms_lowLodDistScale = 1.0f;
+float CRenderer::ms_fSectorScanDist = SECTOR_SCAN_DIST;
+float CRenderer::ms_fFogDrawDist = 0.0f;
+float CRenderer::ms_fFogPixelScale = 0.0f;
+float CRenderer::ms_fIplLoadMargin = 0.0f;
 // the low LOD scale's range, as heights and a scale, which aren't folded so are variables
 static float gfLowLodScaleMinHeight = 80.0f;
 static float gfLowLodScaleMaxHeight = 250.0f;
@@ -166,6 +172,110 @@ void CRenderer::Init()
 
 void CRenderer::Shutdown()
 {
+}
+
+// #5729 (#5705): the Draw Distance setting (ms_lodDistScale) goes to 4.0, where PC's menu stopped at 1.8, and sa.ini's
+// [Display] DrawDistanceToFog has the map drawn to the far clip, so it appears hidden in the fog. Read once
+#define PC_LOD_DIST_SCALE_MAX 1.8f  // the most PC's menu set (Frontend.h's LOD_PC_MAX)
+// the most SetupDrawDistances loads the map's IPLs further out than PC: the far clip is at most 1500 m (CTimeCycle),
+// and an IPL loads within 200-350 m of its entities' bounds, plus 1200 m covers it
+#define IPL_LOAD_MARGIN_MAX 1200.0f
+// where a procedural object has faded in, with DrawDistanceToFog: PC_PlantsMgr.h's PLANTMGR_LOCTRI_RANGE (100 m, where
+// they're made) less LOD_FADE_LENGTH and a margin for the triangle's size
+#define PROC_OBJECT_FADE_DIST 70.0f
+static int32 ChosenDrawToFog = -1;
+
+static bool GetDrawToFog()
+{
+    if (ChosenDrawToFog < 0)
+    {
+        // UserSettingsGetNamed checks the value (UserSettings.cpp's NamedKeys) and says on stderr when it can't take one
+        char value[16];
+#ifdef PLATFORM_3DS
+        ChosenDrawToFog = UserSettingsGetNamed("DrawDistanceToFog", value, sizeof(value)) ? atoi(value) : 0;
+#else
+        ChosenDrawToFog = UserSettingsGetNamed("DrawDistanceToFog", value, sizeof(value)) ? atoi(value) : 1;
+#endif
+    }
+    return ChosenDrawToFog != 0;
+}
+
+// New (#5729): the distances ConstructRenderList draws to, from the Draw Distance setting and the far clip.
+// - ms_fSectorScanDist, how far ScanWorld's near scan reaches (the map's ordinary sectors: everything but the big
+//   buildings and LODs, whose own scan reaches the far clip). PC's was always SECTOR_SCAN_DIST, 300 m, so whatever had
+//   a longer draw range (a model's own times the setting) faded out at 300 m: at PC's 1.8 that's anything whose own
+//   range is over 167 m. Above 1.8 the scan reaches 300 m times the setting / 1.8, so that cut comes at the same
+//   models' ranges as at 1.8 (667 m at 4.0), and never past the far clip, beyond which nothing is drawn.
+// - ms_fFogDrawDist, with DrawDistanceToFog: the far clip, as far as GetFogDrawDistance draws anything; 0 without.
+//   The fog is linear from CTimeCycle's fog start to the far clip (RenderScene: the camera's fogPlane to farPlane), so
+//   at the far clip it is whole. The fog and the far clip themselves stay PC's.
+// At 1.8 and below and without DrawDistanceToFog, both are PC's: 300 m and nothing.
+// New (#5729): how far DrawDistanceToFog draws an entity of the map, at least (0 when it's off). The time cycle's fog is
+// linear from its fog start to the far clip (RenderScene: the camera's fogPlane to farPlane), whole at the far clip, so
+// an entity that starts to draw there appears hidden. Drawing everything out that far cost a lot over a city (an LS
+// flight at 2560x1440 on an RX 5700 XT: 938 entities drawn against PC's 190, 80 fps against 268), mostly small things
+// hardly to be seen. So an entity is drawn out to where it's FOG_DRAW_MIN_PIXELS on screen less what the fog takes of
+// it (its radius in pixels times the fog's 1 - fraction there), or to the far clip if nearer: past that point it would
+// appear as a speck in the haze. A detailed model in place of its LOD (a swap, not an appearance) goes to
+// FOG_DRAW_MIN_PIXELS_DETAIL. Over the same flight: 476 entities, 127 fps
+#define FOG_DRAW_MIN_PIXELS 4.0f
+#define FOG_DRAW_MIN_PIXELS_DETAIL 16.0f
+float CRenderer::GetFogDrawDistance(CEntity *pEntity, float boundRadius)
+{
+    if (ms_fFogDrawDist <= 0.0f)
+        return 0.0f;
+    float pixels = pEntity->GetLod() ? FOG_DRAW_MIN_PIXELS_DETAIL : FOG_DRAW_MIN_PIXELS;
+    float rk = boundRadius * ms_fFogPixelScale;
+    float fogStart = CMaths::Max(0.0f, CTimeCycle::GetFogStart());
+    float farClip = ms_fFogDrawDist;
+    // rk / d pixels at d; with the fog, rk / d * (farClip - d) / (farClip - fogStart) past the fog's start
+    float dist = rk / pixels;
+    if (dist > fogStart && farClip > fogStart)
+        dist = rk * farClip / (rk + pixels * (farClip - fogStart));
+    return CMaths::Min(dist, farClip);
+}
+
+// New (#5729): a map entity's draw range with DrawDistanceToFog, from PC's (lodDist: the model's own times the Draw
+// Distance setting, as SetupMapEntityVisibility and CVisibilityPlugins::CalculateFadingAtomicAlpha have it). Both use
+// it, so an entity fades over the LOD_FADE_LENGTH before the range it's drawn to (#5734: the fade took PC's range, so
+// past it the alpha went below 0 and wrapped round in the material's 8 bits; see CalculateFadingAtomicAlpha)
+float CRenderer::GetMapEntityDrawDistance(CEntity *pEntity, CBaseModelInfo *pModelInfo, float lodDist)
+{
+    if (ms_fFogDrawDist <= 0.0f)
+        return lodDist;
+    // #5729: with sa.ini's DrawDistanceToFog it starts to draw hidden in the fog instead of popping in in plain view
+    // (GetFogDrawDistance, 0 when it's off: PC's draw range, the model's own times the Draw Distance setting)
+    float fogDist = GetFogDrawDistance(pEntity, pModelInfo->GetColModel().GetBoundRadius());
+    if (lodDist < fogDist)
+        lodDist = fogDist;
+    // #5729: but a procedural object (procobj.dat's bushes, grass, flowers, rubble) only exists within the plant
+    // manager's 100 m of the camera (PLANTMGR_LOCTRI_RANGE, where ProcObjectMan_c makes it), so it can't be drawn out in
+    // the fog: drawn from the moment it's made, it popped in at about 100 m. With DrawDistanceToFog it fades in instead,
+    // over the last LOD_FADE_LENGTH before the edge (PC's range there, 59 m x 1.8, was past the edge too: a pop)
+    if (pEntity->m_nFlags.bIsProcObject && ms_fFogDrawDist > 0.0f)
+        lodDist = CMaths::Min(lodDist, PROC_OBJECT_FADE_DIST);
+    return lodDist;
+}
+
+void CRenderer::SetupDrawDistances()
+{
+    ms_fFogDrawDist = GetDrawToFog() ? ms_fFarClipPlane : 0.0f;
+    // pixels on screen per metre of radius at a metre away: half the screen's height over tan(half the vertical FOV;
+    // CDraw's is the horizontal one at 4:3)
+    ms_fFogPixelScale = RsGlobal.screenHeight * 0.5f / CMaths::Tan(DEGTORAD(CDraw::GetFOV() * 0.5f) * 0.75f);
+
+    float scan = SECTOR_SCAN_DIST;
+    if (ms_lodDistScale > PC_LOD_DIST_SCALE_MAX)
+        scan *= ms_lodDistScale / PC_LOD_DIST_SCALE_MAX;
+    scan = CMaths::Max(scan, ms_fFogDrawDist);
+    ms_fSectorScanDist = CMaths::Min(scan, CMaths::Max(SECTOR_SCAN_DIST, ms_fFarClipPlane));
+
+    // - ms_fIplLoadMargin: how much further out than PC the map's streamed IPLs load (CIplStore::SetIplsRequired), as
+    //   far as the scans now reach past PC's 300 m, at most IPL_LOAD_MARGIN_MAX; on the main map only (an interior's
+    //   own IPLs load as on PC)
+    float reach = CMaths::Max(ms_fSectorScanDist, ms_fFogDrawDist) - SECTOR_SCAN_DIST;
+    ms_fIplLoadMargin = CGame::currArea == AREA_MAIN_MAP ? CMaths::Min(CMaths::Max(reach, 0.0f), IPL_LOAD_MARGIN_MAX)
+                                                         : 0.0f;
 }
 
 void CRenderer::ConstructRenderList()
@@ -230,6 +340,8 @@ void CRenderer::ConstructRenderList()
     ms_vecCameraPosition = TheCamera.GetPosition();
     ms_fCameraHeading = TheCamera.GetHeading();
     ms_fFarClipPlane = RwCameraGetFarClipPlane((RwCamera *)TheCamera);
+
+    SetupDrawDistances();
 
     ResetLodRenderLists();
 
@@ -1208,16 +1320,18 @@ void CRenderer::ScanWorld()
     oldCameraPosn = TheCamera.GetPosition();
     oldCameraView = TheCamera.m_cameraMatrix.GetForward();
 
-    frustumPoints[5] = CVector(frustumPoints[1]) * SECTOR_SCAN_DIST / farPlane;
-    frustumPoints[6] = CVector(frustumPoints[2]) * SECTOR_SCAN_DIST / farPlane;
+    // #5729: the near scan reaches ms_fSectorScanDist, PC's SECTOR_SCAN_DIST (300 m) up to a Draw Distance of 1.8
+    // (SetupDrawDistances)
+    frustumPoints[5] = CVector(frustumPoints[1]) * ms_fSectorScanDist / farPlane;
+    frustumPoints[6] = CVector(frustumPoints[2]) * ms_fSectorScanDist / farPlane;
     frustumPoints[7] = frustumPoints[5];
     frustumPoints[8] = frustumPoints[6];
     frustumPoints[7].x *= 0.2f;
     frustumPoints[8].x *= 0.2f;
     frustumPoints[7].y *= 0.2f;
     frustumPoints[8].y *= 0.2f;
-    frustumPoints[9] = CVector(frustumPoints[3]) * SECTOR_SCAN_DIST / farPlane;
-    frustumPoints[10] = CVector(frustumPoints[4]) * SECTOR_SCAN_DIST / farPlane;
+    frustumPoints[9] = CVector(frustumPoints[3]) * ms_fSectorScanDist / farPlane;
+    frustumPoints[10] = CVector(frustumPoints[4]) * ms_fSectorScanDist / farPlane;
     frustumPoints[11] = frustumPoints[9];
     frustumPoints[12] = frustumPoints[10];
     frustumPoints[11].x *= 0.2f;
@@ -1283,11 +1397,15 @@ void CRenderer::AddEntityToRenderList(CEntity *pEntity, float dist)
 
     if (pEntity->GetNumLodChildren() > 0 && !pEntity->m_nFlags.bUnderwater)
     {
+        if (ms_nNoOfVisibleLods >= MAX_VISIBLE_LOD_PTRS)  // #5729: PC wrote past the list
+            return;
         ms_aVisibleLodPtrs[ms_nNoOfVisibleLods] = pEntity;
         ms_nNoOfVisibleLods++;
     }
     else
     {
+        if (ms_nNoOfVisibleEntities >= MAX_VISIBLE_ENTITY_PTRS)  // #5729: PC wrote past the list
+            return;
         ms_aVisibleEntityPtrs[ms_nNoOfVisibleEntities] = pEntity;
         ms_nNoOfVisibleEntities++;
     }
@@ -1320,6 +1438,8 @@ CRenderer::VisibilityState CRenderer::SetupMapEntityVisibility(CEntity *pEntity,
         if (pEntity->m_nFlags.bIsBIGBuilding)
             lodDist *= ms_lowLodDistScale;
     }
+
+    lodDist = GetMapEntityDrawDistance(pEntity, pModelInfo, lodDist);
 
     if (pRwObject == NULL)
     {
@@ -1581,11 +1701,13 @@ CRenderer::VisibilityState CRenderer::SetupEntityVisibility(CEntity *pEntity, fl
 
     dist = CMaths::Sqrt(distSq);
 
-    if (dist > 300.0f)
+    // An entity whose draw range goes past the near scan's edge fades out at the edge instead of being cut off there.
+    // PC's edge is 300 m; #5729: the scan's own reach, ms_fSectorScanDist, which is 300 m up to a Draw Distance of 1.8
+    if (dist > ms_fSectorScanDist)
     {
         float lodDist = pModelInfo->GetLodDistance();
-        if (300.0f < lodDist && lodDist + LOD_FADE_LENGTH > dist)
-            dist += lodDist - 300.0f;
+        if (ms_fSectorScanDist < lodDist && lodDist + LOD_FADE_LENGTH > dist)
+            dist += lodDist - ms_fSectorScanDist;
     }
 
     return SetupMapEntityVisibility(pEntity, pModelInfo, dist, doStream);
@@ -1762,7 +1884,7 @@ static void ScanPtrList_RequestModelsAhead(CPtrList &ptrList)
         if (CStreaming::HasModelLoaded(pEntity->GetModelIndex()) || pEntity->m_nFlags.bStreamingDontDelete ||
             pEntity->m_nFlags.bDontStream || !pEntity->m_nFlags.bIsVisible)
             continue;
-        if (CRenderer::ShouldModelBeStreamed(pEntity, gvecAheadPosn, SECTOR_SCAN_DIST))
+        if (CRenderer::ShouldModelBeStreamed(pEntity, gvecAheadPosn, CRenderer::ms_fSectorScanDist))
             CStreaming::RequestModel(pEntity->GetModelIndex(), 0);
     }
 }
@@ -1821,14 +1943,15 @@ void CRenderer::RequestModelsAhead()
         return;
     gvecAheadPosn = posn + ahead;
 
-    // ScanWorld's triangle (the camera, then its frustum's four far corners at SECTOR_SCAN_DIST), moved ahead
+    // ScanWorld's triangle (the camera, then its frustum's four far corners at its near scan's reach), moved ahead
     const RwV2d *pVw = RwCameraGetViewWindow(TheCamera.m_pRwCamera);
+    const float reach = ms_fSectorScanDist;  // #5729: SECTOR_SCAN_DIST up to a Draw Distance of 1.8
     RwV3d points[5] = {
         {0.0f, 0.0f, 0.0f},
-        {-pVw->x * SECTOR_SCAN_DIST, pVw->y * SECTOR_SCAN_DIST, SECTOR_SCAN_DIST},
-        {pVw->x * SECTOR_SCAN_DIST, pVw->y * SECTOR_SCAN_DIST, SECTOR_SCAN_DIST},
-        {pVw->x * SECTOR_SCAN_DIST, -pVw->y * SECTOR_SCAN_DIST, SECTOR_SCAN_DIST},
-        {-pVw->x * SECTOR_SCAN_DIST, -pVw->y * SECTOR_SCAN_DIST, SECTOR_SCAN_DIST},
+        {-pVw->x * reach, pVw->y * reach, reach},
+        {pVw->x * reach, pVw->y * reach, reach},
+        {pVw->x * reach, -pVw->y * reach, reach},
+        {-pVw->x * reach, -pVw->y * reach, reach},
     };
     RwV3dTransformPoints(points, points, 5, RwFrameGetMatrix(RwCameraGetFrame(TheCamera.m_pRwCamera)));
     RwV2d tri[5];
@@ -2347,12 +2470,18 @@ bool CRenderer::ShouldModelBeStreamed(CEntity *pEntity, const CVector &posn, flo
         return false;
     if (pModelInfo->GetLodDistance() > dist)
         return true;
+    // #5729: as SetupMapEntityVisibility, with DrawDistanceToFog everything is drawn up to the far clip
+    if (GetFogDrawDistance(pEntity, pModelInfo->GetColModel().GetBoundRadius()) > dist)
+        return true;
     return false;
 }
 
 EntityInfo *CRenderer::GetLodRenderListBase()
 {
-    return (EntityInfo *)PC_Scratch + LOD_RENDER_LIST_START;
+    // #5729: a list of its own; PC's was in PC_Scratch from LOD_RENDER_LIST_START, room for 1021 entries (and on a
+    // 64-bit build, with EntityInfo twice the size, its end was PC_Scratch's)
+    static EntityInfo lodRenderList[MAX_LOD_RENDER_LIST];
+    return lodRenderList;
 }
 
 EntityInfo *CRenderer::GetLodDontRenderListBase()
@@ -2368,6 +2497,8 @@ void CRenderer::ResetLodRenderLists()
 
 void CRenderer::AddToLodRenderList(CEntity *pEntity, float dist)
 {
+    if (ms_pLodRenderList >= GetLodRenderListBase() + MAX_LOD_RENDER_LIST)  // #5729: full
+        return;
     ms_pLodRenderList->pEntity = pEntity;
     ms_pLodRenderList->dist = dist;
     ms_pLodRenderList++;

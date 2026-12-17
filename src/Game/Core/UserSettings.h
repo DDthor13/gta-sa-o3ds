@@ -105,7 +105,11 @@ struct CMenuSettings
 #define USER_SETTINGS_NUM_FX_QUALITIES 4
 #define USER_SETTINGS_NUM_LANGUAGES 5
 #define USER_SETTINGS_LOD_MIN 0.925f
+#ifdef PLATFORM_3DS
 #define USER_SETTINGS_LOD_MAX 1.8f
+#else
+#define USER_SETTINGS_LOD_MAX 4.0f  // #5729: PC's menu went to 1.8 (Frontend.h's LOD_PC_MAX)
+#endif
 #define USER_SETTINGS_MOUSE_ACCEL_MAX 0.005f  // Camera.h's MAX_HORIZ_MOUSE_ACCEL
 
 // the settings into the document's keys

@@ -29,15 +29,30 @@ class CVehicle;
 // Types used here whose definition isn't in the DWARF: char [128], char [236], char [68]
 
 // CPools::Initialise's pool sizes. Real names unknown: neither Android's text nor libGTASA's DWARF names them (Android
-// has the same literals, with larger PtrNode, building and dummy pools); named in Android's NUM_ convention
-#define NUM_PTRNODE_SINGLES 70000  // real name unknown
-#define NUM_PTRNODE_DOUBLES 3200  // real name unknown
+// has the same literals, with larger PtrNode, building and dummy pools); named in Android's NUM_ convention.
+// #5729: the PtrNode (single), building and dummy pools are larger than PC's: with a Draw Distance over 1.8 or
+// DrawDistanceToFog the map's streamed IPLs load further out (CIplStore::SetIplsRequired), and a full dummy pool was a
+// crash (CDummyObject's new in CFileLoader::LoadObjectInstance)
+#ifdef PLATFORM_3DS
+// Keep stock pool sizes on New 3DS to preserve application heap headroom.
+#define NUM_PTRNODE_SINGLES 70000
+#define NUM_PTRNODE_DOUBLES 3200
+#else
+#define NUM_PTRNODE_SINGLES 200000  // real name unknown; #5729: PC 70000 (Pools.h's comment below)
+#define NUM_PTRNODE_DOUBLES 20000  // real name unknown; #5729: PC 3200
+#endif
 #define NUM_ENTRYINFONODES 500  // real name unknown
 #define NUM_PEDS 140  // real name unknown
 #define NUM_VEHICLES 110  // real name unknown
-#define NUM_BUILDINGS 13000  // real name unknown
+#ifdef PLATFORM_3DS
+#define NUM_BUILDINGS 13000
+#define NUM_OBJECTS 350
+#define NUM_DUMMIES 2500
+#else
+#define NUM_BUILDINGS 32000  // real name unknown; #5729: PC 13000; under 32767, IplDef's int16 firstBuilding/lastBuilding
 #define NUM_OBJECTS 350  // real name unknown
-#define NUM_DUMMIES 2500  // real name unknown
+#define NUM_DUMMIES 16000  // real name unknown; #5729: PC 2500
+#endif
 #define NUM_COLMODELS 10150  // real name unknown
 #define NUM_TASKS 500  // real name unknown
 #define NUM_EVENTS 200  // real name unknown

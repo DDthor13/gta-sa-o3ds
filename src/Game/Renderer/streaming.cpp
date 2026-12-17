@@ -3755,6 +3755,8 @@ bool CStreaming::DeleteLeastUsedEntityRwObject(bool bVisibleOnly, uint32 ignoreF
             float lodDist = CModelInfo::GetModelInfo(index)->GetLodDistance();
             if (pEntity->m_nFlags.bIsBIGBuilding)
                 lodDist *= CRenderer::GetLowLodDistanceScale();
+            // #5729: drawn to the far clip with DrawDistanceToFog (CRenderer::SetupMapEntityVisibility), so kept as far
+            lodDist = CMaths::Max(lodDist, CRenderer::GetFogDrawDistance(pEntity, pEntity->GetBoundRadius()));
 
             CVector distV;
             CEntity *pLod = pEntity->GetLod();

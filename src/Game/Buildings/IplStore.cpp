@@ -23,6 +23,7 @@
 #include "../Core/Game.h"
 #include "../Core/Pools.h"
 #include "../Core/QuadTree.h"
+#include "../Core/Renderer.h"
 #include "../Core/Timer.h"
 #include "../Core/World.h"
 #include "../Core/player.h"
@@ -114,9 +115,24 @@ void CIplStore::Initialise()
 
 // Equivalent: one byte off, base and index swapped in the read of m_aFlags (docs/symptoms/*pool-flag-reads-have-two-register-orders*): the original has
 // [ecx + esi], and this gives [esi + ecx]. It also has to wait for its ??_G, Flush and ~CPool at 405a60, 4049c0 and 405960
+// #5729: the pools an IPL's instances fill, and the log of what's skipped for want of room (after SetIplsRequired)
+enum
+{
+    IPL_POOL_BUILDINGS,
+    IPL_POOL_DUMMIES,
+    IPL_POOL_PTRNODE_SINGLES,
+    IPL_POOL_PTRNODE_DOUBLES,
+    IPL_POOL_MATRICES,
+    NUM_IPL_POOLS
+};
+static int32 IplPoolShort(const int32 *need);
+static void LogIplSkip(int32 pool, const char *what, const char *ipl, int32 count, int32 model, const CVector &posn);
+static void LogIplSkipSummary();
+
 void CIplStore::Shutdown()
 {
     RemoveAllIpls();
+    LogIplSkipSummary();  // #5729
 
     for (int32 i = 0; i < GetSize(); i++)
     {
@@ -246,6 +262,23 @@ bool CIplStore::LoadIpl(int32 index, uint8 *pData, int32 size)
         if (p_Header->iNumObjectInstance > 0)
         {
             p_Header->pObjectInstances = (CFileObjectInstance *)(pData + (u_native)p_Header->pObjectInstances);
+
+            // #5729: room for every instance, or none is loaded: PC's pools were sized for PC's range, and a full one
+            // was a crash (LoadObjectInstance, CEntity::Add). Skipped, the IPL is asked for again (ConvertBufferToObject)
+            // and loads once there's room. Each instance takes a building or a dummy, at most one matrix, and PtrNodes
+            // in each sector it overlaps
+            {
+                int32 n = p_Header->iNumObjectInstance;
+                const int32 need[NUM_IPL_POOLS] = {n, n, n * 4, n, n};
+                int32 pool = IplPoolShort(need);
+                if (pool >= 0)
+                {
+                    CFileObjectInstance *pFirst = &p_Header->pObjectInstances[0];
+                    LogIplSkip(pool, "the", pIplDef->name, n, pFirst->instanceIndex,
+                               CVector(pFirst->posx, pFirst->posy, pFirst->posz));
+                    return false;
+                }
+            }
 
             for (UInt32 i = 0; i < p_Header->iNumObjectInstance; i++)
             {
@@ -695,6 +728,115 @@ void SetIfInteriorIplIsRequired(const CVector2D &posn, void *data)
         pIplDef->required = true;
 }
 
+extern CMatrixLinkList gMatrixList;  // Placeable.cpp
+
+// #5729: SetIplsRequired's further test: an IPL within gfIplLoadMargin of the rect's centre is required too
+static float gfIplLoadMargin;
+
+// #5729: whether the pools an IPL's instances fill have room for more than PC's range: the further IPLs load only while
+// they have, so a full pool leaves them unloaded (until there's room) instead of crashing in LoadObjectInstance or
+// CEntity::Add. Counted every IPL_ROOM_CHECK_FRAMES calls: each count walks a pool
+#define IPL_ROOM_CHECK_FRAMES 30
+
+static const char *const IplPoolNames[NUM_IPL_POOLS] = {"buildings", "dummies", "PtrNode singles", "PtrNode doubles",
+                                                         "matrices"};
+#define NUM_MATRICES_KNOWN 16000      // Placeable.cpp's NUM_MATRICES, for the log
+static int32 IplPoolFree(int32 pool)
+{
+    switch (pool)
+    {
+    case IPL_POOL_BUILDINGS: return CPools::GetBuildingPool().GetNoOfFreeSpaces();
+    case IPL_POOL_DUMMIES: return CPools::GetDummyPool().GetNoOfFreeSpaces();
+    case IPL_POOL_PTRNODE_SINGLES: return CPools::GetPtrNodeSingleLinkPool().GetNoOfFreeSpaces();
+    case IPL_POOL_PTRNODE_DOUBLES: return CPools::GetPtrNodeDoubleLinkPool().GetNoOfFreeSpaces();
+    default: return gMatrixList.GetNumFree();
+    }
+}
+static int32 IplPoolSize(int32 pool)
+{
+    switch (pool)
+    {
+    case IPL_POOL_BUILDINGS: return CPools::GetBuildingPool().GetSize();
+    case IPL_POOL_DUMMIES: return CPools::GetDummyPool().GetSize();
+    case IPL_POOL_PTRNODE_SINGLES: return CPools::GetPtrNodeSingleLinkPool().GetSize();
+    case IPL_POOL_PTRNODE_DOUBLES: return CPools::GetPtrNodeDoubleLinkPool().GetSize();
+    default: return NUM_MATRICES_KNOWN;
+    }
+}
+// the first pool with less than need[pool] free, or -1
+static int32 IplPoolShort(const int32 *need)
+{
+    for (int32 pool = 0; pool < NUM_IPL_POOLS; pool++)
+    {
+        if (IplPoolFree(pool) < need[pool])
+            return pool;
+    }
+    return -1;
+}
+
+// #5729: what was left unloaded for want of room, on stderr: the first IPL_SKIP_LOG_FULL in full, then a count every
+// IPL_SKIP_LOG_MS, and the totals by pool at the end (CIplStore::Shutdown). At the pools' sizes nothing should be in it
+#define IPL_SKIP_LOG_FULL 20
+#define IPL_SKIP_LOG_MS 5000
+static int32 gIplSkips[NUM_IPL_POOLS], gIplSkipsLogged, gIplSkipsSinceLog;
+static uint32 gIplSkipLogTime;
+static void LogIplSkip(int32 pool, const char *what, const char *ipl, int32 count, int32 model, const CVector &posn)
+{
+    gIplSkips[pool]++;
+    if (gIplSkipsLogged < IPL_SKIP_LOG_FULL)
+    {
+        gIplSkipsLogged++;
+        fprintf(stderr,
+                "streaming: the %s pool is full (%d of %d free): %s IPL %s skipped (%d instances; the first is model %d "
+                "at %.0f %.0f %.0f)%s\n",
+                IplPoolNames[pool], (int)IplPoolFree(pool), (int)IplPoolSize(pool), what, ipl, (int)count, (int)model,
+                posn.x, posn.y, posn.z,
+                gIplSkipsLogged == IPL_SKIP_LOG_FULL ? "; from now on a count every 5 s" : "");
+        gIplSkipLogTime = CTimer::GetTimeInMilliseconds();
+        return;
+    }
+    gIplSkipsSinceLog++;
+    if (CTimer::GetTimeInMilliseconds() - gIplSkipLogTime >= IPL_SKIP_LOG_MS)
+    {
+        fprintf(stderr, "streaming: %d more IPLs skipped for a full pool in the last %d s (the last: %s, %s)\n",
+                (int)gIplSkipsSinceLog, IPL_SKIP_LOG_MS / 1000, ipl, IplPoolNames[pool]);
+        gIplSkipsSinceLog = 0;
+        gIplSkipLogTime = CTimer::GetTimeInMilliseconds();
+    }
+}
+
+static void LogIplSkipSummary()
+{
+    if (gIplSkips[0] + gIplSkips[1] + gIplSkips[2] + gIplSkips[3] + gIplSkips[4] > 0)
+        fprintf(stderr, "streaming: IPLs skipped for a full pool: buildings %d, dummies %d, PtrNode singles %d, PtrNode "
+                        "doubles %d, matrices %d\n",
+                (int)gIplSkips[0], (int)gIplSkips[1], (int)gIplSkips[2], (int)gIplSkips[3], (int)gIplSkips[4]);
+}
+
+static bool IplRoomForFurther()
+{
+    static int32 sinceCheck = IPL_ROOM_CHECK_FRAMES;
+    static bool room;
+    if (++sinceCheck < IPL_ROOM_CHECK_FRAMES)
+        return room;
+    sinceCheck = 0;
+    // what a few large IPLs loading at once take at most, with room to spare
+    static const int32 need[NUM_IPL_POOLS] = {4000, 2000, 30000, 3000, 2000};
+    int32 pool = IplPoolShort(need);
+    if (pool >= 0 && room)
+        LogIplSkip(pool, "further", "(any further out than PC's range)", 0, -1, TheCamera.GetPosition());
+    room = pool < 0;
+    return room;
+}
+
+static void SetIfIplIsRequiredFar(const CRect &rect, void *data)
+{
+    IplDef *pIplDef = (IplDef *)data;
+    CVector2D centre((rect.left + rect.right) * 0.5f, (rect.bottom + rect.top) * 0.5f);
+    if (!pIplDef->interior && pIplDef->bb.DoesIntersect(centre, gfIplLoadMargin))
+        pIplDef->required = true;
+}
+
 void SetIfIplIsRequiredReducedBB(const CVector2D &posn, void *data)
 {
     IplDef *pIplDef = (IplDef *)data;
@@ -721,7 +863,17 @@ void CIplStore::SetIplsRequired(const CVector &posn, int32 areaCode)
     if (entityAreaCode != AREA_MAIN_MAP && posn.z >= 900.0f)
         ms_pQuadTree->ForAllMatching(CVector2D(posn), SetIfInteriorIplIsRequired);
     else if (entityAreaCode == CGame::currArea)
+    {
         ms_pQuadTree->ForAllMatching(CVector2D(posn), SetIfIplIsRequired);
+        // #5729: PC loads a map IPL (its buildings, props and trees) once the camera is within 200 m of its entities'
+        // bounds (350 m with one whose draw range is over 150 m: LoadIpl's Grow). That was as far as PC drew them; with
+        // a larger Draw Distance or DrawDistanceToFog they're drawn further, so an IPL loading as the camera came up to
+        // it put a whole block of them on screen at once, 200-450 m away. It's loaded that much further out
+        // (CRenderer::GetIplLoadMargin, 0 at PC's 1.8 and below without DrawDistanceToFog)
+        gfIplLoadMargin = CRenderer::GetIplLoadMargin();
+        if (gfIplLoadMargin > 0.0f && IplRoomForFurther())
+            ms_pQuadTree->ForAllMatching(CRect(CVector2D(posn), gfIplLoadMargin), SetIfIplIsRequiredFar);
+    }
     else
         ms_pQuadTree->ForAllMatching(CVector2D(posn), SetIfIplIsRequiredReducedBB);
 }

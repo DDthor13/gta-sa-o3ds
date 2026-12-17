@@ -1554,7 +1554,8 @@ void CMenuManager::DrawStandardMenus(bool8 DrawingCurrentScreen)
 #ifdef PLATFORM_3DS
             PortFrontendDrawSlider(this, aScreens[CurrentScreen].m_aEntries[OptionLoop]);
 #else
-            // the sliders take 0 to 1: the brightness runs to 384, volumes to 64, the draw distance from 0.925 to 1.8
+            // the sliders take 0 to 1: the brightness runs to 384, volumes to 64, the draw distance from 0.925 to 4.0
+            // (LodSliderPosition; PC's went to 1.8)
             Int32 xbound = 0;
             int32 y_pos = 0;
             switch (aScreens[CurrentScreen].m_aEntries[OptionLoop].m_nAction)
@@ -1622,7 +1623,7 @@ void CMenuManager::DrawStandardMenus(bool8 DrawingCurrentScreen)
             case MENUOPT_SLIDER_LOD:
                 y_pos = SLIDER_Y;
                 xbound = DisplaySlider(StretchX(SLIDER_X), StretchY(y_pos), StretchY(SLIDER_START_HEIGHT), StretchY(SLIDER_END_HEIGHT),
-                                       StretchX(SLIDER_LENGTH), (m_PrefsLOD - LOD_MIN) / LOD_RANGE, StretchX(SLIDER_SEGMENT_WIDTH));
+                                       StretchX(SLIDER_LENGTH), LodSliderPosition(m_PrefsLOD), StretchX(SLIDER_SEGMENT_WIDTH));
                 if (OptionLoop == CurrentOption && OptionHighlighted)
                 {
                     if (CheckHover(0, xbound - StretchX(SLIDER_SEGMENT_WIDTH), StretchY(y_pos), StretchY(y_pos + SLIDER_HOVER_HEIGHT)))
@@ -2371,6 +2372,17 @@ void CMenuManager::PrintBrief()
     }
 }
 
+// New (#5729): where the Draw Distance slider shows a value, 0 to 1. PC's range (0.925 to 1.8) takes the slider's first
+// part, LOD_NUM_STEPS of its LOD_NUM_STEPS + LOD_EXTRA_NUM_STEPS steps, and the rest goes on to 4.0, so each step moves
+// it as far. PC's was (value - LOD_MIN) / LOD_RANGE, 1.8 at the end
+float LodSliderPosition(float lod)
+{
+    const float steps = LOD_NUM_STEPS + LOD_EXTRA_NUM_STEPS;
+    if (lod <= LOD_PC_MAX)
+        return (lod - LOD_MIN) / LOD_RANGE * (LOD_NUM_STEPS / steps);
+    return (LOD_NUM_STEPS + (lod - LOD_PC_MAX) / LOD_EXTRA_STEP) / steps;
+}
+
 Int32 CMenuManager::DisplaySlider(float ScreenX, float ScreenY, float StartHeight, float EndHeight, float Length,
                                   float Value, float seg_size)
 {
@@ -2983,10 +2995,32 @@ void CMenuManager::CheckSliderMovement(int8 LeftRight)
         SaveSettings();
         break;
     case MENUOPT_SLIDER_LOD:
+        // #5729: PC's steps up to its most, 1.8 (LOD_PC_MAX), as PC took them; past it LOD_EXTRA_STEP steps to 4.0
         if (LeftRight > 0)
-            m_PrefsLOD += (LOD_MAX - LOD_MIN) / LOD_NUM_STEPS;
+        {
+            if (m_PrefsLOD < LOD_PC_MAX)
+            {
+                m_PrefsLOD += (LOD_PC_MAX - LOD_MIN) / LOD_NUM_STEPS;
+                if (m_PrefsLOD > LOD_PC_MAX)
+                    m_PrefsLOD = LOD_PC_MAX;
+            }
+            else
+                m_PrefsLOD += LOD_EXTRA_STEP;
+        }
         else
-            m_PrefsLOD -= (LOD_MAX - LOD_MIN) / LOD_NUM_STEPS;
+        {
+            if (m_PrefsLOD > LOD_PC_MAX)
+            {
+                m_PrefsLOD -= LOD_EXTRA_STEP;
+                if (m_PrefsLOD < LOD_PC_MAX + LOD_EXTRA_STEP / 2.0f)
+                    m_PrefsLOD = LOD_PC_MAX;
+            }
+            else
+                m_PrefsLOD -= (LOD_PC_MAX - LOD_MIN) / LOD_NUM_STEPS;
+        }
+        // past 1.8, on the step's grid (2.0, 2.2...), not where adding up floats drifted to
+        if (m_PrefsLOD > LOD_PC_MAX)
+            m_PrefsLOD = LOD_PC_MAX + (Int32)((m_PrefsLOD - LOD_PC_MAX) / LOD_EXTRA_STEP + 0.5f) * LOD_EXTRA_STEP;
         if (m_PrefsLOD > LOD_MAX)
             m_PrefsLOD = LOD_MAX;
         if (m_PrefsLOD < LOD_MIN)

@@ -503,6 +503,11 @@ int32 CVisibilityPlugins::CalculateFadingAtomicAlpha(CBaseModelInfo *pModelInfo,
         if (pEntity->m_nFlags.bIsBIGBuilding)
             lodDist *= CRenderer::GetLowLodDistanceScale();
     }
+    // #5734: the range CRenderer::SetupMapEntityVisibility draws to, which DrawDistanceToFog (#5729) takes further out.
+    // PC's own range here put an entity drawn past it below 0: the int alpha then wrapped round in the material colour's
+    // 8 bits (RenderAtomicWithAlpha), so a rock or a hillside drawn over its LOD went from see-through to solid and back
+    // as the camera moved, and looked like its lighting changing. Without DrawDistanceToFog it's PC's range
+    lodDist = CRenderer::GetMapEntityDrawDistance(pEntity, pModelInfo, lodDist);
 
     ratio = (lodDist + 20.0f - dist) / fadeDist;
     if (ratio > 1.0f)
