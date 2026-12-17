@@ -192,7 +192,7 @@ jobs:
   texcache-macos:
     name: build texcache-convert (macOS arm64)
     needs: [version]
-    runs-on: macos-14
+    runs-on: macos-15
     timeout-minutes: 15
     env:
       VERSION: ${{ needs.version.outputs.version }}
@@ -252,6 +252,7 @@ jobs:
           $ErrorActionPreference = 'Continue'
           $usage = & $exe 2>&1 | Out-String
           $ErrorActionPreference = $prevEap
+          $global:LASTEXITCODE = 0
           if ($usage -notmatch "texcache-convert") {
             throw "Unexpected texcache-convert output: $usage"
           }
