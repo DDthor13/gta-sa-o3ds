@@ -7,6 +7,8 @@
 void PortSuspendInit();
 void PortSuspendShutdown();
 void PortSuspendMoveToFront(void);
+void PortSuspendPrepareHome();
+bool PortSuspendPumpApt();
 bool PortSuspendOnResumeFrame();
 void PortSuspendOnExit();
 bool PortSuspendActive();
@@ -15,6 +17,8 @@ bool PortSuspendExiting();
 static inline void PortSuspendInit() {}
 static inline void PortSuspendShutdown() {}
 static inline void PortSuspendMoveToFront(void) {}
+static inline void PortSuspendPrepareHome() {}
+static inline bool PortSuspendPumpApt() { return true; }
 static inline bool PortSuspendOnResumeFrame() { return false; }
 static inline void PortSuspendOnExit() {}
 static inline bool PortSuspendActive() { return false; }
@@ -42,6 +46,7 @@ void PortRenderSuspend(bool isHomeSuspend);
 void PortRenderOnResumeFrame();
 void PortDiagSuspend();
 void PortDiagResume();
+void PortGammaSuspend();
 void PortGammaOnResumeFrame();
 
 #endif

@@ -1628,11 +1628,14 @@ void PortSkinSuspend()
     if (workerState != WORKER_RUNNING || __atomic_load_n(&workerCtrl.quit, __ATOMIC_ACQUIRE))
         return;
     uint32_t target = PortSkinPauseRequest(workerCtrl.pause);
+    const u64 startedMs = osGetTime();
     while (!PortSkinPauseAcknowledged(workerCtrl.pause, target) &&
            !__atomic_load_n(&workerCtrl.quit, __ATOMIC_ACQUIRE)) {
+        if (osGetTime() - startedMs >= 500u)
+            break;
         LightEvent_Signal(&workerCtrl.resumeEvent);
         LightEvent_Signal(&queue.work);
-        LightEvent_WaitTimeout(&workerCtrl.pausedEvent, 100000000LL);
+        LightEvent_WaitTimeout(&workerCtrl.pausedEvent, 50000000LL);
     }
 }
 

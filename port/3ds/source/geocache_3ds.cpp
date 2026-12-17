@@ -1212,9 +1212,19 @@ void PortGeoCacheSuspend()
     LightLock_Lock(&queueLock);
     suspendRequested = true;
     CondVar_Broadcast(&queueSignal);
-    while (workerBusy)
-        CondVar_Wait(&idleSignal, &queueLock);
+    const u64 startedMs = osGetTime();
+    while (workerBusy) {
+        u64 elapsedMs = osGetTime() - startedMs;
+        if (elapsedMs >= 1000u)
+            break;
+        s64 remainingNs = (s64)((1000u - elapsedMs) * 1000000ULL);
+        if (CondVar_WaitTimeout(&idleSignal, &queueLock, remainingNs) != 0)
+            break;
+    }
+    const bool stillBusy = workerBusy;
     LightLock_Unlock(&queueLock);
+    if (stillBusy)
+        return;
     if (sharedFileHandle)
         LightLock_Lock(&cacheFileLock);
     if (cacheFile) {

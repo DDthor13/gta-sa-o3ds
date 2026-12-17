@@ -13,6 +13,8 @@ void PortGammaRegisterHook();
 void PortGammaStart();
 // Restore original hardware LUTs and bottom LCD backlight before screens close.
 void PortGammaStop();
+// Restore hardware LUTs and release bottom LCD session before HOME or sleep.
+void PortGammaSuspend();
 // Reload active top and bottom brightness state after aptMainLoop resumes.
 void PortGammaOnResumeFrame();
 // Apply the top-screen PC brightness ratio; apply=true forces a reload.

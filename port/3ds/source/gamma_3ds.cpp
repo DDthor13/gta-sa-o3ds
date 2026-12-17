@@ -39,6 +39,7 @@ bool bottomForceReload;
 int bottomWantedLevel = PORT_BOTTOM_BRIGHTNESS_DEFAULT;
 bool lcdInitialized;
 bool lcdHaveSaved;
+bool lcdReopenPending;
 bool bottomBacklightModified;
 u32 savedBottomBacklight;
 aptHookCookie hookCookie;
@@ -234,14 +235,7 @@ void Hook(APT_HookType type, void *)
     switch (type) {
     case APTHOOK_ONSUSPEND:
     case APTHOOK_ONSLEEP:
-        if (loaded) {
-            Restore();
-            reloadPending = true;
-        }
-        if (bottomLutLoaded || bottomBacklightModified) {
-            RestoreBottom();
-            bottomReloadPending = true;
-        }
+        PortGammaSuspend();
         break;
     case APTHOOK_ONRESTORE:
     case APTHOOK_ONWAKEUP:
@@ -255,6 +249,7 @@ void Hook(APT_HookType type, void *)
         reloadPending = false;
         bottomReloadPending = false;
         bottomForceReload = false;
+        lcdReopenPending = false;
         Restore();
         RestoreBottom();
         break;
@@ -303,6 +298,7 @@ void PortGammaStart()
 
     lcdInitialized = false;
     lcdHaveSaved = false;
+    lcdReopenPending = false;
     savedBottomBacklight = 0;
     Result lcdResult = gspLcdInit();
     if (R_SUCCEEDED(lcdResult)) {
@@ -342,6 +338,7 @@ void PortGammaStop()
             lcdInitialized = false;
         }
         lcdHaveSaved = false;
+        lcdReopenPending = false;
         savedBottomBacklight = 0;
         started = false;
         haveFound = false;
@@ -359,8 +356,41 @@ void PortGammaStop()
     }
 }
 
+void PortGammaSuspend()
+{
+    if (!started)
+        return;
+    if (loaded) {
+        Restore();
+        reloadPending = true;
+    }
+    if (bottomLutLoaded || bottomBacklightModified) {
+        RestoreBottom();
+        bottomReloadPending = true;
+    }
+    if (lcdInitialized) {
+        // Release gsp::Lcd across HOME Menu so system brightness never contends.
+        gspLcdExit();
+        lcdInitialized = false;
+        lcdReopenPending = true;
+    }
+}
+
 void PortGammaOnResumeFrame()
 {
+    if (started && lcdReopenPending && !lcdInitialized) {
+        lcdReopenPending = false;
+        if (R_SUCCEEDED(gspLcdInit())) {
+            u32 current = 0;
+            if (R_SUCCEEDED(GSPLCD_GetBrightness(GSPLCD_SCREEN_BOTTOM, &current)) && current > 0) {
+                lcdInitialized = true;
+                lcdHaveSaved = true;
+                savedBottomBacklight = current;
+            } else {
+                gspLcdExit();
+            }
+        }
+    }
     if (reloadPending) {
         reloadPending = false;
         Load(false);

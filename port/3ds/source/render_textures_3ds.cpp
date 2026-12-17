@@ -757,6 +757,21 @@ void DrainGxQueueNow()
     gxCmdQueueClear(queue);
 }
 
+// Drain queued GX commands with a bounded timeout so suspend never stalls.
+void DrainGxQueueTimeout(s64 timeoutNs)
+{
+    if (!gspHasGpuRight() || PortSuspendExiting())
+        return;
+    gxCmdQueue_s *queue = &__C3D_Context.gxQueue;
+    if (queue->lastEntry < queue->numEntries) {
+        if (gxCmdQueueWait(queue, timeoutNs) && queue->lastEntry < queue->numEntries)
+            gxCmdQueueRun(queue);
+    }
+    gxCmdQueueWait(queue, timeoutNs);
+    gxCmdQueueStop(queue);
+    gxCmdQueueClear(queue);
+}
+
 void TouchVramGameTextureLru(RasterData *data)
 {
     if (!data || !data->vramGameTex || data == vramListTail)

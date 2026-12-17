@@ -1137,11 +1137,13 @@ public:
             return;
         uint32_t target = __atomic_add_fetch(&pauseEpoch, 1, __ATOMIC_ACQ_REL);
         __atomic_store_n(&pauseRequested, true, __ATOMIC_SEQ_CST);
-        while (__atomic_load_n(&pausedEpoch, __ATOMIC_ACQUIRE) != target &&
-               !__atomic_load_n(&quit, __ATOMIC_ACQUIRE)) {
+        // Bound suspend wait to 500 ms (10 x 50 ms) so HOME never stalls.
+        for (int attempt = 0; attempt < 10 && __atomic_load_n(&pausedEpoch, __ATOMIC_ACQUIRE) != target &&
+                              !__atomic_load_n(&quit, __ATOMIC_ACQUIRE);
+             attempt++) {
             LightEvent_Signal(&resumeEvent);
             LightEvent_Signal(&wake);
-            LightEvent_WaitTimeout(&pausedEvent, 100000000LL);
+            LightEvent_WaitTimeout(&pausedEvent, 50000000LL);
         }
 #ifdef __3DS__
         if (ndspStarted && !silentOutput && !__atomic_load_n(&quit, __ATOMIC_ACQUIRE))

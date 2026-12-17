@@ -586,7 +586,7 @@ void RenderGameLoad(const char *stage, int done, int total, float fraction, bool
     if (!loadActive || !screenActive || RsGlobal.quit || PortSuspendExiting())
         return;
     // Pump APT during long world loads so HOME Menu and sleep respond promptly.
-    if (!aptMainLoop()) {
+    if (!PortSuspendPumpApt()) {
         PortSuspendOnExit();
         RsGlobal.quit = TRUE;
         return;
@@ -817,7 +817,7 @@ bool PortProgressScreenShowNotice(const char *title, const char *const *lines, i
     bool result = false;
 
     for (;;) {
-        if (!aptMainLoop()) {
+        if (!PortSuspendPumpApt()) {
             PortSuspendOnExit();
             break;
         }

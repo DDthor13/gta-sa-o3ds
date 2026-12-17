@@ -2,6 +2,9 @@
 
 #ifdef __3DS__
 #include <3ds.h>
+#include <stdio.h>
+
+#include "diagnostics_3ds.h"
 #else
 #include <stddef.h>
 
@@ -55,6 +58,9 @@ void HandleSuspend(bool isHomeSuspend)
 {
     if (__atomic_load_n(&suspended, __ATOMIC_ACQUIRE))
         return;
+#ifdef __3DS__
+    const u64 startedMs = osGetTime();
+#endif
     __atomic_store_n(&suspended, true, __ATOMIC_RELEASE);
     __atomic_store_n(&resumePending, true, __ATOMIC_RELEASE);
     workersPaused = true;
@@ -70,6 +76,13 @@ void HandleSuspend(bool isHomeSuspend)
 #endif
     PortPlayerCacheSuspend();
     PortUpdateSuspend();
+    PortGammaSuspend();
+#ifdef __3DS__
+    char detail[64];
+    snprintf(detail, sizeof(detail), "home=%d elapsed=%lums", isHomeSuspend ? 1 : 0,
+             (unsigned long)(osGetTime() - startedMs));
+    PortDiagEvent("suspend", detail);
+#endif
     PortDiagSuspend();
 }
 
@@ -140,6 +153,25 @@ void PortSuspendMoveToFront(void)
     aptHook(&hookCookie, SuspendHook, NULL);
 }
 
+void PortSuspendPrepareHome()
+{
+    if (!initialized || __atomic_load_n(&exiting, __ATOMIC_ACQUIRE))
+        return;
+    // Quiesce workers before aptJumpToHomeMenu invokes APT_PrepareToJumpToHomeMenu.
+    HandleSuspend(true);
+}
+
+bool PortSuspendPumpApt()
+{
+#ifdef __3DS__
+    if (aptShouldJumpToHome())
+        PortSuspendPrepareHome();
+    return aptMainLoop();
+#else
+    return true;
+#endif
+}
+
 bool PortSuspendOnResumeFrame()
 {
     if (!__atomic_load_n(&resumePending, __ATOMIC_ACQUIRE))
@@ -156,6 +188,9 @@ bool PortSuspendOnResumeFrame()
     }
     PortRenderOnResumeFrame();
     PortGammaOnResumeFrame();
+#ifdef __3DS__
+    PortDiagEvent("suspend", "resumed");
+#endif
     return true;
 }
 

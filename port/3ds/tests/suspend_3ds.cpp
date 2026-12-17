@@ -114,6 +114,7 @@ void PortPlayerCacheSuspend() { Record("playercache:suspend"); }
 void PortUpdateSuspend() { Record("updater:suspend"); }
 void PortDiagSuspend() { Record("diag:suspend"); }
 void PortDiagResume() { Record("diag:resume"); }
+void PortGammaSuspend() { Record("gamma:suspend"); }
 void PortGammaOnResumeFrame()
 {
     gammaResumeCalls++;
@@ -137,7 +138,7 @@ void TestSuspendAndResumeOrder()
     TriggerHook(APTHOOK_ONSUSPEND);
     CHECK(PortSuspendActive());
     CHECK(lastRenderHomeSuspend);
-    CHECK(callCount == 10);
+    CHECK(callCount == 11);
     CHECK(strcmp(callLog[0], "render:suspend:home") == 0);
     CHECK(strcmp(callLog[1], "skin:suspend") == 0);
     CHECK(strcmp(callLog[2], "stream:suspend") == 0);
@@ -147,19 +148,20 @@ void TestSuspendAndResumeOrder()
     CHECK(strcmp(callLog[6], "geocache:suspend") == 0);
     CHECK(strcmp(callLog[7], "playercache:suspend") == 0);
     CHECK(strcmp(callLog[8], "updater:suspend") == 0);
-    CHECK(strcmp(callLog[9], "diag:suspend") == 0);
+    CHECK(strcmp(callLog[9], "gamma:suspend") == 0);
+    CHECK(strcmp(callLog[10], "diag:suspend") == 0);
 
     // Duplicate sleep or suspend hooks while already suspended are idempotent.
     TriggerHook(APTHOOK_ONSLEEP);
     TriggerHook(APTHOOK_ONSUSPEND);
-    CHECK(callCount == 10);
+    CHECK(callCount == 11);
     CHECK(PortSuspendActive());
     CHECK(lastRenderHomeSuspend);
 
     // Restore and wakeup hooks defer worker wakeup until the main frame returns.
     TriggerHook(APTHOOK_ONWAKEUP);
     TriggerHook(APTHOOK_ONRESTORE);
-    CHECK(callCount == 10);
+    CHECK(callCount == 11);
     CHECK(PortSuspendActive());
     CHECK(renderResumeCalls == 0);
     CHECK(gammaResumeCalls == 0);
@@ -197,7 +199,7 @@ void TestSleepAndWakeCycle()
     TriggerHook(APTHOOK_ONSLEEP);
     CHECK(PortSuspendActive());
     CHECK(!lastRenderHomeSuspend);
-    CHECK(callCount == 10);
+    CHECK(callCount == 11);
     CHECK(strcmp(callLog[0], "render:suspend:sleep") == 0);
     CHECK(strcmp(callLog[1], "skin:suspend") == 0);
     CHECK(strcmp(callLog[2], "stream:suspend") == 0);
@@ -207,11 +209,12 @@ void TestSleepAndWakeCycle()
     CHECK(strcmp(callLog[6], "geocache:suspend") == 0);
     CHECK(strcmp(callLog[7], "playercache:suspend") == 0);
     CHECK(strcmp(callLog[8], "updater:suspend") == 0);
-    CHECK(strcmp(callLog[9], "diag:suspend") == 0);
+    CHECK(strcmp(callLog[9], "gamma:suspend") == 0);
+    CHECK(strcmp(callLog[10], "diag:suspend") == 0);
 
     TriggerHook(APTHOOK_ONWAKEUP);
     CHECK(PortSuspendActive());
-    CHECK(callCount == 10);
+    CHECK(callCount == 11);
     CHECK(renderResumeCalls == 0);
     CHECK(gammaResumeCalls == 0);
 
@@ -237,7 +240,7 @@ void TestExitWhileSuspended()
     PortSuspendInit();
     TriggerHook(APTHOOK_ONSUSPEND);
     CHECK(PortSuspendActive());
-    CHECK(callCount == 10);
+    CHECK(callCount == 11);
 
     // Exit hook unparks workers for clean shutdown without reloading render or gamma.
     ResetLog();
@@ -289,6 +292,36 @@ void TestMainLoopExitWithoutHook()
     CHECK(hookCount == 0);
 }
 
+void TestPrepareHomeBeforeAptHook()
+{
+    ResetLog();
+    PortSuspendInit();
+    CHECK(hookCount == 1);
+
+    // Pre-suspending before aptJumpToHomeMenu makes the later ONSUSPEND hook idempotent.
+    PortSuspendPrepareHome();
+    CHECK(PortSuspendActive());
+    CHECK(lastRenderHomeSuspend);
+    CHECK(callCount == 11);
+    CHECK(strcmp(callLog[0], "render:suspend:home") == 0);
+    CHECK(strcmp(callLog[9], "gamma:suspend") == 0);
+    CHECK(strcmp(callLog[10], "diag:suspend") == 0);
+
+    TriggerHook(APTHOOK_ONSUSPEND);
+    CHECK(callCount == 11);
+
+    TriggerHook(APTHOOK_ONRESTORE);
+    ResetLog();
+    CHECK(PortSuspendOnResumeFrame());
+    CHECK(!PortSuspendActive());
+    CHECK(callCount == 9);
+    CHECK(renderResumeCalls == 1);
+    CHECK(gammaResumeCalls == 1);
+
+    PortSuspendShutdown();
+    CHECK(hookCount == 0);
+}
+
 }  // namespace
 
 int main()
@@ -297,6 +330,7 @@ int main()
     TestSleepAndWakeCycle();
     TestExitWhileSuspended();
     TestMainLoopExitWithoutHook();
+    TestPrepareHomeBeforeAptHook();
     if (failures) {
         printf("%d failure(s)\n", failures);
         return 1;

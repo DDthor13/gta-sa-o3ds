@@ -1180,6 +1180,7 @@ void ReleasePixels(RasterData &data);
 void FreeTextureStorage(void *storage, size_t bytes);
 void FreeVramTextureStorage(void *storage, size_t bytes);
 void DrainGxQueueNow();
+void DrainGxQueueTimeout(s64 timeoutNs);
 void ClearVramPendingQueue();
 bool DemoteVramGameTexture(RasterData *data, bool gpuAlreadyIdle, bool immediateVramFree);
 bool DemoteOneVramForTargetAlloc();

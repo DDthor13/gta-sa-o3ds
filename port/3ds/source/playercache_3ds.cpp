@@ -633,7 +633,19 @@ void PortPlayerCacheSuspend()
 #ifdef __3DS__
     __atomic_store_n(&suppressWorkerReport, true, __ATOMIC_RELEASE);
     __atomic_store_n(&deferEvict, true, __ATOMIC_RELEASE);
-    PortPlayerCacheFlush();
+    EnsureSaveState();
+    Thread thread = saveThread;
+    if (thread) {
+        const u64 startedMs = osGetTime();
+        while (!__atomic_load_n(&saveDone, __ATOMIC_ACQUIRE)) {
+            u64 elapsedMs = osGetTime() - startedMs;
+            if (elapsedMs >= 1500u)
+                break;
+            LightEvent_WaitTimeout(&saveDoneEvent, (s64)((1500u - elapsedMs) * 1000000ULL));
+        }
+        if (__atomic_load_n(&saveDone, __ATOMIC_ACQUIRE))
+            PortPlayerCacheFlush();
+    }
     __atomic_store_n(&deferEvict, false, __ATOMIC_RELEASE);
     __atomic_store_n(&suppressWorkerReport, false, __ATOMIC_RELEASE);
 #else

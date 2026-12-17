@@ -822,14 +822,17 @@ void PortStreamThreadSuspend()
         return;
     uint32_t target = __atomic_add_fetch(&s_streamPauseEpoch, 1, __ATOMIC_ACQ_REL);
     __atomic_store_n(&s_streamPauseRequested, true, __ATOMIC_SEQ_CST);
+    const u64 startedMs = osGetTime();
     while (__atomic_load_n(&s_streamPausedEpoch, __ATOMIC_ACQUIRE) != target &&
            __atomic_load_n(&s_streamRunning, __ATOMIC_ACQUIRE))
     {
+        if (osGetTime() - startedMs >= 500u)
+            break;
         LightEvent_Signal(&s_streamResumeEvent);
         HANDLE wakeSem = __atomic_load_n(&s_streamWakeSemaphore, __ATOMIC_ACQUIRE);
         if (wakeSem)
             ReleaseSemaphore(wakeSem, 1, NULL);
-        LightEvent_WaitTimeout(&s_streamPausedEvent, 100000000LL);
+        LightEvent_WaitTimeout(&s_streamPausedEvent, 50000000LL);
     }
 }
 

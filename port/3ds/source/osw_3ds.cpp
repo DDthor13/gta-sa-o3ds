@@ -752,7 +752,7 @@ bool isForegroundWindow()
 
 void MessageLoop()
 {
-    if (!aptMainLoop()) {
+    if (!PortSuspendPumpApt()) {
         PortSuspendOnExit();
         PortRequestExit("Home");
         return;

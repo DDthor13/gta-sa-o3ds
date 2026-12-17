@@ -208,7 +208,7 @@ bool CTxdStore::LoadTxd(int32 index, const char *pFilename)
         if (pStream != NULL)
             break;
 #ifdef __3DS__
-        if (!aptMainLoop())
+        if (!PortSuspendPumpApt())
         {
             PortSuspendOnExit();
             return false;

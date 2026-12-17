@@ -765,7 +765,24 @@ void PortDiagSuspend()
 {
     int savedError = errno;
     LockDiagnostics();
+#ifdef __3DS__
+    const u64 startedMs = osGetTime();
+    while (workerBusy) {
+        u64 elapsedMs = osGetTime() - startedMs;
+        if (elapsedMs >= 500u)
+            break;
+        LightEvent_WaitTimeout(&doneEvent, (s64)((500u - elapsedMs) * 1000000ULL));
+    }
+    if (workerBusy) {
+        UnlockDiagnostics();
+        errno = savedError;
+        return;
+    }
+    __sync_synchronize();
+    ReclaimWorker();
+#else
     DrainWorker();
+#endif
     // Flush buffered logs to storage while keeping the worker parked during suspend.
 #ifdef GTASA_3DS_TEST_HARNESS
     if (measureFile >= 0)

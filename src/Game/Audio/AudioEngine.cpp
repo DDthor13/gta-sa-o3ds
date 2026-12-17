@@ -55,7 +55,7 @@ static bool AudioWaitShouldAbort()
     if (RsGlobal.quit || PortSuspendExiting())
         return true;
 #ifdef __3DS__
-    if (!aptMainLoop())
+    if (!PortSuspendPumpApt())
     {
         PortSuspendOnExit();
         RsGlobal.quit = TRUE;

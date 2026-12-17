@@ -578,8 +578,15 @@ void PortCdStreamSuspend()
     LightLock_Lock(&lock);
     readerPaused = true;
     CondVar_Broadcast(&queued);
-    while (readerBusy)
-        CondVar_Wait(&done, &lock);
+    const u64 started = svcGetSystemTick();
+    while (readerBusy) {
+        u64 elapsedUs = TicksToUs(svcGetSystemTick() - started);
+        if (elapsedUs >= 1000000ULL)
+            break;
+        s64 remainingNs = (s64)((1000000ULL - elapsedUs) * 1000ULL);
+        if (CondVar_WaitTimeout(&done, &lock, remainingNs) != 0)
+            break;
+    }
     LightLock_Unlock(&lock);
 }
 

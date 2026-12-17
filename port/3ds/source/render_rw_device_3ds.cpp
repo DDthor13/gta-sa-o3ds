@@ -2719,18 +2719,29 @@ void PortRenderSuspend(bool isHomeSuspend)
         farVerify.projectionDirty = false;
         PortSkinJobsEnd();
     }
-    DrainGxQueueNow();
+    DrainGxQueueTimeout(500000000LL);
     WaitPresentLatched();
     for (int i = 0; i < MAX_PRESENT_WAITS && gspIsPresentPending(GFX_BOTTOM); i++)
         gspWaitForVBlank1();
     if (isHomeSuspend && gfxIsWide()) {
         // Switch wide output back to 400x240 before HOME capture imports display info.
+        u16 wideW = 0;
+        u16 wideH = 0;
+        u8 *wideFb = gfxGetFramebuffer(GFX_TOP, GFX_LEFT, &wideW, &wideH);
+        C3D_RenderTargetSetOutput(NULL, GFX_TOP, GFX_LEFT, 0);
         wideSuspended = true;
         gfxSetWide(false);
         u8 *fb = gfxGetFramebuffer(GFX_TOP, GFX_LEFT, NULL, NULL);
         if (fb) {
-            const u32 fbBytes = (u32)(DISPLAY_WIDTH * DISPLAY_HEIGHT * 3);
-            memset(fb, 0, fbBytes);
+            const u32 colBytes = (u32)(DISPLAY_HEIGHT * 3);
+            const u32 fbBytes = (u32)(DISPLAY_WIDTH * colBytes);
+            if (wideFb && wideW == DISPLAY_HEIGHT && wideH == DISPLAY_WIDTH * 2) {
+                GSPGPU_InvalidateDataCache(wideFb, (u32)wideW * (u32)wideH * 3u);
+                for (u32 col = 0; col < (u32)DISPLAY_WIDTH; col++)
+                    memmove(fb + col * colBytes, wideFb + (col * 2u) * colBytes, colBytes);
+            } else {
+                memset(fb, 0, fbBytes);
+            }
             GSPGPU_FlushDataCache(fb, fbBytes);
         }
         gfxScreenSwapBuffers(GFX_TOP, false);
@@ -2745,8 +2756,17 @@ void PortRenderOnResumeFrame()
         return;
     if (wideSuspended) {
         wideSuspended = false;
-        if (!frameActive && activeTop2DMode == PORT_TOP_2D_WIDE_800 && !gfxIsWide())
-            ApplyStereoModeBeforeFrame();
+        if (!frameActive && activeTop2DMode == PORT_TOP_2D_WIDE_800 && !gfxIsWide()) {
+            if (topTarget) {
+                gfxSetWide(true);
+                if (gfxIsWide())
+                    C3D_RenderTargetSetOutput(topTarget, GFX_TOP, GFX_LEFT, PortTop2DTransferFlags(activeTop2DMode));
+                else
+                    ApplyStereoModeBeforeFrame();
+            } else {
+                ApplyStereoModeBeforeFrame();
+            }
+        }
     }
     InvalidateFarState(mainContext);
     if (worldUniforms.stereoParams >= 0)
