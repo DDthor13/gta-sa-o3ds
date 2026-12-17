@@ -310,7 +310,7 @@ jobs:
 
           cat > "$tmpdir/zig-cxx" <<EOF
           #!/usr/bin/env bash
-          exec "$zig_bin" c++ -target aarch64-macos.11 "\$@"
+          exec "$zig_bin" c++ -target aarch64-macos "\$@"
           EOF
           cat > "$tmpdir/zig-ar" <<EOF
           #!/usr/bin/env bash
