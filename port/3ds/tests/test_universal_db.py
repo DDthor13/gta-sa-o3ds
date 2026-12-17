@@ -188,9 +188,8 @@ class UniversalDbManifestTests(unittest.TestCase):
         self.assertNotIn(".unistore", workflow_text.lower())
         self.assertIn("gtasa-3ds-${VERSION}.cia", workflow_text)
         self.assertIn("gtasa-3ds-${VERSION}-cia-qr.png", workflow_text)
-        self.assertIn("texcache-convert-${VERSION}-windows-x64.zip", workflow_text)
-        self.assertIn("texcache-convert-${VERSION}-macos-arm64.tar.gz", workflow_text)
-        self.assertIn("texcache-convert-${VERSION}-linux-x64.tar.gz", workflow_text)
+        self.assertNotIn("texcache-convert-${VERSION}-", workflow_text)
+        self.assertIn("https://github.com/haritos90/gta-sa-3ds-texcache-convert/releases", workflow_text)
         self.assertIn("SHA256SUMS", workflow_text)
         self.assertIn("https://github.com/haritos90/gta-sa-multiplatform-downgrader", workflow_text)
         self.assertGreaterEqual(
@@ -292,8 +291,10 @@ class UniversalDbManifestTests(unittest.TestCase):
             self.assertIn("05-save-transfer.md", notes)
             self.assertIn("**TAKES APPROXIMATELY 8.4–14 HOURS ON HARDWARE**", notes)
             self.assertIn("https://github.com/haritos90/gta-sa-multiplatform-downgrader", notes)
+            self.assertIn("https://github.com/haritos90/gta-sa-3ds-texcache-convert/releases", notes)
             self.assertIn(f"gtasa-3ds-{version}.cia", notes)
             self.assertIn(f"gtasa-3ds-{version}-cia-qr.png", notes)
+            self.assertNotIn(f"texcache-convert-{version}-", notes)
 
 
 if __name__ == "__main__":

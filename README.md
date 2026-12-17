@@ -50,7 +50,7 @@ Follow the five guides in order:
 1. [Downgrade to clean PC 1.0 (`01-downgrade-pc-1.0.md`)](docs/01-downgrade-pc-1.0.md) — Downgrade the game files and verify baseline digests using either option:
    - **GUI:** [xxanqw/gtasa-open-downgrader](https://github.com/xxanqw/gtasa-open-downgrader) (Windows/Linux, Steam) — graphical interface.
    - **CLI (command-line interface — no GUI; run from a terminal or command prompt):** [haritos90/gta-sa-multiplatform-downgrader](https://github.com/haritos90/gta-sa-multiplatform-downgrader) (`--3ds`, Windows/macOS/Linux, Rockstar Games Launcher and Steam).
-2. [Offline texture cache conversion (`02-texcache-convert.md`)](docs/02-texcache-convert.md) — Precompute `textures.cache` on Windows, macOS, or Linux with prebuilt `texcache-convert` binaries using the built-in interactive guided terminal mode (double-click on Windows or run `./texcache-convert` — no GUI window, zero command syntax, auto-detected folder suggestions, and a live progress bar with ETA) or command-line usage (strongly recommended: console generation **TAKES APPROXIMATELY 8.4–14 HOURS ON HARDWARE**).
+2. [Offline texture cache conversion (`02-texcache-convert.md`)](docs/02-texcache-convert.md) — Precompute `textures.cache` on Windows, macOS, or Linux with prebuilt [`texcache-convert`](https://github.com/haritos90/gta-sa-3ds-texcache-convert/releases) binaries using the built-in interactive guided terminal mode (double-click on Windows or run `./texcache-convert` — no GUI window, zero command syntax, auto-detected folder suggestions, and a live progress bar with ETA) or command-line usage (strongly recommended: console generation **TAKES APPROXIMATELY 8.4–14 HOURS ON HARDWARE**).
 3. [SD card game data layout (`03-game-data.md`)](docs/03-game-data.md) — Copy PC US 1.0 folders and `textures.cache` onto the SD card and review the `sdmc:/3ds/gtasa/` tree and `user/sa.ini`.
 4. [Install and update on New Nintendo 3DS (`04-install-cia.md`)](docs/04-install-cia.md) — Install the `.cia` title via FBI Remote Install QR code or local `.cia`, dump optional `dspfirm.cdc`, and apply in-menu or custom-CIA updates.
 5. [Transfer PC 1.0 save games (`05-save-transfer.md`)](docs/05-save-transfer.md) — Optional copy of unmodified `GTASAsf1.b`–`GTASAsf8.b` saves between PC and `sdmc:/3ds/gtasa/user/`.
@@ -86,7 +86,7 @@ sdmc:/
 
 ### Texture cache (`textures.cache`)
 
-- **Precompute on Windows, macOS, or Linux (strongly recommended):** Download a prebuilt `texcache-convert` archive from [GitHub Releases](https://github.com/haritos90/gta-sa-3ds/releases) (Windows x64, macOS Apple Silicon `arm64`, or Linux x64), extract it, and run interactive mode (double-click `texcache-convert.exe` on Windows or run `./texcache-convert` on macOS/Linux — zero command syntax required) to generate `textures.cache`, then copy it to `sdmc:/3ds/gtasa/texcache/textures.cache`. See [`docs/02-texcache-convert.md`](docs/02-texcache-convert.md) for step-by-step instructions and command-line flags.
+- **Precompute on Windows, macOS, or Linux (strongly recommended):** Download a prebuilt `texcache-convert` archive from [gta-sa-3ds-texcache-convert Releases](https://github.com/haritos90/gta-sa-3ds-texcache-convert/releases) (Windows x64, macOS Apple Silicon `arm64`, or Linux x64), extract it, and run interactive mode (double-click `texcache-convert.exe` on Windows or run `./texcache-convert` on macOS/Linux — zero command syntax required) to generate `textures.cache`, then copy it to `sdmc:/3ds/gtasa/texcache/textures.cache`. See [`docs/02-texcache-convert.md`](docs/02-texcache-convert.md) for step-by-step instructions and command-line flags.
 - **On-console fallback:** If `textures.cache` is missing on first launch, the console generates it automatically across Core 2 and Core 0 before entering the menu using the same `medium` (`rg_etc1`) encoder (resumable across interruptions; keep the charger connected). On-console conversion **TAKES APPROXIMATELY 8.4–14 HOURS ON HARDWARE**.
 
 ## Default controls
@@ -151,27 +151,31 @@ cmake --build build/3ds-custom --target gtasa-3ds-cia -j2
 
 ### Host texture cache converter (`texcache-convert`)
 
-Download prebuilt Windows (x64), macOS (Apple Silicon `arm64`), and Linux (x64) archives from [GitHub Releases](https://github.com/haritos90/gta-sa-3ds/releases) and follow [`docs/02-texcache-convert.md`](docs/02-texcache-convert.md). Interactive mode (double-click `texcache-convert.exe` on Windows or run `./texcache-convert` in Terminal) requires zero command syntax, auto-detects downgraded PC 1.0 folders (the folder directly containing `models/`, `data/`, and `audio/`), and displays a live progress bar with ETA.
+The offline PC converter is maintained in its own companion repository, [haritos90/gta-sa-3ds-texcache-convert](https://github.com/haritos90/gta-sa-3ds-texcache-convert). Download prebuilt Windows (x64), macOS (Apple Silicon `arm64`), and Linux (x64) archives from [gta-sa-3ds-texcache-convert Releases](https://github.com/haritos90/gta-sa-3ds-texcache-convert/releases) and follow [`docs/02-texcache-convert.md`](docs/02-texcache-convert.md). Interactive mode (double-click `texcache-convert.exe` on Windows or run `./texcache-convert` in Terminal) requires zero command syntax, auto-detects downgraded PC 1.0 folders (the folder directly containing `models/`, `data/`, and `audio/`), and displays a live progress bar with ETA.
 
 <details>
 <summary>Build texcache-convert from source (macOS, Linux, Windows)</summary>
 
-Run the commands below from the repository root (required for Intel Macs or local builds). Replace the concrete example paths with your downgraded PC 1.0 game folder (directly containing `models/`, `data/`, and `audio/`) and a separate output folder (created automatically; **must be outside the game folder**). Do not type `< >` angle brackets; keep `"..."` quotes around any path containing spaces (avoiding a trailing `\` before `"` on Windows; on macOS and Linux, use full paths when quoting because `~` does not expand inside quotes), or drag folders from File Explorer or Finder into the terminal window. Omit both paths to launch interactive mode.
+Clone [haritos90/gta-sa-3ds-texcache-convert](https://github.com/haritos90/gta-sa-3ds-texcache-convert) and run the commands below from that repository root (required for Intel Macs or local builds). Replace the concrete example paths with your downgraded PC 1.0 game folder (directly containing `models/`, `data/`, and `audio/`) and a separate output folder (created automatically; **must be outside the game folder**). Do not type `< >` angle brackets; keep `"..."` quotes around any path containing spaces (avoiding a trailing `\` before `"` on Windows; on macOS and Linux, use full paths when quoting because `~` does not expand inside quotes), or drag folders from File Explorer or Finder into the terminal window. Omit both paths to launch interactive mode.
 
 - **macOS / Linux:**
 
 ```sh
-cmake -S port/3ds/tools/texcache -B build/3ds-texcache -DCMAKE_BUILD_TYPE=Release
-cmake --build build/3ds-texcache -j8
-./build/3ds-texcache/texcache-convert ~/gtasa-1.0 ~/gtasa-texcache
+git clone https://github.com/haritos90/gta-sa-3ds-texcache-convert.git
+cd gta-sa-3ds-texcache-convert
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j8
+./build/texcache-convert ~/gtasa-1.0 ~/gtasa-texcache
 ```
 
 - **Windows (PowerShell, Visual Studio C++ workload + CMake):**
 
 ```powershell
-cmake -S port/3ds/tools/texcache -B build/3ds-texcache
-cmake --build build/3ds-texcache --config Release
-.\build\3ds-texcache\Release\texcache-convert.exe "C:\gtasa-1.0" "C:\gtasa-texcache"
+git clone https://github.com/haritos90/gta-sa-3ds-texcache-convert.git
+cd gta-sa-3ds-texcache-convert
+cmake -S . -B build
+cmake --build build --config Release
+.\build\Release\texcache-convert.exe "C:\gtasa-1.0" "C:\gtasa-texcache"
 ```
 
 </details>

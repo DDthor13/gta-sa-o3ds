@@ -1,6 +1,6 @@
 # Offline Texture Cache Conversion
 
-This guide explains how to precompute `textures.cache` on Windows, macOS, or Linux using `texcache-convert` and copy it to the New Nintendo 3DS SD card.
+This guide explains how to precompute `textures.cache` on Windows, macOS, or Linux using [`texcache-convert`](https://github.com/haritos90/gta-sa-3ds-texcache-convert) and copy it to the New Nintendo 3DS SD card.
 
 > **WARNING:** On-console generation of `textures.cache` **TAKES APPROXIMATELY 8.4–14 HOURS ON HARDWARE**. Precomputing `textures.cache` on Windows, macOS, or Linux with `texcache-convert` uses the same shared encoder (`rg_etc1` at `medium` quality), produces byte-identical native ETC1/ETC1A4 texture payloads (`3,654` texture dictionaries / `32,431` textures, `698.96 MiB`), and finishes in minutes.
 
@@ -13,7 +13,7 @@ This guide explains how to precompute `textures.cache` on Windows, macOS, or Lin
 
 ## Step 1: Download and extract `texcache-convert`
 
-Download the archive for your operating system from [GitHub Releases](https://github.com/haritos90/gta-sa-3ds/releases):
+Download the archive for your operating system from [gta-sa-3ds-texcache-convert Releases](https://github.com/haritos90/gta-sa-3ds-texcache-convert/releases):
 
 - **Windows (64-bit PC):** `texcache-convert-<version>-windows-x64.zip` — right-click the `.zip` archive and select **Extract All...** (do not run `texcache-convert.exe` from inside File Explorer's compressed folder preview). If Windows SmartScreen appears on first launch, choose **More info** then **Run anyway**.
 - **macOS (Apple Silicon M1–M4):** `texcache-convert-<version>-macos-arm64.tar.gz` — extract the archive, clear quarantine if prompted (`xattr -d com.apple.quarantine ./texcache-convert`), and ensure execute permission (`chmod +x ./texcache-convert`). Intel Macs should use **Build `texcache-convert` from source** below.
@@ -119,16 +119,18 @@ In this guide, `sdmc:/` means the root of the Nintendo 3DS SD card (for example 
 <details>
 <summary>Build texcache-convert from source (Windows, macOS, Linux)</summary>
 
-Build from source on Intel Macs or when compiling from a local repository clone. Run the commands for your operating system from the root of the cloned repository. The output folder is created automatically and must be outside the game folder; replace the example paths with your actual folders without `< >` brackets, keep `"..."` quotes around paths containing spaces (with no trailing `\` before `"` on Windows), or omit both paths to launch interactive mode.
+Build from source on Intel Macs or when compiling from a local clone of [haritos90/gta-sa-3ds-texcache-convert](https://github.com/haritos90/gta-sa-3ds-texcache-convert). Run the commands for your operating system from the cloned repository root. The output folder is created automatically and must be outside the game folder; replace the example paths with your actual folders without `< >` brackets, keep `"..."` quotes around paths containing spaces (with no trailing `\` before `"` on Windows), or omit both paths to launch interactive mode.
 
 ### Windows (PC)
 
 Requires Visual Studio with the **Desktop development with C++** workload and CMake (`>= 3.16`). Run in PowerShell:
 
 ```powershell
-cmake -S port/3ds/tools/texcache -B build/3ds-texcache
-cmake --build build/3ds-texcache --config Release
-.\build\3ds-texcache\Release\texcache-convert.exe "C:\gtasa-1.0" "C:\gtasa-texcache"
+git clone https://github.com/haritos90/gta-sa-3ds-texcache-convert.git
+cd gta-sa-3ds-texcache-convert
+cmake -S . -B build
+cmake --build build --config Release
+.\build\Release\texcache-convert.exe "C:\gtasa-1.0" "C:\gtasa-texcache"
 ```
 
 ### macOS
@@ -136,9 +138,11 @@ cmake --build build/3ds-texcache --config Release
 Requires Xcode Command Line Tools and CMake (`>= 3.16`):
 
 ```sh
-cmake -S port/3ds/tools/texcache -B build/3ds-texcache -DCMAKE_BUILD_TYPE=Release
-cmake --build build/3ds-texcache -j$(sysctl -n hw.ncpu)
-./build/3ds-texcache/texcache-convert ~/gtasa-1.0 ~/gtasa-texcache
+git clone https://github.com/haritos90/gta-sa-3ds-texcache-convert.git
+cd gta-sa-3ds-texcache-convert
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j$(sysctl -n hw.ncpu)
+./build/texcache-convert ~/gtasa-1.0 ~/gtasa-texcache
 ```
 
 ### Linux
@@ -146,9 +150,11 @@ cmake --build build/3ds-texcache -j$(sysctl -n hw.ncpu)
 Requires GCC or Clang and CMake (`>= 3.16`):
 
 ```sh
-cmake -S port/3ds/tools/texcache -B build/3ds-texcache -DCMAKE_BUILD_TYPE=Release
-cmake --build build/3ds-texcache -j$(nproc)
-./build/3ds-texcache/texcache-convert ~/gtasa-1.0 ~/gtasa-texcache
+git clone https://github.com/haritos90/gta-sa-3ds-texcache-convert.git
+cd gta-sa-3ds-texcache-convert
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j$(nproc)
+./build/texcache-convert ~/gtasa-1.0 ~/gtasa-texcache
 ```
 
 </details>

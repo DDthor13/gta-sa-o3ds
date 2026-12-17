@@ -303,7 +303,22 @@ target_compile_features(heap_split_3ds_test PRIVATE cxx_std_98)
 target_include_directories(heap_split_3ds_test PRIVATE ../include ../source)
 add_test(NAME heap_split_3ds COMMAND heap_split_3ds_test)
 
-add_subdirectory(../tools/texcache texcache)
+# Shared ETC1/geometry cache library compiled with console-matching C++98 float rounding
+add_library(gtasa_texcache STATIC
+  ../texcache/texcache_convert.cpp
+  ../texcache/texcache_pack.cpp
+  ../texcache/texcache_generate.cpp
+  ../texcache/etc1_fast.cpp
+  ../texcache/geocache.cpp
+  ../../../thirdparty/rg_etc1/rg_etc1.cpp)
+set_property(TARGET gtasa_texcache PROPERTY CXX_STANDARD 98)
+if(MSVC)
+  target_compile_options(gtasa_texcache PRIVATE /fp:precise)
+else()
+  target_compile_options(gtasa_texcache PRIVATE -ffp-contract=off)
+endif()
+target_include_directories(gtasa_texcache PUBLIC ../texcache PRIVATE ../../../thirdparty/rg_etc1)
+
 add_executable(texcache_test texcache.cpp)
 target_compile_features(texcache_test PRIVATE cxx_std_98)
 target_include_directories(texcache_test PRIVATE ../../../thirdparty/rg_etc1)
@@ -322,11 +337,6 @@ target_compile_features(etc1_fast_test PRIVATE cxx_std_98)
 target_include_directories(etc1_fast_test PRIVATE ../../../thirdparty/rg_etc1)
 target_link_libraries(etc1_fast_test PRIVATE gtasa_texcache)
 add_test(NAME etc1_fast COMMAND etc1_fast_test)
-
-add_executable(texcache_tool_test texcache_tool.cpp)
-set_property(TARGET texcache_tool_test PROPERTY CXX_STANDARD 17)
-target_link_libraries(texcache_tool_test PRIVATE gtasa_texcache_host)
-add_test(NAME texcache_tool COMMAND texcache_tool_test ${CMAKE_CURRENT_BINARY_DIR}/texcache-tool-work)
 
 add_executable(colcache_3ds_test colcache_3ds.cpp ../source/colcache_3ds.cpp)
 target_compile_features(colcache_3ds_test PRIVATE cxx_std_98)

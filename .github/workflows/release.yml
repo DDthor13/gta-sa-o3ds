@@ -1,4 +1,4 @@
-# Build and publish optimized New Nintendo 3DS production packages and host tools on version tags.
+# Build and publish optimized New Nintendo 3DS production packages on version tags.
 name: release
 
 on:
@@ -249,188 +249,8 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  texcache-linux:
-    name: build texcache-convert (Linux x64)
-    needs: [version]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    env:
-      VERSION: ${{ needs.version.outputs.version }}
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: 1
-          persist-credentials: false
-
-      - name: Configure and build texcache-convert
-        run: |
-          cmake -S port/3ds/tools/texcache -B build/texcache -DCMAKE_BUILD_TYPE=Release
-          cmake --build build/texcache --target texcache-convert -j "$(nproc)"
-          test -x build/texcache/texcache-convert
-          usage=$(build/texcache/texcache-convert 2>&1 || true)
-          grep -q "texcache-convert" <<< "$usage"
-
-      - name: Package Linux archive
-        run: |
-          mkdir -p dist-texcache-linux stage-texcache-linux
-          cp -p build/texcache/texcache-convert stage-texcache-linux/
-          cp port/3ds/tools/texcache/README.txt stage-texcache-linux/
-          tar -czf "dist-texcache-linux/texcache-convert-${VERSION}-linux-x64.tar.gz" -C stage-texcache-linux texcache-convert README.txt
-          test -s "dist-texcache-linux/texcache-convert-${VERSION}-linux-x64.tar.gz"
-          tar -tzf "dist-texcache-linux/texcache-convert-${VERSION}-linux-x64.tar.gz"
-          ls -lh dist-texcache-linux
-
-      - uses: actions/upload-artifact@v7
-        with:
-          name: texcache-linux
-          path: dist-texcache-linux
-          if-no-files-found: error
-          retention-days: 7
-
-  texcache-macos:
-    name: build texcache-convert (macOS arm64)
-    needs: [version]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    env:
-      VERSION: ${{ needs.version.outputs.version }}
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: 1
-          persist-credentials: false
-
-      - name: Configure and build texcache-convert for macOS arm64
-        run: |
-          tmpdir=$(mktemp -d)
-          trap 'rm -rf "$tmpdir"' EXIT
-
-          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$tmpdir/zig.tar.xz" \
-            "https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz"
-          echo "3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a  $tmpdir/zig.tar.xz" | sha256sum -c -
-          tar -xJf "$tmpdir/zig.tar.xz" -C "$tmpdir"
-          zig_bin="$tmpdir/zig-x86_64-linux-0.17.1/zig"
-
-          cat > "$tmpdir/zig-cxx" <<EOF
-          #!/usr/bin/env bash
-          exec "$zig_bin" c++ -target aarch64-macos "\$@"
-          EOF
-          cat > "$tmpdir/zig-ar" <<EOF
-          #!/usr/bin/env bash
-          exec "$zig_bin" ar "\$@"
-          EOF
-          cat > "$tmpdir/zig-ranlib" <<EOF
-          #!/usr/bin/env bash
-          exec "$zig_bin" ranlib "\$@"
-          EOF
-          chmod +x "$tmpdir/zig-cxx" "$tmpdir/zig-ar" "$tmpdir/zig-ranlib"
-
-          cmake -S port/3ds/tools/texcache -B build/texcache \
-            -DCMAKE_SYSTEM_NAME=Darwin \
-            -DCMAKE_SYSTEM_PROCESSOR=arm64 \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_CXX_COMPILER="$tmpdir/zig-cxx" \
-            -DCMAKE_AR="$tmpdir/zig-ar" \
-            -DCMAKE_RANLIB="$tmpdir/zig-ranlib" \
-            -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY
-          cmake --build build/texcache --target texcache-convert -j "$(nproc)"
-          test -x build/texcache/texcache-convert
-          bin_info=$(file build/texcache/texcache-convert)
-          echo "$bin_info"
-          grep -q "Mach-O 64-bit" <<< "$bin_info"
-          grep -q "arm64" <<< "$bin_info"
-
-      - name: Package macOS archive
-        run: |
-          mkdir -p dist-texcache-macos stage-texcache-macos
-          cp -p build/texcache/texcache-convert stage-texcache-macos/
-          cp port/3ds/tools/texcache/README.txt stage-texcache-macos/
-          tar -czf "dist-texcache-macos/texcache-convert-${VERSION}-macos-arm64.tar.gz" -C stage-texcache-macos texcache-convert README.txt
-          test -s "dist-texcache-macos/texcache-convert-${VERSION}-macos-arm64.tar.gz"
-          tar -tzf "dist-texcache-macos/texcache-convert-${VERSION}-macos-arm64.tar.gz"
-          ls -lh dist-texcache-macos
-
-      - uses: actions/upload-artifact@v7
-        with:
-          name: texcache-macos
-          path: dist-texcache-macos
-          if-no-files-found: error
-          retention-days: 7
-
-  texcache-windows:
-    name: build texcache-convert (Windows x64)
-    needs: [version]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    env:
-      VERSION: ${{ needs.version.outputs.version }}
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: 1
-          persist-credentials: false
-
-      - name: Configure and build texcache-convert for Windows x64
-        run: |
-          tmpdir=$(mktemp -d)
-          trap 'rm -rf "$tmpdir"' EXIT
-
-          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$tmpdir/zig.tar.xz" \
-            "https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz"
-          echo "3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a  $tmpdir/zig.tar.xz" | sha256sum -c -
-          tar -xJf "$tmpdir/zig.tar.xz" -C "$tmpdir"
-          zig_bin="$tmpdir/zig-x86_64-linux-0.17.1/zig"
-
-          cat > "$tmpdir/zig-cxx" <<EOF
-          #!/usr/bin/env bash
-          exec "$zig_bin" c++ -target x86_64-windows-gnu "\$@"
-          EOF
-          cat > "$tmpdir/zig-ar" <<EOF
-          #!/usr/bin/env bash
-          exec "$zig_bin" ar "\$@"
-          EOF
-          cat > "$tmpdir/zig-ranlib" <<EOF
-          #!/usr/bin/env bash
-          exec "$zig_bin" ranlib "\$@"
-          EOF
-          chmod +x "$tmpdir/zig-cxx" "$tmpdir/zig-ar" "$tmpdir/zig-ranlib"
-
-          cmake -S port/3ds/tools/texcache -B build/texcache \
-            -DCMAKE_SYSTEM_NAME=Windows \
-            -DCMAKE_SYSTEM_PROCESSOR=AMD64 \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_CXX_COMPILER="$tmpdir/zig-cxx" \
-            -DCMAKE_AR="$tmpdir/zig-ar" \
-            -DCMAKE_RANLIB="$tmpdir/zig-ranlib" \
-            -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY
-          cmake --build build/texcache --target texcache-convert -j "$(nproc)"
-          test -s build/texcache/texcache-convert.exe
-          bin_info=$(file build/texcache/texcache-convert.exe)
-          echo "$bin_info"
-          grep -q "PE32+ executable" <<< "$bin_info"
-          grep -q "x86-64" <<< "$bin_info"
-          dlls=$(objdump -p build/texcache/texcache-convert.exe | grep "DLL Name:" || true)
-          echo "$dlls"
-          ! grep -Eiq "libstdc\+\+|libgcc|winpthread|libc\+\+" <<< "$dlls"
-
-      - name: Package Windows archive
-        run: |
-          mkdir -p dist-texcache-windows
-          archive="dist-texcache-windows/texcache-convert-${VERSION}-windows-x64.zip"
-          zip -j "$archive" build/texcache/texcache-convert.exe port/3ds/tools/texcache/README.txt
-          test -s "$archive"
-          unzip -l "$archive"
-          ls -lh dist-texcache-windows
-
-      - uses: actions/upload-artifact@v7
-        with:
-          name: texcache-windows
-          path: dist-texcache-windows
-          if-no-files-found: error
-          retention-days: 7
-
   release:
-    needs: [version, build, texcache-linux, texcache-macos, texcache-windows]
+    needs: [version, build]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -449,21 +269,6 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: dist
-          path: dist
-
-      - uses: actions/download-artifact@v8
-        with:
-          name: texcache-linux
-          path: dist
-
-      - uses: actions/download-artifact@v8
-        with:
-          name: texcache-macos
-          path: dist
-
-      - uses: actions/download-artifact@v8
-        with:
-          name: texcache-windows
           path: dist
 
       - name: Generate FBI Remote Install QR code
@@ -489,9 +294,6 @@ jobs:
           assets=(
             "gtasa-3ds-${VERSION}.cia"
             "gtasa-3ds-${VERSION}-cia-qr.png"
-            "texcache-convert-${VERSION}-windows-x64.zip"
-            "texcache-convert-${VERSION}-macos-arm64.tar.gz"
-            "texcache-convert-${VERSION}-linux-x64.tar.gz"
           )
           for asset in "${assets[@]}"; do
             test -s "dist/${asset}"
@@ -536,14 +338,12 @@ jobs:
 
           cia_name = f"gtasa-3ds-{version}.cia"
           qr_name = f"gtasa-3ds-{version}-cia-qr.png"
-          tc_win_name = f"texcache-convert-{version}-windows-x64.zip"
-          tc_mac_name = f"texcache-convert-{version}-macos-arm64.tar.gz"
-          tc_lin_name = f"texcache-convert-{version}-linux-x64.tar.gz"
 
           docs_ref = sha if draft else version
           cia_url = f"https://github.com/{repo}/releases/download/{version}/{cia_name}"
           qr_url = f"https://github.com/{repo}/releases/download/{version}/{qr_name}"
           docs_base = f"https://github.com/{repo}/blob/{docs_ref}/docs"
+          texcache_releases_url = "https://github.com/haritos90/gta-sa-3ds-texcache-convert/releases"
 
           qr_section = [
               "## Install via FBI QR Code",
@@ -558,7 +358,7 @@ jobs:
               "## Quick How-To Guides",
               "",
               f"- [01. Downgrade Rockstar Games Launcher / Steam to PC 1.0 (`01-downgrade-pc-1.0.md`)]({docs_base}/01-downgrade-pc-1.0.md)",
-              f"- [02. Offline texture cache conversion for Windows, macOS, and Linux (`02-texcache-convert.md`)]({docs_base}/02-texcache-convert.md)",
+              f"- [02. Offline texture cache conversion for Windows, macOS, and Linux (`02-texcache-convert.md`)]({docs_base}/02-texcache-convert.md) — prebuilt binaries in [gta-sa-3ds-texcache-convert Releases]({texcache_releases_url})",
               f"- [03. SD card game data layout (`03-game-data.md`)]({docs_base}/03-game-data.md)",
               f"- [04. Install engine via FBI remote install (`04-install-cia.md`)]({docs_base}/04-install-cia.md)",
               f"- [05. Optional PC 1.0 save transfer (`05-save-transfer.md`)]({docs_base}/05-save-transfer.md)",
@@ -572,9 +372,6 @@ jobs:
               "| --- | --- |",
               f"| `{cia_name}` | New Nintendo 3DS CIA package (Title ID `000400000F8A5A00`, product code `CTR-P-SA3D`; grants `124 MiB` `SystemModeExt`, `804 MHz` L2 cache, and Core 2 access). |",
               f"| `{qr_name}` | FBI Remote Install QR code pointing to `{cia_name}`. |",
-              f"| `{tc_win_name}` | Prebuilt Windows (64-bit x64) `texcache-convert.exe` and `README.txt` for offline `textures.cache` generation (built-in interactive terminal wizard and live progress bar; extract before double-clicking). |",
-              f"| `{tc_mac_name}` | Prebuilt macOS (Apple Silicon `arm64`, M1–M4) `texcache-convert` and `README.txt` for offline `textures.cache` generation (built-in interactive terminal wizard and live progress bar). |",
-              f"| `{tc_lin_name}` | Prebuilt Linux (64-bit x64) `texcache-convert` and `README.txt` for offline `textures.cache` generation (built-in interactive terminal wizard and live progress bar). |",
               "| `SHA256SUMS` | SHA-256 checksums for manual verification and the in-menu updater. |",
               "",
           ]
@@ -611,7 +408,7 @@ jobs:
                   f"- **SD space & PC 1.0 game files:** At least `6 GiB` free on a FAT32 SD card (`4.64 GiB` for clean PC 1.0 assets plus `~699 MiB` for `textures.cache` and runtime caches). Copy `anim/`, `audio/`, `data/`, `models/`, `text/`, `stream.ini`, and optional `gta3.ini` from a downgraded **PC 1.0** copy of _Grand Theft Auto: San Andreas_ into `sdmc:/3ds/gtasa/` (downgrade with the [gtasa-open-downgrader](https://github.com/xxanqw/gtasa-open-downgrader) GUI or the [gta-sa-multiplatform-downgrader](https://github.com/haritos90/gta-sa-multiplatform-downgrader) CLI; see [`01-downgrade-pc-1.0.md`]({docs_base}/01-downgrade-pc-1.0.md); no game data is included in this release).",
                   "- **DSP firmware (recommended, optional):** Dump `sdmc:/3ds/dspfirm.cdc` once on the console via Luma3DS Rosalina (`L + Down + Select` → `Miscellaneous options` → `Dump DSP firmware`, or using the `DSP1` homebrew app). The port uses `dspfirm.cdc` when present and automatically falls back to bundled BSD-2-Clause OpenDSP firmware when absent.",
                   f"- **Package install:** Scan the QR code above in **FBI** (`Remote Install > Scan QR Code`), or copy `{cia_name}` to `sdmc:/cias/` and install manually (grants `124 MiB` `SystemModeExt` memory, `804 MHz` L2 cache, and Core 2 access). Verify downloads against `SHA256SUMS`.",
-                  f"- **Texture cache:** Precomputing `textures.cache` on Windows, macOS, or Linux with a prebuilt `texcache-convert` archive below (includes an interactive guided terminal wizard and live progress bar; see [`02-texcache-convert.md`]({docs_base}/02-texcache-convert.md)) and copying it to `sdmc:/3ds/gtasa/texcache/textures.cache` is strongly recommended. On first launch without `sdmc:/3ds/gtasa/texcache/textures.cache`, the console generates the ETC1 texture cache automatically before entering the menu (`medium` `rg_etc1` quality, resumable across restarts), which **TAKES APPROXIMATELY 8.4–14 HOURS ON HARDWARE**.",
+                  f"- **Texture cache:** Precomputing `textures.cache` on Windows, macOS, or Linux with [gta-sa-3ds-texcache-convert]({texcache_releases_url}) (interactive guided terminal wizard and live progress bar; see [`02-texcache-convert.md`]({docs_base}/02-texcache-convert.md)) and copying it to `sdmc:/3ds/gtasa/texcache/textures.cache` is strongly recommended. On first launch without `sdmc:/3ds/gtasa/texcache/textures.cache`, the console generates the ETC1 texture cache automatically before entering the menu (`medium` `rg_etc1` quality, resumable across restarts), which **TAKES APPROXIMATELY 8.4–14 HOURS ON HARDWARE**.",
                   "",
               ])
               lines.extend(assets_section)
@@ -664,7 +461,7 @@ jobs:
                   "## Requirements & Install Reminder",
                   "",
                   f"- Requires a New Nintendo 3DS / 2DS XL with Luma3DS, `6 GiB` free SD space, and clean PC 1.0 files in `sdmc:/3ds/gtasa/` (downgrade with the [gtasa-open-downgrader](https://github.com/xxanqw/gtasa-open-downgrader) GUI or the [gta-sa-multiplatform-downgrader](https://github.com/haritos90/gta-sa-multiplatform-downgrader) CLI; see [`01-downgrade-pc-1.0.md`]({docs_base}/01-downgrade-pc-1.0.md)). Dumped `sdmc:/3ds/dspfirm.cdc` (via Luma3DS Rosalina `L + Down + Select` → `Miscellaneous options` → `Dump DSP firmware`, or `DSP1`) is preferred for audio; bundled BSD-2-Clause OpenDSP firmware acts as an automatic fallback when absent.",
-                  f"- Precompute `textures.cache` on Windows, macOS, or Linux with a prebuilt `texcache-convert` archive below (interactive guided terminal wizard with live progress bar; see [`02-texcache-convert.md`]({docs_base}/02-texcache-convert.md)); on-console texture conversion **TAKES APPROXIMATELY 8.4–14 HOURS ON HARDWARE**.",
+                  f"- Precompute `textures.cache` on Windows, macOS, or Linux with [gta-sa-3ds-texcache-convert]({texcache_releases_url}) (interactive guided terminal wizard with live progress bar; see [`02-texcache-convert.md`]({docs_base}/02-texcache-convert.md)); on-console texture conversion **TAKES APPROXIMATELY 8.4–14 HOURS ON HARDWARE**.",
                   f"- Scan the QR code above in **FBI** (`Remote Install > Scan QR Code`), install `{cia_name}` manually (`sdmc:/cias/`), or update in-game via `Options > CHECK FOR UPDATES`. Verify downloads with `SHA256SUMS`.",
                   "",
               ])
@@ -697,9 +494,6 @@ jobs:
           gh release create "$VERSION" \
             "dist/gtasa-3ds-${VERSION}.cia" \
             "dist/gtasa-3ds-${VERSION}-cia-qr.png" \
-            "dist/texcache-convert-${VERSION}-windows-x64.zip" \
-            "dist/texcache-convert-${VERSION}-macos-arm64.tar.gz" \
-            "dist/texcache-convert-${VERSION}-linux-x64.tar.gz" \
             "dist/SHA256SUMS" \
             --repo "${{ github.repository }}" \
             --title "$VERSION" \

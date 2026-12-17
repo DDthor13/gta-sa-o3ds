@@ -21,7 +21,7 @@ From the verified [PC US 1.0 working directory](01-downgrade-pc-1.0.md) (or dire
 - `stream.ini`
 - `gta3.ini` (optional, if present)
 
-Generate [`textures.cache`](02-texcache-convert.md) into a separate folder on the computer first (for example `C:\gtasa-texcache` on Windows or `~/gtasa-texcache` on macOS/Linux) rather than writing directly to the SD card, then copy the finished `textures.cache` file into `sdmc:/3ds/gtasa/texcache/textures.cache`.
+Generate [`textures.cache`](02-texcache-convert.md) using [gta-sa-3ds-texcache-convert](https://github.com/haritos90/gta-sa-3ds-texcache-convert/releases) into a separate folder on the computer first (for example `C:\gtasa-texcache` on Windows or `~/gtasa-texcache` on macOS/Linux) rather than writing directly to the SD card, then copy the finished `textures.cache` file into `sdmc:/3ds/gtasa/texcache/textures.cache`.
 
 ## Files to exclude
 
