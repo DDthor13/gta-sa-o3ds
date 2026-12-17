@@ -1,0 +1,10 @@
+Pre-public alpha release `v0.2.0` for the New Nintendo 3DS, New Nintendo 3DS XL, and New Nintendo 2DS XL.
+
+## Highlights Since `v0.1.0`
+
+- **Multi-core performance & renderer upgrades:** Added extra-core offloading across both secondary New 3DS CPU cores for world buildings, roads, audio streaming, SD reads, character skinning, and diagnostics; promoted hot textures into fast GPU memory; batched intact vehicle panels and windows; and improved collision, visibility, shadow, and particle performance.
+- **Stereoscopic 3D & display modes:** Improved Stereoscopic 3D performance with dual-eye rendering and unlocked bloom support, added an optional high-detail `800×240` 2D top-screen mode, and added independent Top and Bottom screen brightness controls in Display Setup.
+- **Bottom screen UI & flight instruments:** Added selectable San Andreas-styled bottom-screen layouts (interactive map with rounded bezel and border-clamped blips, touch weapon/radio controls, and HUD modes), an airborne aircraft telemetry display (artificial horizon, altimeter, airspeed, and landing gear), instant menu transitions with styled option descriptions, and flattened Display/Graphics menus.
+- **Audio & OpenDSP fallback:** Added automatic bundled BSD-2-Clause OpenDSP fallback so consoles without a dumped `dspfirm.cdc` still play audio, prioritized audio streaming over background SD cache I/O, and fixed audio shutdown and bank-loader memory safety.
+- **Long-session memory & console stability:** Reworked memory pools and streaming eviction to keep extended multi-city sessions stable, fixed HOME Menu suspend/resume and clean exit with active vehicles, fixed in-menu `CHECK FOR UPDATES` connectivity on hardware, and updated CIA packaging (`v4.0.0` title version) so the HOME Menu refreshes the title icon cleanly.
+- **Packaging, tools & upstream catch-up:** Added FBI Remote Install QR codes, prebuilt Windows/macOS/Linux `texcache-convert` binaries, `.cia`-only release packaging, a Universal-DB manifest, sequential `01`–`05` setup guides, optional local build extraction of game artwork and banner audio, and 29 upstream `Almamu/sa_modern` commits.
