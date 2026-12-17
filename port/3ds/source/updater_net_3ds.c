@@ -31,6 +31,7 @@
 #define REQUEST_BUFFER_MAX 4096
 #define HEADER_BUFFER_MAX 16384
 #define IO_CHUNK_BYTES 16384
+#define CIA_WRITE_CHUNK_BYTES 131072
 
 typedef struct {
     int sock;
@@ -638,6 +639,13 @@ int PortUpdateNetInstallCia(const char *ciaPath, PortUpdateProgressFn onProgress
         return -1;
     }
 
+    bool dbReady = false;
+    if (R_FAILED(AM_QueryAvailableExternalTitleDatabase(&dbReady)) || !dbReady)
+        AM_InitializeExternalTitleDatabase(false);
+
+    u64 ownTitleId = 0;
+    const bool haveOwnTitleId = R_SUCCEEDED(APT_GetProgramID(&ownTitleId)) && ownTitleId != 0;
+
     Handle ciaHandle = 0;
     if (R_FAILED(AM_StartCiaInstall(MEDIATYPE_SD, &ciaHandle))) {
         amExit();
@@ -646,9 +654,16 @@ int PortUpdateNetInstallCia(const char *ciaPath, PortUpdateProgressFn onProgress
         return -1;
     }
 
-    uint8_t *buf = (uint8_t *)malloc(IO_CHUNK_BYTES);
+    size_t chunkBytes = CIA_WRITE_CHUNK_BYTES;
+    uint8_t *buf = (uint8_t *)malloc(chunkBytes);
+    if (!buf) {
+        chunkBytes = IO_CHUNK_BYTES;
+        buf = (uint8_t *)malloc(chunkBytes);
+    }
     if (!buf) {
         AM_CancelCIAInstall(ciaHandle);
+        if (haveOwnTitleId)
+            AM_DeletePendingTitle(MEDIATYPE_SD, ownTitleId);
         amExit();
         fclose(file);
         SetError(errorOut, errorSize, "OUT OF MEMORY");
@@ -663,7 +678,7 @@ int PortUpdateNetInstallCia(const char *ciaPath, PortUpdateProgressFn onProgress
             ok = 0;
             break;
         }
-        size_t got = fread(buf, 1, IO_CHUNK_BYTES, file);
+        size_t got = fread(buf, 1, chunkBytes, file);
         if (got == 0) {
             if (ferror(file)) {
                 SetError(errorOut, errorSize, "CIA READ FAILED");
@@ -671,14 +686,20 @@ int PortUpdateNetInstallCia(const char *ciaPath, PortUpdateProgressFn onProgress
             }
             break;
         }
-        u32 written = 0;
-        Result res = FSFILE_Write(ciaHandle, &written, offset, buf, (u32)got, FS_WRITE_FLUSH);
-        if (R_FAILED(res) || written != (u32)got) {
-            SetError(errorOut, errorSize, "CIA WRITE FAILED");
-            ok = 0;
-            break;
+        size_t done = 0;
+        while (done < got) {
+            u32 written = 0;
+            Result res = FSFILE_Write(ciaHandle, &written, offset, buf + done, (u32)(got - done), 0);
+            if (R_FAILED(res) || written == 0) {
+                SetError(errorOut, errorSize, "CIA WRITE FAILED");
+                ok = 0;
+                break;
+            }
+            offset += written;
+            done += written;
         }
-        offset += written;
+        if (!ok)
+            break;
         if (onProgress)
             onProgress((uint32_t)offset, total, user);
     }
@@ -688,11 +709,15 @@ int PortUpdateNetInstallCia(const char *ciaPath, PortUpdateProgressFn onProgress
 
     if (!ok) {
         AM_CancelCIAInstall(ciaHandle);
+        if (haveOwnTitleId)
+            AM_DeletePendingTitle(MEDIATYPE_SD, ownTitleId);
         amExit();
         return -1;
     }
     if (R_FAILED(AM_FinishCiaInstall(ciaHandle))) {
         AM_CancelCIAInstall(ciaHandle);
+        if (haveOwnTitleId)
+            AM_DeletePendingTitle(MEDIATYPE_SD, ownTitleId);
         amExit();
         SetError(errorOut, errorSize, "CIA COMMIT FAILED");
         return -1;
