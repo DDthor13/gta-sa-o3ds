@@ -183,7 +183,8 @@ python3 -m unittest discover -s port/3ds/tests -p 'test_*.py'
 
 Upstream desktop builds remain supported in the same source tree alongside `port/3ds/`.
 
-### Linux (`i386`, `x86-64`, `aarch64`)
+<details>
+<summary>Linux (i386, x86-64, aarch64)</summary>
 
 - **Compiler requirement:** **Clang** is required (`CC=clang CXX=clang++`); GCC rejects four units in `src/` that rely on delayed template instantiation.
 - **Nix shell (reproducible toolchain and dependencies):**
@@ -211,7 +212,10 @@ Upstream desktop builds remain supported in the same source tree alongside `port
   - `SkipIntro=1` under `[Game]` in `sa.ini`: skip intro movies and startup titles straight into loading.
   - `gamecontrollerdb.txt` in the user directory: add or override SDL2 controller mappings (omit any `platform:` field).
 
-### macOS (`arm64`, `x86-64`, universal `.app`)
+</details>
+
+<details>
+<summary>macOS (arm64, x86-64, universal .app)</summary>
 
 - **Prerequisites:** Xcode Command Line Tools and Homebrew packages:
 
@@ -231,18 +235,26 @@ This produces `build/macos/gtasa-pc.app` with Homebrew dynamic libraries copied 
 - **Universal `.app`:** Build the `arm64` and `x86_64` bundles separately and join them with `python3 port/macos/tools/make-universal.py arm64/gtasa-pc.app x86_64/gtasa-pc.app gtasa-pc.app`.
 - **Metal runtime behavior:** Uses Metal (`rq/metal`) with runtime GLSL-to-SPIR-V-to-MSL compilation and background shader precompilation, launching directly without a renderer selector dialog. Launching from Finder opens an AppKit folder picker (`NSOpenPanel`) on first run to locate and remember the PC 1.0 data folder (`--data` and `GTASA_DATA` also work from Terminal). User data (`saves`, `sa.ini`, `gamecontrollerdb.txt`) is stored in `~/Library/Application Support/gtasa-pc` (or `$GTASA_USER_DIR`). Set `Windowed=1` under `[Port]` in `sa.ini` or `GTASA_PORT_WINDOWED=1` for windowed mode.
 
-### Windows (`x86`, `x64`)
+</details>
+
+<details>
+<summary>Windows (x86, x64)</summary>
 
 - **Prerequisites:** Visual Studio 2019–2026 (Community or later) with the **Desktop development with C++** workload and a Windows 10 or 11 SDK, Python 3.8+ (for `tools/windows.py`), and an internet connection on the first build to download and SHA-256-verify prebuilt D3DX9, OpenAL Soft, SDL2, and FFmpeg archives into `build/windows-libs/`.
 - **Command-line build:** Run `python tools/windows.py --arch x86` or `python tools/windows.py --arch x64` to produce `build/windows-<arch>/gta_sa.exe`, PDB/symbols files, and runtime DLLs.
 - **Visual Studio build:** Open `ide/vs2025/gtasa.sln`, choose the `Normal` configuration for `Win32` or `x64`, and build (`build/ide/vs2025/<platform>/`).
 - **Running:** Copy `gta_sa.exe` and its DLLs (`D3DX9_43.dll`, `OpenAL32.dll`, `SDL2.dll`, and the FFmpeg DLLs) into the PC 1.0 game directory, then choose Direct3D 9, OpenGL, or Vulkan in the startup dialog.
 
-### Scripts and data tools
+</details>
+
+<details>
+<summary>Scripts and data tools</summary>
 
 - `python3 tools/build-scm.py` — build the script compiler submodule and compile `scm/sources` into `build/scm/main.scm` and `build/scm/script.img` (`--base`, `--check`).
 - `python3 tools/data-files.py` — verify PC 1.0 data/text baselines (`--check`), list applied data fixes (`--fixes`), or stage fixed data files and `.gxt` tables (`--stage <dir>`).
 - `python3 tools/gxt.py` — decompile, compile, build, and hash `.gxt` localization tables (`decompile`, `compile`, `build`, `hash`).
+
+</details>
 
 </details>
 
