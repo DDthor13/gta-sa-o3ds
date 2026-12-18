@@ -2,9 +2,9 @@
 
 Native port of _Grand Theft Auto: San Andreas_ (PC US 1.0) to the **New Nintendo 3DS**, **New Nintendo 3DS XL**, and **New Nintendo 2DS XL**.
 
-```text
-PC US 1.0 refers to the version, it still includes other languages like French, German, Italian and Spanish
-```
+> [!NOTE]
+>
+> PC US 1.0 refers to the version; it still includes other languages like French, German, Italian, and Spanish.
 
 This repository builds the reusable game code (`src/`), RenderWare 3.6 (`src/RenderWare/`), and vendored libraries (`thirdparty/`) natively for ARM11/VFP (`devkitARM`, `libctru`, `citro3d`, `mbedtls`), with native platform, renderer, audio, streaming, and persistence backends under [`port/3ds/`](port/3ds/).
 
