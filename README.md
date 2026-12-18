@@ -2,6 +2,10 @@
 
 Native port of _Grand Theft Auto: San Andreas_ (PC US 1.0) to the **New Nintendo 3DS**, **New Nintendo 3DS XL**, and **New Nintendo 2DS XL**.
 
+```text
+PC US 1.0 refers to the version, it still includes other languages like French, German, Italian and Spanish
+```
+
 This repository builds the reusable game code (`src/`), RenderWare 3.6 (`src/RenderWare/`), and vendored libraries (`thirdparty/`) natively for ARM11/VFP (`devkitARM`, `libctru`, `citro3d`, `mbedtls`), with native platform, renderer, audio, streaming, and persistence backends under [`port/3ds/`](port/3ds/).
 
 - **New 3DS hardware only:** Old Nintendo 3DS, Old 3DS XL, and Old 2DS consoles are not supported. The port installs as a `.cia` title (`Title ID 000400000F8A5A00`, product code `CTR-P-SA3D`) and requires the extra memory, faster multi-core CPU, and C-Stick / `ZL` / `ZR` controls of New 3DS hardware.
@@ -18,15 +22,15 @@ This repository builds the reusable game code (`src/`), RenderWare 3.6 (`src/Ren
 
 ## What changed for New 3DS
 
-Running a full PC open-world engine on New Nintendo 3DS hardware required substantial changes across rendering, threading, asset caching, memory management, audio, and UI:
+Running a full PC open-world engine on New Nintendo 3DS hardware required some substantial changes:
 
 - **Native 3DS renderer and GPU work:** Replaced the PC graphics backend with a native 3DS renderer featuring hardware character skinning, mesh and vehicle batching, hot texture caching in fast GPU memory, and tuned visual effects (bloom, shadows, reflections, particles, and water) for the handheld GPU.
 - **Multi-core CPU support:** Added multi-core offloading across the extra New 3DS CPU cores for world rendering preparation, character skinning, audio mixing and decoding, asset streaming from the SD card, and background cache generation.
-- **Pre-converted textures and runtime caches:** Converted all game textures into a native 3DS format (`textures.cache`) to eliminate in-game decoding stalls and shrink memory usage (on-console conversion **TAKES APPROXIMATELY 8.4–14 HOURS ON HARDWARE**, so precomputing with [`texcache-convert`](docs/02-texcache-convert.md) on PC, macOS, or Linux is strongly recommended). Additional caches store pre-processed map geometry, collision bounds, and assembled player outfits to speed up loading and streaming.
+- **Pre-converted textures and runtime caches:** Converted all game textures into a native 3DS format (on-console conversion **TAKES APPROXIMATELY 8.4–14 HOURS ON HARDWARE**, so precomputing with [`texcache-convert`](docs/02-texcache-convert.md) on PC, macOS, or Linux is **strongly recommended**). Additional caches store pre-processed map geometry, collision bounds, and assembled player outfits to speed up loading and streaming.
 - **Frame limiter and display modes:** Changed the frame limiter to `30` FPS and `20` FPS modes, added hardware Stereoscopic 3D support, added an optional high-detail `800×240` 2D top-screen mode, and added independent top and bottom screen brightness controls.
 - **Dual-screen layout and handheld controls:** Moved the map, HUD layouts, touch shortcuts, aircraft flight instruments (horizon, altimeter, airspeed, landing gear), and menu option descriptions onto the bottom screen, paired with a PlayStation 2-style New 3DS control scheme using the C-Stick, `ZL`, and `ZR`.
-- **Memory and streaming rework:** Rebuilt asset streaming, texture eviction, and memory pools to keep long multi-city sessions stable within the New 3DS RAM budget and SD card file-handle limits.
-- **Audio and storage reliability:** Built a native 3DS audio backend (with an automatic built-in OpenDSP fallback if `dspfirm.cdc` is missing) that prioritizes radio and dialogue over background disk activity, plus power-loss-safe saving for unified `sa.ini` settings and PC-compatible save slots.
+- **Memory and streaming rework:** Rebuilt asset streaming, texture eviction, and memory pools to keep long multi-city sessions stable.
+- **Audio and storage reliability:** Built a native 3DS audio backend that prioritizes radio and dialogue over background disk activity, plus power-loss-safe saving for unified `sa.ini` settings and PC-compatible save slots.
 - **Console integration:** Added safe HOME Menu suspend/exit handling, sleep-mode support, and an in-game updater for official releases.
 
 ## Requirements
@@ -47,10 +51,12 @@ Running a full PC open-world engine on New Nintendo 3DS hardware required substa
 
 Follow the five guides in order:
 
-1. [Downgrade to clean PC 1.0 (`01-downgrade-pc-1.0.md`)](docs/01-downgrade-pc-1.0.md) — Downgrade the game files and verify baseline digests using either option:
-   - **GUI:** [xxanqw/gtasa-open-downgrader](https://github.com/xxanqw/gtasa-open-downgrader) (Windows/Linux, Steam) — graphical interface.
+1. [Downgrade to clean PC 1.0 (`01-downgrade-pc-1.0.md`)](docs/01-downgrade-pc-1.0.md) — using either option:
+   - **GUI:** [xxanqw/gtasa-open-downgrader](https://github.com/xxanqw/gtasa-open-downgrader) (Windows/Linux, Steam) — has graphical interface.
    - **CLI (command-line interface — no GUI; run from a terminal or command prompt):** [haritos90/gta-sa-multiplatform-downgrader](https://github.com/haritos90/gta-sa-multiplatform-downgrader) (`--3ds`, Windows/macOS/Linux, Rockstar Games Launcher and Steam).
-2. [Offline texture cache conversion (`02-texcache-convert.md`)](docs/02-texcache-convert.md) — Precompute `textures.cache` on Windows, macOS, or Linux with prebuilt [`texcache-convert`](https://github.com/haritos90/gta-sa-3ds-texcache-convert/releases) binaries using the built-in interactive guided terminal mode (double-click on Windows or run `./texcache-convert` — no GUI window, zero command syntax, auto-detected folder suggestions, and a live progress bar with ETA) or command-line usage (strongly recommended: console generation **TAKES APPROXIMATELY 8.4–14 HOURS ON HARDWARE**).
+2. [Offline texture cache conversion (`02-texcache-convert.md`)](docs/02-texcache-convert.md) — using either option:
+   - Precompute `textures.cache` on Windows, macOS, or Linux with prebuilt [`texcache-convert`](https://github.com/haritos90/gta-sa-3ds-texcache-convert/releases)
+   - Let console do the conversion (strongly NOT recommended: console generation **TAKES APPROXIMATELY 8.4–14 HOURS ON HARDWARE**).
 3. [SD card game data layout (`03-game-data.md`)](docs/03-game-data.md) — Copy PC US 1.0 folders and `textures.cache` onto the SD card and review the `sdmc:/3ds/gtasa/` tree and `user/sa.ini`.
 4. [Install and update on New Nintendo 3DS (`04-install-cia.md`)](docs/04-install-cia.md) — Install the `.cia` title via FBI Remote Install QR code or local `.cia`, dump optional `dspfirm.cdc`, and apply in-menu or custom-CIA updates.
 5. [Transfer PC 1.0 save games (`05-save-transfer.md`)](docs/05-save-transfer.md) — Optional copy of unmodified `GTASAsf1.b`–`GTASAsf8.b` saves between PC and `sdmc:/3ds/gtasa/user/`.
@@ -77,17 +83,6 @@ sdmc:/
 └── cias/
     └── gtasa-3ds-<version>.cia        # Optional staging folder for manual FBI installation
 ```
-
-### Installing and updating the `.cia` package
-
-- **FBI Remote Install (recommended):** Open [GitHub Releases](https://github.com/haritos90/gta-sa-3ds/releases), launch **FBI** on the console, choose **Remote Install** → **Scan QR Code**, and scan the QR code on the latest release page to install `gtasa-3ds-<version>.cia` directly over Wi-Fi.
-- **Manual `.cia` install:** Download `gtasa-3ds-<version>.cia` and `SHA256SUMS` from [GitHub Releases](https://github.com/haritos90/gta-sa-3ds/releases), verify the SHA-256 digest, copy the `.cia` to `sdmc:/cias/`, and install it in FBI.
-- **In-menu updates:** Official releases can be checked and applied inside the game via **Main Menu > UPDATE AVAILABLE** or **Options > CHECK FOR UPDATES** (TLS 1.2 with pinned root certificates plus optional `sdmc:/3ds/gtasa/user/cacert.pem`, verified against `SHA256SUMS`, installed via `am:u` with `sdmc:/cias/` fallback). Locally built custom-branded `.cia` packages warn before installing stock updates; rebuild from source to preserve custom title art (see [`docs/04-install-cia.md`](docs/04-install-cia.md)).
-
-### Texture cache (`textures.cache`)
-
-- **Precompute on Windows, macOS, or Linux (strongly recommended):** Download a prebuilt `texcache-convert` archive from [gta-sa-3ds-texcache-convert Releases](https://github.com/haritos90/gta-sa-3ds-texcache-convert/releases) (Windows x64, macOS Apple Silicon `arm64`, or Linux x64), extract it, and run interactive mode (double-click `texcache-convert.exe` on Windows or run `./texcache-convert` on macOS/Linux — zero command syntax required) to generate `textures.cache`, then copy it to `sdmc:/3ds/gtasa/texcache/textures.cache`. See [`docs/02-texcache-convert.md`](docs/02-texcache-convert.md) for step-by-step instructions and command-line flags.
-- **On-console fallback:** If `textures.cache` is missing on first launch, the console generates it automatically across Core 2 and Core 0 before entering the menu using the same `medium` (`rg_etc1`) encoder (resumable across interruptions; keep the charger connected). On-console conversion **TAKES APPROXIMATELY 8.4–14 HOURS ON HARDWARE**.
 
 ## Default controls
 
@@ -131,7 +126,7 @@ cmake --build build/3ds --target gtasa-3ds-cia -j2
 
 Outputs are written to `build/3ds/gtasa-3ds-link.cia` and `build/3ds/gtasa-3ds-link.elf`. Pass `-DGTASA_3DS_LTO=ON -DGTASA_3DS_DIAGNOSTICS_SCREEN=OFF -DGTASA_3DS_COUNTERS=OFF -DGTASA_3DS_TEST_HARNESS=OFF` for an optimized production `.cia` build matching GitHub Releases. Use CMake above (`port/3ds/Makefile` builds only the minimal standalone entry stub).
 
-### Building from source with game data
+### Building from source with icon, banner and tune from game files
 
 Local `.cia` builds can automatically extract the HOME Menu icon, title banner, and loading tune from a verified PC 1.0 installation directory using [`port/3ds/tools/extract-game-art.py`](port/3ds/tools/extract-game-art.py) and package a rotating double-sided 3D `.bnr` banner via [`port/3ds/tools/banner_3d.py`](port/3ds/tools/banner_3d.py) (Python 3 standard library only; no external `bannertool` required):
 
@@ -148,46 +143,6 @@ cmake --build build/3ds-custom --target gtasa-3ds-cia -j2
   - `-DGTASA_TITLE_ART_DIR=/path/to/art-dir` — folder supplying `icon.png`, `banner.png`, and/or `banner.wav` (for example prepared with [`port/3ds/tools/title-art.py`](port/3ds/tools/title-art.py)).
 - **Override precedence and HOME Menu icon refresh:** Individual `-DGTASA_CIA_*_FILE` options override `-DGTASA_TITLE_ART_DIR`, which overrides `-DGTASA_GAME_DATA_DIR`, falling back to stock packaging artwork for any unset asset. When rebuilding at the same `port/3ds/VERSION` (such as iterating on artwork or updating between releases), pass `-DGTASA_CIA_VERSION_MICRO=<1..15>` to increment the CIA TMD version so the HOME Menu refreshes its cached icon and banner.
 - **Local-only artifacts and updates:** Extracted artwork stays inside the local build directory and is not committed or distributed. Custom-branded builds set `GTASA_3DS_CUSTOM_BRANDING=1` so the in-menu updater warns before applying a GitHub Release update: installing an official release replaces the custom banner, icon, and tune with stock release art, whereas running `git pull` and rebuilding from source with the flags above preserves custom art.
-
-### Host texture cache converter (`texcache-convert`)
-
-The offline PC converter is maintained in its own companion repository, [haritos90/gta-sa-3ds-texcache-convert](https://github.com/haritos90/gta-sa-3ds-texcache-convert). Download prebuilt Windows (x64), macOS (Apple Silicon `arm64`), and Linux (x64) archives from [gta-sa-3ds-texcache-convert Releases](https://github.com/haritos90/gta-sa-3ds-texcache-convert/releases) and follow [`docs/02-texcache-convert.md`](docs/02-texcache-convert.md). Interactive mode (double-click `texcache-convert.exe` on Windows or run `./texcache-convert` in Terminal) requires zero command syntax, auto-detects downgraded PC 1.0 folders (the folder directly containing `models/`, `data/`, and `audio/`), and displays a live progress bar with ETA.
-
-<details>
-<summary>Build texcache-convert from source (macOS, Linux, Windows)</summary>
-
-Clone [haritos90/gta-sa-3ds-texcache-convert](https://github.com/haritos90/gta-sa-3ds-texcache-convert) and run the commands below from that repository root (required for Intel Macs or local builds). Replace the concrete example paths with your downgraded PC 1.0 game folder (directly containing `models/`, `data/`, and `audio/`) and a separate output folder (created automatically; **must be outside the game folder**). Do not type `< >` angle brackets; keep `"..."` quotes around any path containing spaces (avoiding a trailing `\` before `"` on Windows; on macOS and Linux, use full paths when quoting because `~` does not expand inside quotes), or drag folders from File Explorer or Finder into the terminal window. Omit both paths to launch interactive mode.
-
-- **macOS / Linux:**
-
-```sh
-git clone https://github.com/haritos90/gta-sa-3ds-texcache-convert.git
-cd gta-sa-3ds-texcache-convert
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build -j8
-./build/texcache-convert ~/gtasa-1.0 ~/gtasa-texcache
-```
-
-- **Windows (PowerShell, Visual Studio C++ workload + CMake):**
-
-```powershell
-git clone https://github.com/haritos90/gta-sa-3ds-texcache-convert.git
-cd gta-sa-3ds-texcache-convert
-cmake -S . -B build
-cmake --build build --config Release
-.\build\Release\texcache-convert.exe "C:\gtasa-1.0" "C:\gtasa-texcache"
-```
-
-</details>
-
-### Host and tool tests
-
-```sh
-cmake -S port/3ds/tests -B build/3ds-host-tests -DCMAKE_BUILD_TYPE=Debug
-cmake --build build/3ds-host-tests -j2
-ctest --test-dir build/3ds-host-tests --output-on-failure
-python3 -m unittest discover -s port/3ds/tests -p 'test_*.py'
-```
 
 ## Desktop builds (Windows, Linux, macOS)
 
