@@ -89,6 +89,15 @@ sdmc:/
     └── gtasa-3ds-<version>.cia        # Optional staging folder for manual FBI installation
 ```
 
+<details>
+<summary>Show SD card folder screenshots</summary>
+
+<img src="docs/screenshots/sd-layout-gtasa.png" width="420" alt="SD card /3ds/gtasa folder layout" /> <img src="docs/screenshots/sd-layout-texcache.png" width="420" alt="SD card /3ds/gtasa/texcache folder layout" />
+
+_Only `textures.cache` is required inside `texcache/` (any `.7z` archive can be omitted or removed after extraction)._
+
+</details>
+
 ## Default controls
 
 Controls use a fixed PlayStation 2-style layout and are read-only in the Controls menu (`Vehicle Mouse Look` is unbound).
