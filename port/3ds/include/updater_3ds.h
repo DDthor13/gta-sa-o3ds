@@ -46,6 +46,7 @@ bool PortUpdateConsumeAutoOpen();
 bool PortUpdateAutoRestartReady();
 void PortUpdateRequestRestart();
 bool PortUpdateRestartPending();
+bool PortUpdateSkipInitialBanner();
 void PortUpdateFinishRestart(uint64_t titleId);
 
 #ifdef __cplusplus

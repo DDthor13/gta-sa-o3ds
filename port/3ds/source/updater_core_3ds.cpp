@@ -5,6 +5,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 namespace {
 
@@ -1017,4 +1019,40 @@ bool PortUpdateAutoRestartElapsed(uint64_t readyAtMs, uint64_t nowMs, uint64_t d
     if (readyAtMs == 0 || nowMs < readyAtMs)
         return false;
     return (nowMs - readyAtMs) >= delayMs;
+}
+
+static bool FormatRestartSkipMarkerPath(const char *userDir, char *out, size_t outSize)
+{
+    if (!userDir || !userDir[0] || !out || outSize == 0)
+        return false;
+    size_t dirLen = strlen(userDir);
+    while (dirLen > 1 && (userDir[dirLen - 1] == '/' || userDir[dirLen - 1] == '\\'))
+        dirLen--;
+    int written = snprintf(out, outSize, "%.*s/update-restart.flag", (int)dirLen, userDir);
+    return written > 0 && (size_t)written < outSize;
+}
+
+bool PortUpdateWriteRestartSkipMarker(const char *userDir)
+{
+    char path[320];
+    if (!FormatRestartSkipMarkerPath(userDir, path, sizeof(path)))
+        return false;
+    mkdir(userDir, 0755);
+    FILE *file = fopen(path, "wb");
+    if (!file)
+        return false;
+    bool ok = fwrite("1\n", 1, 2, file) == 2;
+    return fclose(file) == 0 && ok;
+}
+
+bool PortUpdateConsumeRestartSkipMarker(const char *userDir)
+{
+    char path[320];
+    if (!FormatRestartSkipMarkerPath(userDir, path, sizeof(path)))
+        return false;
+    struct stat st;
+    if (stat(path, &st) != 0)
+        return false;
+    unlink(path);
+    return true;
 }

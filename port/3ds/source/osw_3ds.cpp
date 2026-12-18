@@ -1111,10 +1111,12 @@ int main(int argc, char **argv)
                 break;
             case GS_INIT_ONCE:
                 PortDiagEvent("state", "GS_INIT_ONCE");
-                PortStartupMark("title splashes");
-                CLoadingScreen::Init(true);
-                PortStartupMark("title fade in");
-                CLoadingScreen::DoPCTitleFadeIn();
+                if (!PortUpdateSkipInitialBanner()) {
+                    PortStartupMark("title splashes");
+                    CLoadingScreen::Init(true);
+                    PortStartupMark("title fade in");
+                    CLoadingScreen::DoPCTitleFadeIn();
+                }
                 PortStartupMark("essentials after RW");
                 if (!CGame::InitialiseEssentialsAfterRW()) {
                     RsGlobal.quit = TRUE;
@@ -1131,11 +1133,13 @@ int main(int argc, char **argv)
                 gGameState = GS_FRONTEND;
                 PortDiagEvent("state", "GS_FRONTEND");
                 PortMemorySnapshot("frontend");
-                PortStartupMark("title fade out");
-                CLoadingScreen::DoPCTitleFadeOut();
-                PortStartupMark("splash release");
-                CLoadingScreen::Shutdown(false);
-                PortMemorySnapshot("splash release");
+                if (CLoadingScreen::IsActive()) {
+                    PortStartupMark("title fade out");
+                    CLoadingScreen::DoPCTitleFadeOut();
+                    PortStartupMark("splash release");
+                    CLoadingScreen::Shutdown(false);
+                    PortMemorySnapshot("splash release");
+                }
                 PortStartupMark("menu");
                 // Start the background update check only when entering the interactive menu.
                 if (!PortTestHarnessNewGameActive())

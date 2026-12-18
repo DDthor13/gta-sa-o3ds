@@ -342,6 +342,28 @@ void TestStatusAndRoots()
     CHECK(PortUpdateAutoRestartElapsed(1000, 2000, 1000));
     CHECK(PortUpdateAutoRestartElapsed(1000, 2500, 1000));
     CHECK(!PortUpdateAutoRestartElapsed(1000, 999, 1000));
+
+    // Verify one-shot restart marker creation, trailing-slash handling, and consumption.
+    CHECK(!PortUpdateWriteRestartSkipMarker(NULL));
+    CHECK(!PortUpdateWriteRestartSkipMarker(""));
+    CHECK(!PortUpdateConsumeRestartSkipMarker(NULL));
+    CHECK(!PortUpdateConsumeRestartSkipMarker(""));
+
+    char markerTmpl[] = "/tmp/updater_restart_marker_XXXXXX";
+    char *markerDir = mkdtemp(markerTmpl);
+    CHECK(markerDir != NULL);
+    if (markerDir) {
+        std::string withSlash = std::string(markerDir) + "/";
+        CHECK(!PortUpdateConsumeRestartSkipMarker(markerDir));
+        CHECK(PortUpdateWriteRestartSkipMarker(withSlash.c_str()));
+        struct stat markerSt;
+        std::string markerPath = std::string(markerDir) + "/update-restart.flag";
+        CHECK(stat(markerPath.c_str(), &markerSt) == 0);
+        CHECK(PortUpdateConsumeRestartSkipMarker(markerDir));
+        CHECK(stat(markerPath.c_str(), &markerSt) != 0);
+        CHECK(!PortUpdateConsumeRestartSkipMarker(withSlash.c_str()));
+        rmdir(markerDir);
+    }
 }
 
 }  // namespace

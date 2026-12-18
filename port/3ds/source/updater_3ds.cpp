@@ -7,6 +7,7 @@
 #include "memory_3ds.h"
 #include "paths_3ds.h"
 #include "persistence_3ds.h"
+#include "platform/platform.h"
 #include "suspend_3ds.h"
 #include "threads_3ds.h"
 #include "updater_core_3ds.h"
@@ -62,6 +63,7 @@ bool mockActive;
 bool autoOpenPending;
 #endif
 bool restartPending;
+bool skipInitialBanner;
 uint64_t readyRestartAtMs;
 
 LightLock workerGate;
@@ -701,6 +703,9 @@ extern "C" void PortUpdateInit(int argc, char **argv, bool installedCia)
     backgroundCheckStarted = false;
     restartPending = false;
     readyRestartAtMs = 0;
+    skipInitialBanner = PortUpdateConsumeRestartSkipMarker(PortGameUserDirectory());
+    if (skipInitialBanner)
+        PortDiagEvent("updater", "skip initial banner");
 #ifdef GTASA_3DS_TEST_HARNESS
     mockActive = false;
     autoOpenPending = false;
@@ -839,11 +844,17 @@ extern "C" bool PortUpdateAutoRestartReady()
 extern "C" void PortUpdateRequestRestart()
 {
     restartPending = true;
+    PortUpdateWriteRestartSkipMarker(PortGameUserDirectory());
 }
 
 extern "C" bool PortUpdateRestartPending()
 {
     return restartPending;
+}
+
+extern "C" bool PortUpdateSkipInitialBanner()
+{
+    return skipInitialBanner;
 }
 
 extern "C" void PortUpdateFinishRestart(uint64_t titleId)

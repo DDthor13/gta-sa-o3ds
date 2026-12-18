@@ -74,5 +74,8 @@ void PortUpdateSha256Final(PortUpdateSha256 *ctx, uint8_t digest[32]);
 void PortUpdateSha256Hex(const uint8_t digest[32], char hex[65]);
 bool PortUpdateFindSha256(const char *text, const char *assetName, char outHex[65]);
 bool PortUpdateAutoRestartElapsed(uint64_t readyAtMs, uint64_t nowMs, uint64_t delayMs);
+// Manage the one-shot restart marker that skips the title banner after updates.
+bool PortUpdateWriteRestartSkipMarker(const char *userDir);
+bool PortUpdateConsumeRestartSkipMarker(const char *userDir);
 
 #endif
