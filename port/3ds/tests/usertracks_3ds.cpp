@@ -1,0 +1,426 @@
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <string>
+#include <unistd.h>
+#include <vector>
+
+#include "Audio/AEDataStream.h"
+#include "Audio/AEStreamingDecoder.h"
+#include "Audio/AEWMADecoder.h"
+#include "Audio/AEWaveDecoder.h"
+#include "Audio/AudioFileQT.h"
+
+namespace {
+
+int failures;
+
+#define CHECK(condition)                                                                                               \
+    do {                                                                                                               \
+        if (!(condition)) {                                                                                            \
+            printf("FAIL line %d: %s\n", __LINE__, #condition);                                                        \
+            failures++;                                                                                                \
+        }                                                                                                              \
+    } while (0)
+
+char *DupPath(const std::string &path)
+{
+    char *copy = new char[path.size() + 1];
+    memcpy(copy, path.c_str(), path.size() + 1);
+    return copy;
+}
+
+void AppendLe16(std::vector<unsigned char> &out, uint16_t v)
+{
+    out.push_back((unsigned char)(v & 0xff));
+    out.push_back((unsigned char)((v >> 8) & 0xff));
+}
+
+void AppendLe32(std::vector<unsigned char> &out, uint32_t v)
+{
+    out.push_back((unsigned char)(v & 0xff));
+    out.push_back((unsigned char)((v >> 8) & 0xff));
+    out.push_back((unsigned char)((v >> 16) & 0xff));
+    out.push_back((unsigned char)((v >> 24) & 0xff));
+}
+
+void AppendTag(std::vector<unsigned char> &out, const char tag[4])
+{
+    for (int i = 0; i < 4; i++)
+        out.push_back((unsigned char)tag[i]);
+}
+
+// Build a synthetic MPEG-1 Layer III CBR file (44.1 kHz, 128 kbps = 417 bytes per 1152-frame packet).
+bool WriteSyntheticMp3(const std::string &path, int framesCount, bool mono, bool withId3v2)
+{
+    FILE *f = fopen(path.c_str(), "wb");
+    if (!f)
+        return false;
+    if (withId3v2) {
+        // Minimal ID3v2.3 header with 10 bytes of zero tag payload.
+        unsigned char id3[20];
+        memset(id3, 0, sizeof(id3));
+        id3[0] = 'I';
+        id3[1] = 'D';
+        id3[2] = '3';
+        id3[3] = 3;
+        id3[9] = 10;
+        fwrite(id3, 1, sizeof(id3), f);
+    }
+    unsigned char frame[417];
+    memset(frame, 0, sizeof(frame));
+    frame[0] = 0xFF;
+    frame[1] = 0xFB;  // MPEG-1, Layer III, no CRC
+    frame[2] = 0x90;  // 128 kbps, 44.1 kHz, no padding
+    frame[3] = mono ? 0xC0 : 0x00;  // Mono vs stereo
+    for (int i = 0; i < framesCount; i++)
+        fwrite(frame, 1, sizeof(frame), f);
+    fclose(f);
+    return true;
+}
+
+std::vector<unsigned char> BuildWav(uint16_t formatTag, uint16_t channels, uint32_t sampleRate, uint16_t bitsPerSample,
+                                    int durationMs, bool withExtraChunks)
+{
+    std::vector<unsigned char> body;
+    if (withExtraChunks) {
+        AppendTag(body, "JUNK");
+        AppendLe32(body, 7);  // Odd size to exercise RIFF word-alignment padding
+        for (int i = 0; i < 8; i++)
+            body.push_back(0x55);
+    }
+
+    const uint32_t fmtSize = withExtraChunks ? 18 : 16;
+    AppendTag(body, "fmt ");
+    AppendLe32(body, fmtSize);
+    AppendLe16(body, formatTag);
+    AppendLe16(body, channels);
+    AppendLe32(body, sampleRate);
+    AppendLe32(body, sampleRate * channels * (bitsPerSample / 8));
+    AppendLe16(body, (uint16_t)(channels * (bitsPerSample / 8)));
+    AppendLe16(body, bitsPerSample);
+    if (withExtraChunks)
+        AppendLe16(body, 0);
+
+    if (withExtraChunks) {
+        AppendTag(body, "LIST");
+        AppendLe32(body, 12);
+        AppendTag(body, "INFO");
+        AppendTag(body, "INAM");
+        AppendLe32(body, 0);
+    }
+
+    const uint32_t frameCount = (uint32_t)(((uint64_t)sampleRate * (uint64_t)durationMs) / 1000ull);
+    const uint32_t dataBytes = frameCount * channels * (bitsPerSample / 8);
+    AppendTag(body, "data");
+    AppendLe32(body, dataBytes);
+    for (uint32_t i = 0; i < frameCount; i++) {
+        if (bitsPerSample == 16) {
+            if (channels == 1) {
+                int16_t s = (int16_t)((i % 200) * 100 - 10000);
+                AppendLe16(body, (uint16_t)s);
+            } else {
+                int16_t l = (int16_t)((i % 200) * 100 - 10000);
+                int16_t r = (int16_t)(10000 - (i % 200) * 100);
+                AppendLe16(body, (uint16_t)l);
+                AppendLe16(body, (uint16_t)r);
+            }
+        } else {
+            for (uint16_t c = 0; c < channels; c++)
+                body.push_back(0x80);
+        }
+    }
+
+    if (withExtraChunks) {
+        // Trailing metadata chunk must never be read as PCM audio.
+        AppendTag(body, "LIST");
+        AppendLe32(body, 16);
+        for (int i = 0; i < 16; i++)
+            body.push_back(0xAA);
+    }
+
+    std::vector<unsigned char> wav;
+    AppendTag(wav, "RIFF");
+    AppendLe32(wav, (uint32_t)(4 + body.size()));
+    AppendTag(wav, "WAVE");
+    wav.insert(wav.end(), body.begin(), body.end());
+    return wav;
+}
+
+class MemoryDataStream : public CAEDataStream {
+public:
+    explicit MemoryDataStream(const std::vector<unsigned char> &bytes)
+        : CAEDataStream(7, NULL, 0, (int)bytes.size(), false), data_(bytes), pos_(0)
+    {
+    }
+
+    size_t FillBuffer(void *dest, size_t destSize)
+    {
+        if (pos_ >= data_.size())
+            return 0;
+        size_t avail = data_.size() - pos_;
+        size_t n = destSize < avail ? destSize : avail;
+        memcpy(dest, &data_[pos_], n);
+        pos_ += n;
+        return n;
+    }
+
+    long GetCurrentPosition() { return (long)pos_; }
+
+    int Seek(long pos, int whence)
+    {
+        long target = 0;
+        if (whence == FILE_BEGIN)
+            target = pos;
+        else if (whence == FILE_CURRENT)
+            target = (long)pos_ + pos;
+        else if (whence == FILE_END)
+            target = (long)data_.size() - pos;
+        if (target < 0)
+            target = 0;
+        if ((size_t)target > data_.size())
+            target = (long)data_.size();
+        pos_ = (size_t)target;
+        return (int)pos_;
+    }
+
+private:
+    std::vector<unsigned char> data_;
+    size_t pos_;
+};
+
+}  // namespace
+
+// Minimal CAEDataStream hooks needed by AEWaveDecoder when compiled standalone on host.
+CAEDataStream::CAEDataStream(int ID, char *file, int start, int size, bool encrypted)
+    : m_bInitialised(false), m_pFileName(file), m_ID(ID), m_start(start), m_size(size), m_cur(0), m_cRefs(1),
+      m_bEncrypted(encrypted)
+{
+}
+CAEDataStream::~CAEDataStream() { delete[] m_pFileName; }
+size_t CAEDataStream::FillBuffer(void *dest, size_t destSize)
+{
+    return static_cast<MemoryDataStream *>(this)->FillBuffer(dest, destSize);
+}
+long CAEDataStream::GetCurrentPosition() { return static_cast<MemoryDataStream *>(this)->GetCurrentPosition(); }
+int CAEDataStream::Seek(long pos, int whence) { return static_cast<MemoryDataStream *>(this)->Seek(pos, whence); }
+void CAEDataStream::Close() {}
+bool CAEDataStream::Initialise() { return true; }
+HRESULT CAEDataStream::Read(void *, ULONG, ULONG *) { return E_NOTIMPL; }
+HRESULT CAEDataStream::Seek(LARGE_INTEGER, DWORD, ULARGE_INTEGER *) { return E_NOTIMPL; }
+HRESULT CAEDataStream::Stat(STATSTG *, DWORD) { return E_NOTIMPL; }
+HRESULT CAEDataStream::QueryInterface(REFIID, void **) { return E_NOINTERFACE; }
+ULONG CAEDataStream::AddRef() { return ++m_cRefs; }
+ULONG CAEDataStream::Release() { return --m_cRefs; }
+
+namespace {
+
+void CheckMp3Decoder()
+{
+    CHECK(loadQuickTime());
+    CHECK(!loadWmvcore());
+
+    char prefix[96];
+    snprintf(prefix, sizeof(prefix), "/tmp/gtasa-3ds-utrax-%ld", (long)getpid());
+    const std::string stereoPath = std::string(prefix) + "-stereo.mp3";
+    const std::string monoPath = std::string(prefix) + "-mono.mp3";
+    const std::string id3Path = std::string(prefix) + "-id3.mp3";
+    const std::string shortPath = std::string(prefix) + "-short.mp3";
+    const std::string badPath = std::string(prefix) + "-bad.mp3";
+
+    // 320 frames * 1152 / 44100 ~= 8359 ms; 120 frames ~= 3134 ms (< 7000 ms).
+    CHECK(WriteSyntheticMp3(stereoPath, 320, false, false));
+    CHECK(WriteSyntheticMp3(monoPath, 320, true, false));
+    CHECK(WriteSyntheticMp3(id3Path, 320, false, true));
+    CHECK(WriteSyntheticMp3(shortPath, 120, false, false));
+    {
+        FILE *f = fopen(badPath.c_str(), "wb");
+        CHECK(f != NULL);
+        if (f) {
+            const char junk[] = "not an mp3 file at all";
+            fwrite(junk, 1, sizeof(junk), f);
+            fclose(f);
+        }
+    }
+
+    // 1. Stereo MP3 decodes, seeks via lazy seek table, and reaches clean EOF.
+    {
+        CAudioFileQT dec(DupPath(stereoPath), 42);
+        CHECK(dec.GetStreamID() == 42);
+        CHECK(dec.Initialise());
+        CHECK(dec.GetSampleRate() == 44100);
+        const long lenMs = dec.GetStreamLengthMs();
+        CHECK(lenMs >= 8300 && lenMs <= 8450);
+
+        unsigned char buf[4096];
+        long got = dec.FillBuffer(buf, sizeof(buf));
+        CHECK(got == (long)sizeof(buf));
+        CHECK((got % 4) == 0);
+        CHECK(dec.GetStreamPlayTimeMs() > 0);
+
+        dec.SetCursor(4000);
+        const long afterSeek = dec.GetStreamPlayTimeMs();
+        CHECK(afterSeek >= 3900 && afterSeek <= 4100);
+        CHECK(dec.FillBuffer(buf, sizeof(buf)) == (long)sizeof(buf));
+
+        dec.SetCursor(0);
+        CHECK(dec.GetStreamPlayTimeMs() <= 50);
+
+        // Drain to EOF and verify total stereo byte count matches stream duration.
+        unsigned long long totalBytes = 0;
+        for (;;) {
+            long n = dec.FillBuffer(buf, sizeof(buf));
+            CHECK(n >= 0 && (n % 4) == 0);
+            if (n <= 0)
+                break;
+            totalBytes += (unsigned long long)n;
+        }
+        const unsigned long long expectedFrames = 320ull * 1152ull;
+        CHECK(totalBytes == expectedFrames * 4ull);
+    }
+
+    // 2. Mono MP3 upmixes to interleaved 16-bit stereo frames and supports seeking.
+    {
+        CAudioFileQT dec(DupPath(monoPath), 43);
+        CHECK(dec.Initialise());
+        CHECK(dec.GetSampleRate() == 44100);
+        CHECK(dec.GetStreamLengthMs() >= 8300);
+        int16_t buf[2048];
+        long got = dec.FillBuffer(buf, sizeof(buf));
+        CHECK(got == (long)sizeof(buf));
+        for (int i = 0; i < 1024; i++)
+            CHECK(buf[i * 2] == buf[i * 2 + 1]);
+        dec.SetCursor(3500);
+        const long posMs = dec.GetStreamPlayTimeMs();
+        CHECK(posMs >= 3400 && posMs <= 3600);
+    }
+
+    // 3. ID3v2-tagged MP3 opens cleanly.
+    {
+        CAudioFileQT dec(DupPath(id3Path), 44);
+        CHECK(dec.Initialise());
+        CHECK(dec.GetSampleRate() == 44100);
+        CHECK(dec.GetStreamLengthMs() >= 8300);
+    }
+
+    // 4. Short (< 7 s), corrupt, and missing MP3 files are rejected cleanly.
+    {
+        CAudioFileQT shortDec(DupPath(shortPath), 45);
+        CHECK(!shortDec.Initialise());
+        CHECK(shortDec.GetSampleRate() == -1);
+        CHECK(shortDec.FillBuffer(NULL, 0) == -1);
+
+        CAudioFileQT badDec(DupPath(badPath), 46);
+        CHECK(!badDec.Initialise());
+
+        CAudioFileQT missDec(DupPath(std::string(prefix) + "-missing.mp3"), 47);
+        CHECK(!missDec.Initialise());
+    }
+
+    // 5. WMA decoder stub reports unavailable safely.
+    {
+        MemoryDataStream *wmaStream = new MemoryDataStream(std::vector<unsigned char>(64, 0));
+        CAEWMADecoder wma(wmaStream);
+        CHECK(!wma.Initialise());
+        CHECK(wma.GetSampleRate() == -1);
+        CHECK(wma.GetStreamLengthMs() == -1);
+        CHECK(wma.GetStreamPlayTimeMs() == -1);
+        CHECK(wma.FillBuffer(NULL, 0) == 0);
+        CHECK(wma.GetStreamID() == 7);
+    }
+
+    unlink(stereoPath.c_str());
+    unlink(monoPath.c_str());
+    unlink(id3Path.c_str());
+    unlink(shortPath.c_str());
+    unlink(badPath.c_str());
+}
+
+void CheckWaveDecoder()
+{
+    // 1. Stereo PCM WAV with JUNK/LIST chunks before data and trailing LIST chunk after data.
+    {
+        std::vector<unsigned char> wav = BuildWav(1, 2, 44100, 16, 8000, true);
+        MemoryDataStream *stream = new MemoryDataStream(wav);
+        CAEWaveDecoder dec(stream);
+        CHECK(dec.Initialise());
+        CHECK(dec.GetSampleRate() == 44100);
+        CHECK(dec.GetStreamLengthMs() == 8000);
+
+        int16_t buf[1024];
+        long got = dec.FillBuffer(buf, sizeof(buf));
+        CHECK(got == (long)sizeof(buf));
+        // Frame 0: L = -10000, R = +10000.
+        CHECK(buf[0] == -10000 && buf[1] == 10000);
+
+        dec.SetCursor(4000);
+        CHECK(dec.GetStreamPlayTimeMs() == 4000);
+
+        // Seek near the end and confirm trailing LIST bytes (0xAA) never leak into PCM output.
+        dec.SetCursor(7990);
+        unsigned long long remBytes = 0;
+        for (;;) {
+            long n = dec.FillBuffer(buf, sizeof(buf));
+            CHECK(n >= 0 && (n % 4) == 0);
+            if (n == 0)
+                break;
+            remBytes += (unsigned long long)n;
+        }
+        const unsigned long long expectedRem = 441ull * 4ull;  // 10 ms at 44100 Hz stereo
+        CHECK(remBytes == expectedRem);
+    }
+
+    // 2. Mono 22.05 kHz 16-bit PCM WAV upmixes cleanly to stereo and seeks accurately.
+    {
+        std::vector<unsigned char> wav = BuildWav(1, 1, 22050, 16, 8000, true);
+        MemoryDataStream *stream = new MemoryDataStream(wav);
+        CAEWaveDecoder dec(stream);
+        CHECK(dec.Initialise());
+        CHECK(dec.GetSampleRate() == 22050);
+        CHECK(dec.GetStreamLengthMs() == 8000);
+
+        int16_t buf[512];
+        long got = dec.FillBuffer(buf, sizeof(buf));
+        CHECK(got == (long)sizeof(buf));
+        for (int i = 0; i < 256; i++) {
+            int16_t expected = (int16_t)((i % 200) * 100 - 10000);
+            CHECK(buf[i * 2] == expected);
+            CHECK(buf[i * 2 + 1] == expected);
+        }
+
+        dec.SetCursor(4000);
+        CHECK(dec.GetStreamPlayTimeMs() == 4000);
+        got = dec.FillBuffer(buf, 8);
+        CHECK(got == 8);
+        const uint32_t frameAt4s = 88200;  // 4.0 s * 22050 Hz
+        const int16_t expected4s = (int16_t)((frameAt4s % 200) * 100 - 10000);
+        CHECK(buf[0] == expected4s && buf[1] == expected4s);
+    }
+
+    // 3. Reject < 7 s WAV, non-PCM WAV, and 8-bit WAV cleanly.
+    {
+        CAEWaveDecoder shortDec(new MemoryDataStream(BuildWav(1, 2, 44100, 16, 3000, false)));
+        CHECK(!shortDec.Initialise());
+
+        CAEWaveDecoder adpcmDec(new MemoryDataStream(BuildWav(2, 2, 44100, 16, 8000, false)));
+        CHECK(!adpcmDec.Initialise());
+
+        CAEWaveDecoder eightBitDec(new MemoryDataStream(BuildWav(1, 2, 44100, 8, 8000, false)));
+        CHECK(!eightBitDec.Initialise());
+    }
+}
+
+}  // namespace
+
+int main()
+{
+    CheckMp3Decoder();
+    CheckWaveDecoder();
+    if (failures) {
+        printf("%d failure(s)\n", failures);
+        return 1;
+    }
+    printf("usertracks_3ds: all checks passed\n");
+    return 0;
+}

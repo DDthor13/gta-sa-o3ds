@@ -98,6 +98,7 @@ void PortFrontendHandleCancelButton(CMenuManager *menu, bool8 *goBackOneMenu);
 // Dispatch hooks called from Frontend.cpp.
 void PortFrontendReserveTxdSpace(PortFrontendTxdKind kind);
 char *PortFrontendGetScreenTitle(const char *titleKey);
+char *PortFrontendGetTextOverride(const char *textKey);
 void PortFrontendSetEntryFont(Int8 screen, int8 textType, uint8 action);
 bool PortFrontendGetEntryLabel(const CMenuManager *menu, Int32 optionIndex, char **outLabel);
 char *PortFrontendGetOptionValue(uint8 action, char *printBuf);

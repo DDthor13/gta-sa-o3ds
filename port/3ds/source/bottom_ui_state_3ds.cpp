@@ -301,7 +301,7 @@ bool PortBottomBuildActivePickerLayout(const PortBottomUiState &state, PortBotto
         return true;
     }
     if (overlay == PORT_BOTTOM_OVERLAY_RADIO) {
-        PortBottomBuildRadioPickerLayout(state.activeRadioStation, outLayout);
+        PortBottomBuildRadioPickerLayout(state.activeRadioStation, state.hasUserTracks, outLayout);
         return true;
     }
     return false;
@@ -865,7 +865,7 @@ bool PortBottomApplyStateAction(PortBottomUiState &state, PortBottomAction actio
     case PORT_BOTTOM_ACT_SELECT_RADIO_STATION: {
         const int station = state.pendingSelectionValue;
         if (PortBottomResolveOverlay(state) == PORT_BOTTOM_OVERLAY_RADIO && state.radioTunable &&
-            PortBottomIsValidRadioPickerStation(station)) {
+            PortBottomIsValidRadioPickerStation(station, state.hasUserTracks)) {
             state.activeRadioStation = station;
             state.overlayMode = PORT_BOTTOM_OVERLAY_NONE;
             state.pressedPickerValue = -1;
@@ -948,7 +948,8 @@ bool PortBottomFingerprintEqual(const PortBottomRenderFingerprint &a, const Port
            a.pitchQ == b.pitchQ && a.rollQ == b.rollQ && a.airspeedQ == b.airspeedQ &&
            a.landingGearState == b.landingGearState && a.overlayMode == b.overlayMode &&
            a.carriedWeaponMask == b.carriedWeaponMask && a.activeWeaponSlot == b.activeWeaponSlot &&
-           a.activeRadioStation == b.activeRadioStation && a.pressedPickerValue == b.pressedPickerValue &&
+           a.activeRadioStation == b.activeRadioStation && a.hasUserTracks == b.hasUserTracks &&
+           a.pressedPickerValue == b.pressedPickerValue &&
            a.weaponInventoryHash == b.weaponInventoryHash && a.radioTunable == b.radioTunable;
 }
 
@@ -1490,6 +1491,11 @@ void PortBottomDescribeMenuOption(PortBottomMenuItemId itemId, bool inMainMenu, 
         outDesc->optionTitle = "RADIO AUTO-TUNE";
         outDesc->body = "Automatically retunes vehicle radios to your preferred station when entering a car.";
         break;
+    case PORT_MENU_ITEM_AUDIO_USER_TRACKS:
+        outDesc->screenTitle = "AUDIO";
+        outDesc->optionTitle = "USER TRACK OPTIONS";
+        outDesc->body = "Configure and scan custom OGG, MP3, or WAV music files in /3ds/gtasa/user/User Tracks/.";
+        break;
     case PORT_MENU_ITEM_AUDIO_RADIO_STATION:
         outDesc->screenTitle = "AUDIO";
         outDesc->optionTitle = "RADIO STATION";
@@ -1499,6 +1505,21 @@ void PortBottomDescribeMenuOption(PortBottomMenuItemId itemId, bool inMainMenu, 
         outDesc->screenTitle = "AUDIO";
         outDesc->optionTitle = "RESTORE DEFAULTS";
         outDesc->body = "Resets audio volumes, bass boost, and radio auto-tune settings to defaults.";
+        break;
+    case PORT_MENU_ITEM_USER_PLAY_MODE:
+        outDesc->screenTitle = "USER TRACK OPTIONS";
+        outDesc->optionTitle = "PLAY MODE";
+        outDesc->body = "Choose Radio (with DJ adverts), Random, or Sequential playback order for custom music tracks.";
+        break;
+    case PORT_MENU_ITEM_USER_AUTO_SCAN:
+        outDesc->screenTitle = "USER TRACK OPTIONS";
+        outDesc->optionTitle = "AUTOMATIC MEDIA SCAN";
+        outDesc->body = "Automatically scans /3ds/gtasa/user/User Tracks/ on startup for new or removed tracks.";
+        break;
+    case PORT_MENU_ITEM_USER_SCAN:
+        outDesc->screenTitle = "USER TRACK OPTIONS";
+        outDesc->optionTitle = "SCAN USER TRACKS";
+        outDesc->body = "Scans /3ds/gtasa/user/User Tracks/ now for OGG, MP3, and WAV tracks (at least 7 seconds long).";
         break;
     case PORT_MENU_ITEM_CTRL_VIEW:
         outDesc->screenTitle = "CONTROLLER SETUP";

@@ -30,6 +30,10 @@ class CAEWaveDecoder : public CAEStreamingDecoder
     bool m_bInitialised;
     CAEDataStream *m_pStream;
     WaveHeader m_header;
+#ifdef PLATFORM_3DS
+    long m_dataOffset;
+    long m_dataSize;
+#endif
 
 public:
     CAEWaveDecoder(CAEDataStream *);

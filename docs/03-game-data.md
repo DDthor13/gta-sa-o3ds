@@ -49,12 +49,21 @@ sdmc:/
 │       ├── texcache/
 │       │   └── textures.cache         # Precomputed (recommended) or console-generated ETC1 cache (~699 MiB)
 │       ├── cache/                     # Created at runtime: collision.cache, geometry.cache, player/<hash>.cache
-│       └── user/                      # Created at runtime: sa.ini, saves (GTASAsf1.b–GTASAsf8.b), optional cacert.pem
+│       └── user/                      # Created at runtime: sa.ini, saves (GTASAsf1.b–GTASAsf8.b), User Tracks/, Gallery/, optional cacert.pem
 └── cias/
     └── gtasa-3ds-<version>.cia        # Optional staging folder for manual FBI installation
 ```
 
 The `cache/` and `user/` directories are created automatically at runtime. Create `sdmc:/3ds/gtasa/texcache/` manually before copying a precomputed `textures.cache`.
+
+## Custom radio tracks (`user/User Tracks/`)
+
+The User Track Player radio station supports custom audio files placed in `sdmc:/3ds/gtasa/user/User Tracks/` (including nested subfolders):
+
+- **Supported formats:** `.ogg` (Ogg Vorbis), `.mp3` (MPEG Audio Layer III), and `.wav` (uncompressed 16-bit PCM WAV), both mono and stereo.
+- **Minimum duration:** Tracks must be at least 7 seconds long (matching the original PC game).
+- **Scanning:** Open `Options` → `Audio` → `User Track Options` → `Scan User Tracks` (or enable `Automatic Media Scan` to scan on startup).
+- **Controls:** Select `User Track Player` via the vehicle radio controls or the bottom-screen touch radio picker; press `SELECT + D-Pad Down` in-vehicle to skip to the next custom track.
 
 ## Configuration (`user/sa.ini`)
 

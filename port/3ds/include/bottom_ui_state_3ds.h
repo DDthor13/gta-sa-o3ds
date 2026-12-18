@@ -111,8 +111,12 @@ enum PortBottomMenuItemId {
     PORT_MENU_ITEM_AUDIO_SFX_VOL,
     PORT_MENU_ITEM_AUDIO_RADIO_EQ,
     PORT_MENU_ITEM_AUDIO_AUTO_TUNE,
+    PORT_MENU_ITEM_AUDIO_USER_TRACKS,
     PORT_MENU_ITEM_AUDIO_RADIO_STATION,
     PORT_MENU_ITEM_AUDIO_DEFAULTS,
+    PORT_MENU_ITEM_USER_PLAY_MODE,
+    PORT_MENU_ITEM_USER_AUTO_SCAN,
+    PORT_MENU_ITEM_USER_SCAN,
     PORT_MENU_ITEM_CTRL_VIEW,
     PORT_MENU_ITEM_CTRL_JOYPAD,
     PORT_MENU_ITEM_CTRL_DEFAULTS,
@@ -268,6 +272,7 @@ struct PortBottomUiState {
     uint16_t carriedWeaponMask;
     int activeWeaponSlot;
     int activeRadioStation;
+    bool hasUserTracks;
     int pressedPickerValue;
 };
 
@@ -323,6 +328,7 @@ struct PortBottomRenderFingerprint {
     uint16_t carriedWeaponMask;
     int activeWeaponSlot;
     int activeRadioStation;
+    bool hasUserTracks;
     int pressedPickerValue;
     uint32_t weaponInventoryHash;
     bool radioTunable;

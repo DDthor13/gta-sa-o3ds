@@ -79,7 +79,7 @@ sdmc:/
 │       ├── texcache/
 │       │   └── textures.cache         # Precomputed (recommended) or console-generated ETC1 cache (~699 MiB)
 │       ├── cache/                     # Created at runtime: collision.cache, geometry.cache, player/<hash>.cache
-│       └── user/                      # Created at runtime: sa.ini, saves (GTASAsf1.b–GTASAsf8.b), optional cacert.pem
+│       └── user/                      # Created at runtime: sa.ini, saves (GTASAsf1.b–GTASAsf8.b), User Tracks/, Gallery/, optional cacert.pem
 └── cias/
     └── gtasa-3ds-<version>.cia        # Optional staging folder for manual FBI installation
 ```
@@ -106,7 +106,7 @@ Controls use a fixed PlayStation 2-style layout and are read-only in the Control
 | **SELECT + L** | — | Crouch | Horn |
 | **SELECT + R** | — | Look behind | Toggle sub-mission / landing gear |
 | **SELECT + D-Pad Up** | — | Walk | — |
-| **SELECT + D-Pad Down** | — | — | Skip user radio track _(stubbed)_ |
+| **SELECT + D-Pad Down** | — | — | Skip user radio track |
 | **START** | Unpause / Confirm | Pause menu | Pause menu |
 | **HOME** | Return to HOME Menu / Exit | Return to HOME Menu | Return to HOME Menu |
 
@@ -243,6 +243,7 @@ Third-party libraries and headers in `thirdparty/` and Windows build-time depend
 | `jpeg-6b` | `thirdparty/jpeg-6b` | IJG License |
 | `libogg-1.3.6` | `thirdparty/libogg-1.3.6` | BSD-3-Clause |
 | `libvorbis-1.3.7` | `thirdparty/libvorbis-1.3.7` | BSD-3-Clause |
+| `dr_mp3` `0.7.5` | `thirdparty/dr_mp3` | Public Domain / MIT-0 |
 | `rg_etc1` `1.04` | `thirdparty/rg_etc1` | zlib License |
 | `OpenDSP` `v1.3.1` | `thirdparty/opendsp` | BSD-2-Clause |
 | Khronos GLES2 / EGL headers | `thirdparty/khronos` | MIT (`gl2.h`, `gl2ext.h`, `khrplatform.h`), Apache-2.0 (`gl2platform.h`, `egl.h`, `eglplatform.h`) |

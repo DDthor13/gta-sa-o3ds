@@ -9,6 +9,7 @@ const int PORT_BOTTOM_SCREEN_HEIGHT = 240;
 const int PORT_BOTTOM_PICKER_MAX_TILES = 16;
 const int PORT_BOTTOM_WEAPON_SLOT_COUNT = 13;
 const int PORT_BOTTOM_RADIO_TILE_COUNT = 12;
+const int PORT_BOTTOM_RADIO_TILE_COUNT_WITH_USER = 13;
 
 const int PORT_RADIO_STATION_FIRST = 1;
 const int PORT_RADIO_STATION_LAST_BROADCAST = 11;
@@ -78,10 +79,10 @@ struct PortBottomRadioStationInfo {
 };
 
 void PortBottomBuildWeaponPickerLayout(uint16_t carriedSlotMask, int activeSlot, PortBottomPickerLayout *out);
-void PortBottomBuildRadioPickerLayout(int currentStation, PortBottomPickerLayout *out);
+void PortBottomBuildRadioPickerLayout(int currentStation, bool hasUserTracks, PortBottomPickerLayout *out);
 PortBottomPickerHitKind PortBottomHitTestPicker(const PortBottomPickerLayout &layout, int x, int y, int *outValue);
 
-bool PortBottomIsValidRadioPickerStation(int stationId);
+bool PortBottomIsValidRadioPickerStation(int stationId, bool hasUserTracks);
 const PortBottomRadioStationInfo *PortBottomGetRadioStationInfo(int stationId);
 const char *PortBottomWeaponSlotShortLabel(int slot);
 const char *PortBottomWeaponTypeShortName(int weaponType);

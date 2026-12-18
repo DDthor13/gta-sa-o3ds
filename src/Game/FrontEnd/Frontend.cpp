@@ -160,7 +160,7 @@ CMenuManager::CMenuManager()
     SetDefaultPreferences(SCR_DISPLAY);
     m_PrefsRadioStation = CAEAudioUtility::GetRandomNumberInRange(RS_CLASSIC_HIP_HOP, RS_OFF);
 #ifdef PLATFORM_3DS
-    if (m_PrefsRadioStation == RS_MP3)
+    if (m_PrefsRadioStation == RS_MP3 && !userTracksStuff.HasTracks())
         m_PrefsRadioStation = RS_OFF;
 #endif
     m_field5a = false;
@@ -232,10 +232,6 @@ void CMenuManager::Initialise()
         DisplayTheMouse = false;
     }
     m_PrefsRadioStation = AudioEngine.GetCurrentRadioStationID();
-#ifdef PLATFORM_3DS
-    if (m_PrefsRadioStation == RS_MP3)
-        m_PrefsRadioStation = RS_OFF;
-#endif
     m_field30 = MENU_NONE;
     CFileMgr::SetDir("");
     PcSaveHelper.PopulateSlotInfo();
@@ -694,15 +690,25 @@ void CMenuManager::DrawBackgroundOverlays()
             GetNewTime = false;
         }
 
-        if (userTracksStuff.startUtraxThread() || CPad::GetPad(CurrentPadInUse)->GetEscapeJustDown())
+#ifdef PLATFORM_3DS
+        const bool bScanCancelled =
+            CPad::GetPad(CurrentPadInUse)->GetEscapeJustDown() || CPad::GetPad(CurrentPadInUse)->ButtonCircleJustDown();
+#else
+        const bool bScanCancelled = CPad::GetPad(CurrentPadInUse)->GetEscapeJustDown();
+#endif
+        if (userTracksStuff.startUtraxThread() || bScanCancelled)
         {
-            if (GETTIMEINMILLISECONDS() - LastFrame > USER_TRACK_SCAN_MIN_TIME || CPad::GetPad(CurrentPadInUse)->GetEscapeJustDown())
+            if (GETTIMEINMILLISECONDS() - LastFrame > USER_TRACK_SCAN_MIN_TIME || bScanCancelled)
             {
+#ifdef PLATFORM_3DS
+                if (bScanCancelled && userTracksStuff.m_nScanState == USER_TRACKS_SCAN_RUNNING)
+                    userTracksStuff.CancelScan();
+#endif
                 // the scan's result is read and cleared twice, as by an inline of the user track player's
                 int32 ScanResult = userTracksStuff.m_nScanState;
                 if (ScanResult >= USER_TRACKS_SCAN_DONE && ScanResult <= USER_TRACKS_SCAN_FAILED)
                     userTracksStuff.m_nScanState = USER_TRACKS_SCAN_IDLE;
-                if (ScanResult == USER_TRACKS_SCAN_DONE && !CPad::GetPad(CurrentPadInUse)->GetEscapeJustDown())
+                if (ScanResult == USER_TRACKS_SCAN_DONE && !bScanCancelled)
                 {
                     userTracksStuff.InitializeUtrax();
                     DisplayWarningScreenForUserTrackScanning = false;
@@ -711,10 +717,12 @@ void CMenuManager::DrawBackgroundOverlays()
                 }
                 else
                 {
+#ifndef PLATFORM_3DS
                     ScanResult = userTracksStuff.m_nScanState;
                     if (ScanResult >= USER_TRACKS_SCAN_DONE && ScanResult <= USER_TRACKS_SCAN_FAILED)
                         userTracksStuff.m_nScanState = USER_TRACKS_SCAN_IDLE;
-                    if (ScanResult == USER_TRACKS_SCAN_FAILED || CPad::GetPad(CurrentPadInUse)->GetEscapeJustDown())
+#endif
+                    if (ScanResult == USER_TRACKS_SCAN_FAILED || bScanCancelled)
                     {
                         DisplayWarningScreenForUserTrackScanning = false;
                         GetNewTime = true;
@@ -907,7 +915,13 @@ void CMenuManager::DrawStandardMenus(bool8 DrawingCurrentScreen)
             pMainString = TheText.Get(aScreens[CurrentScreen].m_aEntries[0].m_szName);
             break;
         default:
+#ifdef PLATFORM_3DS
+            pMainString = PortFrontendGetTextOverride(aScreens[CurrentScreen].m_aEntries[0].m_szName);
+            if (!pMainString)
+                pMainString = TheText.Get(aScreens[CurrentScreen].m_aEntries[0].m_szName);
+#else
             pMainString = TheText.Get(aScreens[CurrentScreen].m_aEntries[0].m_szName);
+#endif
             break;
         }
         CFont::PrintString(StretchX(MENU_SUBTITLE_X), StretchY(MENU_SUBTITLE_Y), pMainString);
@@ -2760,7 +2774,7 @@ void CMenuManager::DoSettingsBeforeStartingAGame()
         AudioEngine.Reset();
     m_PrefsRadioStation = CAEAudioUtility::GetRandomNumberInRange(RS_CLASSIC_HIP_HOP, RS_OFF);
 #ifdef PLATFORM_3DS
-    if (m_PrefsRadioStation == RS_MP3)
+    if (m_PrefsRadioStation == RS_MP3 && !userTracksStuff.HasTracks())
         m_PrefsRadioStation = RS_OFF;
 #endif
     m_field32 = true;
@@ -3105,10 +3119,6 @@ void CMenuManager::SwitchToNewScreen(int8 newCurrentScreen)
     }
     if (CurrentScreen == SCR_AUDIO)
     {
-#ifdef PLATFORM_3DS
-        if (m_PrefsRadioStation == RS_MP3)
-            m_PrefsRadioStation = RS_OFF;
-#endif
         AudioEngine.StartRadio(m_PrefsRadioStation, 0);
     }
 
@@ -3162,10 +3172,6 @@ void CMenuManager::ScrollRadioStations(Int8 direction)
     if (m_PrefsRadioStation && !AudioEngine.IsCutsceneTrackActive())
     {
         m_PrefsRadioStation += direction;
-#ifdef PLATFORM_3DS
-        if (m_PrefsRadioStation == RS_MP3)
-            m_PrefsRadioStation = direction < 0 ? RS_TALK : RS_OFF;
-#endif
         if (m_PrefsRadioStation <= 0)
             m_PrefsRadioStation = RS_OFF;
         if (m_PrefsRadioStation >= NUM_RADIO_STATIONS)
@@ -4029,14 +4035,23 @@ void CMenuManager::SmallMessageScreen(const char *pMsg)
                      RsGlobal.screenHeight - StretchY(165.0f)),
                NULL, 0, CRGBA(0, 0, 0, 255), SWIRLS_NONE, true);
 
+#ifdef PLATFORM_3DS
+    char *pMessageString = PortFrontendGetTextOverride(pMsg);
+    if (!pMessageString)
+        pMessageString = TheText.Get(pMsg);
+    Int32 num_lines = CFont::GetNumberLines(StretchX(320.0f), StretchY(135.0f), pMessageString);
+#else
     Int32 num_lines = CFont::GetNumberLines(StretchX(320.0f), StretchY(135.0f), TheText.Get(pMsg));
+#endif
     Int32 y_position;
     if (num_lines > 1)
         y_position = StretchY(200.0f) - num_lines * StretchY(9.0f);
     else
         y_position = StretchY(190.0f);
 
+#ifndef PLATFORM_3DS
     char *pMessageString = TheText.Get(pMsg);
+#endif
     if (!TheText.IsBasicTextLoaded())
     {
         if (_stricmp("NOCD", pMsg) || _stricmp("OPENCD", pMsg) || _stricmp("WRONGCD", pMsg) ||

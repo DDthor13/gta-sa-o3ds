@@ -40,7 +40,12 @@
 
 // the file types InitializeUtrax knows by their extension, and how deep writeSaUtraxDat follows folders. Real names
 // unknown: Android has no user tracks
+#ifdef PLATFORM_3DS
+// Index only formats with active 3DS decoders so unsupported files never stall playback.
+#define NUM_USER_TRACK_FILE_TYPES 3
+#else
 #define NUM_USER_TRACK_FILE_TYPES 8  // real name unknown
+#endif
 #define USER_TRACKS_MAX_FOLDER_DEPTH 15  // real name unknown
 
 // The numbers left bare in this file (#4452): an extension's 8 bytes, and the paths' room for what's appended (6
@@ -53,9 +58,15 @@ struct tUserTrackFileType
 
 // 8cbb28: an mp3 is QuickTime's, or Windows Media's without it (InitializeUtrax)
 tUserTrackFileType audioFileTypes[NUM_USER_TRACK_FILE_TYPES] = {
+#ifdef PLATFORM_3DS
+    {".ogg", USER_TRACK_OGG},
+    {".mp3", USER_TRACK_QUICKTIME},
+    {".wav", USER_TRACK_WAV},
+#else
     {".ogg", USER_TRACK_OGG},       {".mp3", USER_TRACK_QUICKTIME}, {".wav", USER_TRACK_WAV},
     {".wma", USER_TRACK_WMA},       {".wmv", USER_TRACK_WMA},       {".aac", USER_TRACK_QUICKTIME},
     {".m4a", USER_TRACK_QUICKTIME}, {".mov", USER_TRACK_QUICKTIME},
+#endif
 };
 
 void CUserTracksStuff::SetScanState(Int32 state)
@@ -97,7 +108,11 @@ static const char *UserFilesFolder()
     {
         const char *pFolder = InitUserDirectories();
 
+#ifdef PLATFORM_3DS
+        if (pFolder[0] != '\\' && pFolder[0] != '/' && !strchr(pFolder, ':'))
+#else
         if (pFolder[0] != '\\' && pFolder[0] != '/' && !(pFolder[0] && pFolder[1] == ':'))
+#endif
             strcpy(gUserFilesFolder, CFileMgr::GetRootDirectory());
         strncat(gUserFilesFolder, pFolder, sizeof(gUserFilesFolder) - strlen(gUserFilesFolder) - 1);
     }
@@ -178,6 +193,13 @@ void CUserTracksStuff::Func4f2fb0()
         gbStopScan = true;
         WaitForSingleObject(m_hThread, USER_TRACKS_SCAN_STOP_WAIT);
     }
+#ifdef PLATFORM_3DS
+    if (m_hThread)
+    {
+        CloseHandle(m_hThread);
+        m_hThread = NULL;
+    }
+#endif
     if (m_bTracksLoaded && m_pTrackInfo)
         CMemoryMgr::Free(m_pTrackInfo);
     unloadWmvcore();
@@ -190,6 +212,15 @@ void CUserTracksStuff::Func4f2fb0()
 bool CUserTracksStuff::InitializeUtrax()
 {
     UserFilesFolder();  // taken here, on the game's thread, before the stream thread reads it (see above)
+#ifdef PLATFORM_3DS
+    // Release prior track metadata before rescanning so empty folders clear stale counts cleanly.
+    if (m_pTrackInfo)
+    {
+        CMemoryMgr::Free(m_pTrackInfo);
+        m_pTrackInfo = NULL;
+    }
+    m_nNumTracks = 0;
+#endif
     m_bTracksLoaded = m_bInitialised = readSaUtraxDat();
     for (Int32 i = 0; i < NUM_USER_TRACK_TYPES; i++)
         m_bDecoderAvailable[i] = false;
@@ -376,6 +407,22 @@ bool CUserTracksStuff::IsShortcutFile(const char *pName)
 
 void CUserTracksStuff::CancelScan()
 {
+#ifdef PLATFORM_3DS
+    // Stop the scan thread cooperatively so open SD handles close cleanly before returning.
+    if (m_nScanState == USER_TRACKS_SCAN_RUNNING)
+    {
+        gbStopScan = true;
+        WaitForSingleObject(m_hThread, USER_TRACKS_SCAN_STOP_WAIT);
+    }
+    if (m_hThread)
+    {
+        CloseHandle(m_hThread);
+        m_hThread = NULL;
+    }
+    gbStopScan = false;
+    m_nScanState = USER_TRACKS_SCAN_IDLE;
+    return;
+#endif
     TerminateThread(m_hThread, 0);
     // (fix) nothing deleted when the user's folder isn't there: PC deleted the current folder's, the game's
     // (CFileMgr::SetDirMyDocuments)
@@ -619,6 +666,14 @@ bool CUserTracksStuff::startUtraxThread()
     {
     case USER_TRACKS_SCAN_IDLE:
         UserFilesFolder();  // taken here, on the game's thread, before the scan's thread reads it (see above)
+#ifdef PLATFORM_3DS
+        if (m_hThread)
+        {
+            CloseHandle(m_hThread);
+            m_hThread = NULL;
+        }
+        gbStopScan = false;
+#endif
         m_nScanState = USER_TRACKS_SCAN_RUNNING;
         m_hThread = CreateThread(NULL, 0, writeUtraxThread, this, 0, &m_ThreadID);
         return false;

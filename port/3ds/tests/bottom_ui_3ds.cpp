@@ -1273,6 +1273,15 @@ void CheckMenuDescriptionsAndWrap()
     CHECK(desc.hasContent && strcmp(desc.screenTitle, "") == 0);
     PortBottomDescribeMenuOption(PORT_MENU_ITEM_AUDIO_MUSIC_VOL, true, false, &desc);
     CHECK(strcmp(desc.screenTitle, "AUDIO") == 0);
+    PortBottomDescribeMenuOption(PORT_MENU_ITEM_AUDIO_USER_TRACKS, true, false, &desc);
+    CHECK(desc.hasContent && strcmp(desc.screenTitle, "AUDIO") == 0);
+    CHECK(strstr(desc.body, "OGG, MP3, or WAV") != NULL);
+    PortBottomDescribeMenuOption(PORT_MENU_ITEM_USER_PLAY_MODE, true, false, &desc);
+    CHECK(desc.hasContent && strcmp(desc.screenTitle, "USER TRACK OPTIONS") == 0);
+    PortBottomDescribeMenuOption(PORT_MENU_ITEM_USER_AUTO_SCAN, true, false, &desc);
+    CHECK(desc.hasContent && strcmp(desc.screenTitle, "USER TRACK OPTIONS") == 0);
+    PortBottomDescribeMenuOption(PORT_MENU_ITEM_USER_SCAN, true, false, &desc);
+    CHECK(desc.hasContent && strcmp(desc.screenTitle, "USER TRACK OPTIONS") == 0);
 
     // Word wrapping splits on word boundaries, honors newlines, and breaks long tokens safely.
     char lines[6][64];

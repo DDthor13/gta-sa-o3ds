@@ -10,13 +10,17 @@
 #include "threads_3ds.h"
 #include "win32_threads_3ds.h"
 
+#include <ctype.h>
+#include <dirent.h>
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string>
 #include <string.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
+#include <vector>
 
 #undef fopen
 #undef chdir
@@ -29,7 +33,7 @@ bool streamLegacy;
 // Enabled by default unless cleared by the read-order diagnostic step.
 bool streamReadOrder = true;
 
-enum HandleKind { HANDLE_FILE, HANDLE_THREAD, HANDLE_SEMAPHORE };
+enum HandleKind { HANDLE_FILE, HANDLE_THREAD, HANDLE_SEMAPHORE, HANDLE_FIND };
 
 // Equal priorities get no time slices
 const int MAIN_PRIORITY = 0x30;
@@ -152,6 +156,84 @@ struct SemaphoreHandle : NativeHandle {
         CondVar_Init(&available);
     }
 };
+
+struct FindHandle : NativeHandle {
+    std::string folder;
+    std::vector<std::string> names;
+    size_t next;
+
+    FindHandle() : NativeHandle(HANDLE_FIND), next(0) {}
+};
+
+bool NameBefore(const std::string &a, const std::string &b)
+{
+    int diff = strcasecmp(a.c_str(), b.c_str());
+    return diff ? diff < 0 : a < b;
+}
+
+void SortNames(std::vector<std::string> &names)
+{
+    // Shell sort avoids <algorithm>, which conflicts with the rand macro in gtasa_linux_compat.h.
+    for (size_t gap = names.size() / 2; gap > 0; gap /= 2) {
+        for (size_t i = gap; i < names.size(); i++) {
+            std::string key = names[i];
+            size_t j = i;
+            while (j >= gap && NameBefore(key, names[j - gap])) {
+                names[j] = names[j - gap];
+                j -= gap;
+            }
+            names[j] = key;
+        }
+    }
+}
+
+bool MatchWildcardNoCase(const char *pattern, const char *name)
+{
+    const char *star = NULL;
+    const char *afterStar = NULL;
+    while (*name) {
+        if (*pattern == '*') {
+            star = pattern++;
+            afterStar = name;
+        } else if (*pattern == '?' || tolower((unsigned char)*pattern) == tolower((unsigned char)*name)) {
+            pattern++;
+            name++;
+        } else if (star) {
+            pattern = star + 1;
+            name = ++afterStar;
+        } else {
+            return false;
+        }
+    }
+    while (*pattern == '*')
+        pattern++;
+    return *pattern == '\0';
+}
+
+DWORD AttributesOf(const std::string &path)
+{
+    struct stat info;
+    if (stat(path.c_str(), &info) != 0)
+        return INVALID_FILE_ATTRIBUTES;
+    return S_ISDIR(info.st_mode) ? FILE_ATTRIBUTE_DIRECTORY : FILE_ATTRIBUTE_NORMAL;
+}
+
+void FillFindData(const FindHandle *find, const std::string &name, LPWIN32_FIND_DATAA data)
+{
+    memset(data, 0, sizeof(*data));
+    std::string full = find->folder;
+    if (!full.empty() && full[full.size() - 1] != '/')
+        full += "/";
+    full += name;
+    struct stat info;
+    if (stat(full.c_str(), &info) == 0) {
+        data->dwFileAttributes = S_ISDIR(info.st_mode) ? FILE_ATTRIBUTE_DIRECTORY : FILE_ATTRIBUTE_NORMAL;
+        data->nFileSizeLow = (DWORD)info.st_size;
+    } else {
+        data->dwFileAttributes = FILE_ATTRIBUTE_NORMAL;
+    }
+    strncpy(data->cFileName, name.c_str(), MAX_PATH - 1);
+}
 
 DWORD FromErrno(int error)
 {
@@ -515,6 +597,106 @@ BOOL WINAPI MoveFileExA(LPCSTR from, LPCSTR to, DWORD flags)
         lastError = FromErrno(errno);
         return FALSE;
     }
+    return TRUE;
+}
+
+DWORD WINAPI GetFileAttributesA(LPCSTR name)
+{
+    if (!name || !name[0]) {
+        lastError = 2;
+        return INVALID_FILE_ATTRIBUTES;
+    }
+    DWORD attributes = AttributesOf(ResolvePath(name));
+    if (attributes == INVALID_FILE_ATTRIBUTES)
+        lastError = FromErrno(errno);
+    return attributes;
+}
+
+HANDLE WINAPI FindFirstFileA(LPCSTR pattern, LPWIN32_FIND_DATAA data)
+{
+    if (!pattern || !data) {
+        lastError = 87;
+        return INVALID_HANDLE_VALUE;
+    }
+    std::string text(pattern);
+    size_t slash = text.find_last_of("\\/");
+    std::string folder = slash == std::string::npos ? "." : text.substr(0, slash);
+    std::string mask = slash == std::string::npos ? text : text.substr(slash + 1);
+    while (folder.size() > 1 && (folder[folder.size() - 1] == '\\' || folder[folder.size() - 1] == '/')) {
+        // Preserve a device root slash such as sdmc:/.
+        if (folder[folder.size() - 2] == ':')
+            break;
+        folder.erase(folder.size() - 1);
+    }
+    if (mask == "*.*")
+        mask = "*";
+
+    std::string resolvedFolder = folder.empty() ? "/" : ResolvePath(folder.c_str());
+    DIR *dir = opendir(resolvedFolder.c_str());
+    if (!dir) {
+        lastError = FromErrno(errno);
+        return INVALID_HANDLE_VALUE;
+    }
+
+    FindHandle *find = new FindHandle;
+    find->folder = resolvedFolder;
+    while (struct dirent *entry = readdir(dir)) {
+        if (MatchWildcardNoCase(mask.c_str(), entry->d_name))
+            find->names.push_back(entry->d_name);
+    }
+    closedir(dir);
+
+    if (find->names.empty()) {
+        CloseHandle(find);
+        lastError = 2;
+        return INVALID_HANDLE_VALUE;
+    }
+    SortNames(find->names);
+    FillFindData(find, find->names[find->next++], data);
+    return find;
+}
+
+BOOL WINAPI FindNextFileA(HANDLE object, LPWIN32_FIND_DATAA data)
+{
+    if (!data) {
+        lastError = 87;
+        return FALSE;
+    }
+    FindHandle *find = static_cast<FindHandle *>(LiveHandle(object, HANDLE_FIND));
+    if (!find)
+        return FALSE;
+    if (find->next >= find->names.size()) {
+        ReleaseHandle(find);
+        lastError = 18;
+        return FALSE;
+    }
+    FillFindData(find, find->names[find->next++], data);
+    ReleaseHandle(find);
+    return TRUE;
+}
+
+BOOL WINAPI FindClose(HANDLE object)
+{
+    NativeHandle *found = NULL;
+    if (object && object != INVALID_HANDLE_VALUE) {
+        LightLock_Lock(&liveLock);
+        NativeHandle **link = &liveHandles;
+        while (*link) {
+            if (*link == object && (*link)->kind == HANDLE_FIND) {
+                found = *link;
+                *link = found->next;
+                found->next = NULL;
+                break;
+            }
+            link = &(*link)->next;
+        }
+        LightLock_Unlock(&liveLock);
+    }
+    if (!found) {
+        lastError = 6;
+        return FALSE;
+    }
+    ReleaseHandle(found);
     return TRUE;
 }
 

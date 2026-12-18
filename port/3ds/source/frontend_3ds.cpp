@@ -103,13 +103,25 @@ static const PortScreenOverride kScreenOverrides[] = {
       SCR_OPTIONS,
       1,
       {
-          {MENUOPT_SLIDER_MUSICVOLUME, "FEA_MUS", TI_OPTION, SCR_AUDIO, 0, 57, 90, {MENU_ALIGN_LEFT, 0}},
-          {MENUOPT_SLIDER_SFXVOLUME, "FEA_SFX", TI_OPTION, SCR_AUDIO, 0, 57, 120, {MENU_ALIGN_LEFT, 0}},
-          {MENUOPT_ONOFF_BASS, "FEA_BAS", TI_OPTION, SCR_AUDIO, 0, 57, 150, {MENU_ALIGN_LEFT, 0}},
-          {MENUOPT_AUTO_RETUNE, "FEA_ART", TI_OPTION, SCR_AUDIO, 0, 57, 180, {MENU_ALIGN_LEFT, 0}},
-          {MENUOPT_CHANNEL, "FEA_RSS", TI_OPTION, SCR_AUDIO, 0, 57, 216, {MENU_ALIGN_LEFT, 0}},
-          {MENUOPT_JUMP, "FET_DEF", TI_ENTER, SCR_DEFAULT_AUDIO, 0, 320, 338, {MENU_ALIGN_CENTRE, 0}},
-          {MENUOPT_BACK, "FEDS_TB", TI_ENTER, SCR_MAIN, 0, 320, 374, {MENU_ALIGN_CENTRE, 0}},
+          {MENUOPT_SLIDER_MUSICVOLUME, "FEA_MUS", TI_OPTION, SCR_AUDIO, 0, 57, 84, {MENU_ALIGN_LEFT, 0}},
+          {MENUOPT_SLIDER_SFXVOLUME, "FEA_SFX", TI_OPTION, SCR_AUDIO, 0, 57, 112, {MENU_ALIGN_LEFT, 0}},
+          {MENUOPT_ONOFF_BASS, "FEA_BAS", TI_OPTION, SCR_AUDIO, 0, 57, 140, {MENU_ALIGN_LEFT, 0}},
+          {MENUOPT_AUTO_RETUNE, "FEA_ART", TI_OPTION, SCR_AUDIO, 0, 57, 168, {MENU_ALIGN_LEFT, 0}},
+          {MENUOPT_JUMP, "FEA_TIT", TI_ENTER, SCR_AUDIO_MP3, 0, 57, 196, {MENU_ALIGN_LEFT, 0}},
+          {MENUOPT_CHANNEL, "FEA_RSS", TI_OPTION, SCR_AUDIO, 0, 57, 224, {MENU_ALIGN_LEFT, 0}},
+          {MENUOPT_JUMP, "FET_DEF", TI_ENTER, SCR_DEFAULT_AUDIO, 0, 320, 344, {MENU_ALIGN_CENTRE, 0}},
+          {MENUOPT_BACK, "FEDS_TB", TI_ENTER, SCR_MAIN, 0, 320, 378, {MENU_ALIGN_CENTRE, 0}},
+      }}},
+    {SCR_AUDIO_MP3,
+     {"FEA_TIT",
+      SCR_AUDIO,
+      4,
+      {
+          {MENU_SUBTITLE, "FEA_SUB", TI_STRING, 0, 0, 0, 0, {0, 0}},
+          {MENUOPT_PLAY_MODE, "FEA_MPM", TI_OPTION, SCR_AUDIO_MP3, 0, 57, 190, {MENU_ALIGN_LEFT, 0}},
+          {MENUOPT_ONOFF_MP3_MEDIA_SCAN, "FEA_AMS", TI_OPTION, SCR_AUDIO_MP3, 0, 57, 226, {MENU_ALIGN_LEFT, 0}},
+          {MENUOPT_SCAN, "FEA_SCN", TI_ENTER, SCR_AUDIO_MP3, 0, 57, 262, {MENU_ALIGN_LEFT, 0}},
+          {MENUOPT_BACK, "FEDS_TB", TI_ENTER, SCR_AUDIO, 0, 320, 356, {MENU_ALIGN_CENTRE, 0}},
       }}},
     {SCR_DISPLAY,
      {"3DS_DSH",
@@ -812,7 +824,7 @@ void PortFrontendInitScreens()
     aScreensPC[SCR_MAP].m_aEntries[0].m_nY = 390;
     aScreensPC[SCR_MISSIONPACKLIST].m_aEntries[1].m_nY = 140;
 
-    aScreensPC[SCR_DEFAULT_AUDIO].m_nParentOption = 5;
+    aScreensPC[SCR_DEFAULT_AUDIO].m_nParentOption = 6;
     aScreensPC[SCR_DEFAULT_CONTROLS].m_nParentOption = 2;
 
     aScreensPC[SCR_LANGUAGE].m_nParentScreen = SCR_OPTIONS;
@@ -1061,6 +1073,17 @@ bool PortFrontendDrawHelperText(CMenuManager *menu, char *passedHelper)
                 hint = "LEFT/RIGHT: ADJUST   B: BACK";
             else if (action == MENUOPT_JUMP || action == MENUOPT_BACK)
                 hint = "A: SELECT   B: BACK";
+            else
+                hint = "A/LEFT/RIGHT: TOGGLE   B: BACK";
+        }
+        else if (currentScreen == SCR_AUDIO_MP3)
+        {
+            if (action == MENUOPT_SCAN)
+                hint = "A: SCAN TRACKS   B: BACK";
+            else if (action == MENUOPT_BACK)
+                hint = "A: SELECT   B: BACK";
+            else if (action == MENUOPT_PLAY_MODE)
+                hint = "A/LEFT/RIGHT: PLAY MODE   B: BACK";
             else
                 hint = "A/LEFT/RIGHT: TOGGLE   B: BACK";
         }
@@ -1340,6 +1363,26 @@ char *PortFrontendGetScreenTitle(const char *titleKey)
         }
     }
     return TheText.Get(titleKey);
+}
+
+char *PortFrontendGetTextOverride(const char *textKey)
+{
+    if (!textKey)
+        return NULL;
+    // Replace PC-specific User Track prompts with New 3DS SD path and button instructions.
+    static const PortTextOverride kTextOverrides[] = {
+        {"FEA_SUB", "Put OGG, MP3, or WAV files in /3ds/gtasa/user/User Tracks/"},
+        {"FEA_SMP", "SCANNING USER TRACKS - PLEASE WAIT~n~~n~Press B to cancel"},
+    };
+    for (size_t i = 0; i < sizeof(kTextOverrides) / sizeof(kTextOverrides[0]); i++)
+    {
+        if (strcmp(textKey, kTextOverrides[i].key) == 0)
+        {
+            AsciiToGxtChar(kTextOverrides[i].label, gGxtString);
+            return gGxtString;
+        }
+    }
+    return NULL;
 }
 
 void PortFrontendSetEntryFont(Int8 screen, int8 textType, uint8 action)
@@ -1676,21 +1719,21 @@ void PortFrontendDrawSlider(CMenuManager *menu, const sMenuEntry &entry)
 
 void PortFrontendPrintRadioStationList(CMenuManager *menu)
 {
-    // Omit User Track Player icon on 3DS and center the 11 broadcast stations.
-    for (uint8 c = RS_CLASSIC_HIP_HOP; c < RS_MP3; c++)
+    // Center all 12 radio icons including User Track Player across the 640-wide canvas.
+    for (uint8 c = RS_CLASSIC_HIP_HOP; c < RS_OFF; c++)
     {
         if (menu->m_PrefsRadioStation != c)
         {
-            float centerX = 70.0f + (c - RS_CLASSIC_HIP_HOP) * 50.0f;
-            menu->FrontEndSprites[c].Draw(menu->StretchX(centerX - 17.0f), menu->StretchY(258.0f),
+            float centerX = 61.5f + (c - RS_CLASSIC_HIP_HOP) * 47.0f;
+            menu->FrontEndSprites[c].Draw(menu->StretchX(centerX - 17.0f), menu->StretchY(266.0f),
                                           menu->StretchX(34.0f), menu->StretchY(32.0f), CRGBA(255, 255, 255, 30));
         }
     }
-    if (menu->m_PrefsRadioStation >= RS_CLASSIC_HIP_HOP && menu->m_PrefsRadioStation < RS_MP3)
+    if (menu->m_PrefsRadioStation >= RS_CLASSIC_HIP_HOP && menu->m_PrefsRadioStation < RS_OFF)
     {
-        float centerX = 70.0f + (menu->m_PrefsRadioStation - RS_CLASSIC_HIP_HOP) * 50.0f;
-        menu->FrontEndSprites[menu->m_PrefsRadioStation].Draw(menu->StretchX(centerX - 26.0f), menu->StretchY(250.0f),
-                                                              menu->StretchX(52.0f), menu->StretchY(48.0f),
+        float centerX = 61.5f + (menu->m_PrefsRadioStation - RS_CLASSIC_HIP_HOP) * 47.0f;
+        menu->FrontEndSprites[menu->m_PrefsRadioStation].Draw(menu->StretchX(centerX - 25.0f), menu->StretchY(259.0f),
+                                                              menu->StretchX(50.0f), menu->StretchY(46.0f),
                                                               CRGBA(255, 255, 255, 255));
     }
 }

@@ -561,10 +561,6 @@ void CMenuManager::LoadSettings()
     {
         // what PC's LoadSettings did with gta_sa.set's settings
         CCamera::m_bUseMouse3rdPerson = m_ControlMethod == CONTROL_METHOD_MOUSE_KEYBOARD;
-#ifdef PLATFORM_3DS
-        if (m_PrefsRadioStation == RS_MP3)
-            m_PrefsRadioStation = RS_OFF;
-#endif
         CRenderer::SetLodDistanceScale(m_PrefsLOD);
         g_fx.SetFxQuality((FxQuality_e)Settings.fxQuality);
         gamma.setGamma(m_field3c / BRIGHTNESS_GAMMA_SCALE, true);

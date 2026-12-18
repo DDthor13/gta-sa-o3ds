@@ -12,6 +12,7 @@
 #include "updater_3ds.h"
 
 #include "Animation/CutsceneMgr.h"
+#include "Audio/AEUserRadioTrackManager.h"
 #include "Audio/AEVehicleAudioEntity.h"
 #include "Audio/AudioEngine.h"
 #include "Audio/PC/GameAudioEvents.h"
@@ -297,6 +298,7 @@ void SyncLiveInteractionFlags()
     }
     g_uiState.radioTunable = tunable;
     g_uiState.activeRadioStation = activeStation;
+    g_uiState.hasUserTracks = userTracksStuff.HasTracks();
     PortBottomSanitizeOverlay(g_uiState);
 }
 
@@ -321,6 +323,7 @@ PortBottomRenderFingerprint BuildRenderFingerprint(PortBottomUiView view, CPlaye
     fp.carriedWeaponMask = g_uiState.carriedWeaponMask;
     fp.activeWeaponSlot = g_uiState.activeWeaponSlot;
     fp.activeRadioStation = g_uiState.activeRadioStation;
+    fp.hasUserTracks = g_uiState.hasUserTracks;
 
     const PortBottomOverlayMode activeOverlay = PortBottomResolveOverlay(g_uiState);
     fp.overlayMode = (int)activeOverlay;
@@ -757,7 +760,7 @@ void HandleRadioCycle()
         g_radioTargetStation = AudioEngine.GetCurrentRadioStationID();
 
     int next = (int)g_radioTargetStation + 1;
-    if (next == RS_MP3)
+    if (next == RS_MP3 && !userTracksStuff.HasTracks())
         next = RS_OFF;
     if (next >= NUM_RADIO_STATIONS || next < RS_CLASSIC_HIP_HOP)
         next = RS_CLASSIC_HIP_HOP;
@@ -775,7 +778,7 @@ void HandleRadioSelect(int stationId)
     tVehicleAudioSettings *settings = CAEVehicleAudioEntity::StaticGetPlayerVehicleAudioSettingsForRadio();
     if (!settings || settings->RadioType != AE_RADIO)
         return;
-    if (stationId == RS_MP3 || !PortBottomIsValidRadioPickerStation(stationId))
+    if (!PortBottomIsValidRadioPickerStation(stationId, userTracksStuff.HasTracks()))
         return;
 
     g_radioTargetStation = (int8)stationId;
@@ -1765,7 +1768,7 @@ void DrawWeaponPickerOverlay(CPlayerPed *ped)
 void DrawRadioPickerOverlay()
 {
     PortBottomPickerLayout picker;
-    PortBottomBuildRadioPickerLayout(g_uiState.activeRadioStation, &picker);
+    PortBottomBuildRadioPickerLayout(g_uiState.activeRadioStation, g_uiState.hasUserTracks, &picker);
 
     DrawSolidRect(0, 0, PORT_BOTTOM_SCREEN_WIDTH, PORT_BOTTOM_SCREEN_HEIGHT, COL_BG_WARM_BLACK);
 
@@ -1796,32 +1799,35 @@ void DrawRadioPickerOverlay()
 
         const int textCx = (r.x0 + 6 + r.x1 - 2) / 2;
         const int maxTextW = (r.x1 - r.x0) - 10;
+        const int tileH = r.y1 - r.y0;
+        const bool compact = tileH <= 38;
         const CRGBA &nameCol = (stationId == RS_OFF && !active) ? COL_TEXT_MUTED : COL_TEXT_PRIMARY;
         const bool twoLine = info->line2 && info->line2[0] != '\0';
 
         if (!twoLine) {
             if (active) {
-                PrintPickerAscii(textCx, r.y0 + 8, PORT_PICKER_FONT_TILE_SX, PORT_PICKER_FONT_TILE_SY, FO_CENTRE,
-                                 nameCol, info->line1, maxTextW);
-                PrintPickerAscii(textCx, r.y0 + 27, PORT_PICKER_FONT_TILE_COMPACT_SX, PORT_PICKER_FONT_TILE_COMPACT_SY,
-                                 FO_CENTRE, COL_GOLD, (stationId == RS_OFF) ? "MUTED" : "ON AIR", maxTextW);
+                PrintPickerAscii(textCx, r.y0 + (compact ? 4 : 8), PORT_PICKER_FONT_TILE_SX, PORT_PICKER_FONT_TILE_SY,
+                                 FO_CENTRE, nameCol, info->line1, maxTextW);
+                PrintPickerAscii(textCx, r.y0 + (compact ? 21 : 27), PORT_PICKER_FONT_TILE_COMPACT_SX,
+                                 PORT_PICKER_FONT_TILE_COMPACT_SY, FO_CENTRE, COL_GOLD,
+                                 (stationId == RS_OFF) ? "MUTED" : "ON AIR", maxTextW);
             } else {
-                PrintPickerAscii(textCx, r.y0 + 16, PORT_PICKER_FONT_TILE_SX, PORT_PICKER_FONT_TILE_SY, FO_CENTRE,
-                                 nameCol, info->line1, maxTextW);
+                PrintPickerAscii(textCx, r.y0 + (compact ? 11 : 16), PORT_PICKER_FONT_TILE_SX, PORT_PICKER_FONT_TILE_SY,
+                                 FO_CENTRE, nameCol, info->line1, maxTextW);
             }
         } else {
             if (active) {
-                PrintPickerAscii(textCx, r.y0 + 4, PORT_PICKER_FONT_CLOSE_SX, PORT_PICKER_FONT_CLOSE_SY, FO_CENTRE,
-                                 nameCol, info->line1, maxTextW);
-                PrintPickerAscii(textCx, r.y0 + 16, PORT_PICKER_FONT_CLOSE_SX, PORT_PICKER_FONT_CLOSE_SY, FO_CENTRE,
-                                 nameCol, info->line2, maxTextW);
-                PrintPickerAscii(textCx, r.y0 + 30, PORT_PICKER_FONT_TILE_COMPACT_SX, PORT_PICKER_FONT_TILE_COMPACT_SY,
-                                 FO_CENTRE, COL_GOLD, "ON AIR", maxTextW);
+                PrintPickerAscii(textCx, r.y0 + (compact ? 2 : 4), PORT_PICKER_FONT_CLOSE_SX, PORT_PICKER_FONT_CLOSE_SY,
+                                 FO_CENTRE, nameCol, info->line1, maxTextW);
+                PrintPickerAscii(textCx, r.y0 + (compact ? 13 : 16), PORT_PICKER_FONT_CLOSE_SX,
+                                 PORT_PICKER_FONT_CLOSE_SY, FO_CENTRE, nameCol, info->line2, maxTextW);
+                PrintPickerAscii(textCx, r.y0 + (compact ? 24 : 30), PORT_PICKER_FONT_TILE_COMPACT_SX,
+                                 PORT_PICKER_FONT_TILE_COMPACT_SY, FO_CENTRE, COL_GOLD, "ON AIR", maxTextW);
             } else {
-                PrintPickerAscii(textCx, r.y0 + 9, PORT_PICKER_FONT_CLOSE_SX, PORT_PICKER_FONT_CLOSE_SY, FO_CENTRE,
-                                 nameCol, info->line1, maxTextW);
-                PrintPickerAscii(textCx, r.y0 + 23, PORT_PICKER_FONT_CLOSE_SX, PORT_PICKER_FONT_CLOSE_SY, FO_CENTRE,
-                                 nameCol, info->line2, maxTextW);
+                PrintPickerAscii(textCx, r.y0 + (compact ? 6 : 9), PORT_PICKER_FONT_CLOSE_SX, PORT_PICKER_FONT_CLOSE_SY,
+                                 FO_CENTRE, nameCol, info->line1, maxTextW);
+                PrintPickerAscii(textCx, r.y0 + (compact ? 19 : 23), PORT_PICKER_FONT_CLOSE_SX,
+                                 PORT_PICKER_FONT_CLOSE_SY, FO_CENTRE, nameCol, info->line2, maxTextW);
             }
         }
     }
@@ -2227,6 +2233,12 @@ PortBottomMenuItemId ResolveActiveMenuItem(const char **outFallbackScreen)
         return PORT_MENU_ITEM_AUDIO_AUTO_TUNE;
     case MENUOPT_CHANNEL:
         return PORT_MENU_ITEM_AUDIO_RADIO_STATION;
+    case MENUOPT_PLAY_MODE:
+        return PORT_MENU_ITEM_USER_PLAY_MODE;
+    case MENUOPT_ONOFF_MP3_MEDIA_SCAN:
+        return PORT_MENU_ITEM_USER_AUTO_SCAN;
+    case MENUOPT_SCAN:
+        return PORT_MENU_ITEM_USER_SCAN;
     case MENUOPT_CHOOSE_NEWGAME:
         return PORT_MENU_ITEM_GAME_NEW;
     case MENUOPT_JUMP_CONTROLS_FOOT:
@@ -2293,6 +2305,8 @@ PortBottomMenuItemId ResolveActiveMenuItem(const char **outFallbackScreen)
             if (target == SCR_DEFAULT_GRAPHICS)
                 return PORT_MENU_ITEM_GRAPHICS_DEFAULTS;
         } else if (screen == SCR_AUDIO) {
+            if (target == SCR_AUDIO_MP3)
+                return PORT_MENU_ITEM_AUDIO_USER_TRACKS;
             if (target == SCR_DEFAULT_AUDIO)
                 return PORT_MENU_ITEM_AUDIO_DEFAULTS;
         } else if (screen == SCR_CONTROLLER_CONFIG_PC) {

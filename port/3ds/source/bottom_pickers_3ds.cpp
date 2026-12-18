@@ -19,8 +19,10 @@ const int RADIO_COLS = 3;
 const int RADIO_ROWS = 4;
 const int RADIO_TILE_W = 100;
 const int RADIO_TILE_H = 46;
+const int RADIO_USER_TILE_H = 37;
+const int RADIO_USER_OFF_H = 36;
 
-const PortBottomRadioStationInfo kRadioStations[PORT_BOTTOM_RADIO_TILE_COUNT] = {
+const PortBottomRadioStationInfo kRadioStations[PORT_BOTTOM_RADIO_TILE_COUNT_WITH_USER] = {
     {1, "PLAYBACK FM", "PLAYBACK FM", "", 214, 72, 56},
     {2, "K-ROSE", "K-ROSE", "", 218, 152, 54},
     {3, "K-DST", "K-DST", "", 224, 118, 42},
@@ -32,6 +34,7 @@ const PortBottomRadioStationInfo kRadioStations[PORT_BOTTOM_RADIO_TILE_COUNT] = 
     {9, "K-JAH WEST", "K-JAH WEST", "", 176, 196, 52},
     {10, "MASTER SOUNDS 98.3", "MASTER", "SOUNDS", 54, 174, 148},
     {11, "WCTR TALK", "WCTR", "", 118, 158, 216},
+    {12, "USER TRACK PLAYER", "USER", "TRACKS", 232, 194, 72},
     {13, "RADIO OFF", "RADIO OFF", "", 110, 108, 102}
 };
 
@@ -120,7 +123,7 @@ void PortBottomBuildWeaponPickerLayout(uint16_t carriedSlotMask, int activeSlot,
     }
 }
 
-void PortBottomBuildRadioPickerLayout(int currentStation, PortBottomPickerLayout *out)
+void PortBottomBuildRadioPickerLayout(int currentStation, bool hasUserTracks, PortBottomPickerLayout *out)
 {
     if (!out)
         return;
@@ -129,25 +132,60 @@ void PortBottomBuildRadioPickerLayout(int currentStation, PortBottomPickerLayout
 
     const int bodyH = out->bodyRect.y1 - out->bodyRect.y0;
     const int totalW = RADIO_COLS * RADIO_TILE_W + (RADIO_COLS - 1) * PICKER_TILE_GAP;
-    const int totalH = RADIO_ROWS * RADIO_TILE_H + (RADIO_ROWS - 1) * PICKER_TILE_GAP;
     const int startX = (PORT_BOTTOM_SCREEN_WIDTH - totalW) / 2;
+
+    if (!hasUserTracks) {
+        const int totalH = RADIO_ROWS * RADIO_TILE_H + (RADIO_ROWS - 1) * PICKER_TILE_GAP;
+        const int startY = out->bodyRect.y0 + (bodyH - totalH) / 2;
+
+        out->cols = RADIO_COLS;
+        out->rows = RADIO_ROWS;
+        out->tileCount = PORT_BOTTOM_RADIO_TILE_COUNT;
+        int outIdx = 0;
+        for (int i = 0; i < PORT_BOTTOM_RADIO_TILE_COUNT_WITH_USER; i++) {
+            if (kRadioStations[i].stationId == PORT_RADIO_STATION_MP3)
+                continue;
+            const int r = outIdx / RADIO_COLS;
+            const int c = outIdx % RADIO_COLS;
+            const int x0 = startX + c * (RADIO_TILE_W + PICKER_TILE_GAP);
+            const int y0 = startY + r * (RADIO_TILE_H + PICKER_TILE_GAP);
+            PortBottomPickerTile &tile = out->tiles[outIdx++];
+            tile.rect = MakePickerRect(x0, y0, x0 + RADIO_TILE_W, y0 + RADIO_TILE_H);
+            tile.value = kRadioStations[i].stationId;
+            tile.active = (tile.value == currentStation);
+            tile.row = r;
+            tile.col = c;
+        }
+        return;
+    }
+
+    // Place 12 stations in four rows and span Radio Off across the fifth row.
+    const int stationRowsH = RADIO_ROWS * RADIO_USER_TILE_H + (RADIO_ROWS - 1) * PICKER_TILE_GAP;
+    const int totalH = stationRowsH + PICKER_TILE_GAP + RADIO_USER_OFF_H;
     const int startY = out->bodyRect.y0 + (bodyH - totalH) / 2;
 
     out->cols = RADIO_COLS;
-    out->rows = RADIO_ROWS;
-    out->tileCount = PORT_BOTTOM_RADIO_TILE_COUNT;
+    out->rows = RADIO_ROWS + 1;
+    out->tileCount = PORT_BOTTOM_RADIO_TILE_COUNT_WITH_USER;
     for (int i = 0; i < PORT_BOTTOM_RADIO_TILE_COUNT; i++) {
         const int r = i / RADIO_COLS;
         const int c = i % RADIO_COLS;
         const int x0 = startX + c * (RADIO_TILE_W + PICKER_TILE_GAP);
-        const int y0 = startY + r * (RADIO_TILE_H + PICKER_TILE_GAP);
+        const int y0 = startY + r * (RADIO_USER_TILE_H + PICKER_TILE_GAP);
         PortBottomPickerTile &tile = out->tiles[i];
-        tile.rect = MakePickerRect(x0, y0, x0 + RADIO_TILE_W, y0 + RADIO_TILE_H);
+        tile.rect = MakePickerRect(x0, y0, x0 + RADIO_TILE_W, y0 + RADIO_USER_TILE_H);
         tile.value = kRadioStations[i].stationId;
         tile.active = (tile.value == currentStation);
         tile.row = r;
         tile.col = c;
     }
+    const int offY0 = startY + stationRowsH + PICKER_TILE_GAP;
+    PortBottomPickerTile &offTile = out->tiles[PORT_BOTTOM_RADIO_TILE_COUNT];
+    offTile.rect = MakePickerRect(startX, offY0, startX + totalW, offY0 + RADIO_USER_OFF_H);
+    offTile.value = PORT_RADIO_STATION_OFF;
+    offTile.active = (currentStation == PORT_RADIO_STATION_OFF);
+    offTile.row = RADIO_ROWS;
+    offTile.col = 0;
 }
 
 PortBottomPickerHitKind PortBottomHitTestPicker(const PortBottomPickerLayout &layout, int x, int y, int *outValue)
@@ -170,17 +208,17 @@ PortBottomPickerHitKind PortBottomHitTestPicker(const PortBottomPickerLayout &la
     return PORT_BOTTOM_PICKER_HIT_NONE;
 }
 
-bool PortBottomIsValidRadioPickerStation(int stationId)
+bool PortBottomIsValidRadioPickerStation(int stationId, bool hasUserTracks)
 {
     if (stationId == PORT_RADIO_STATION_MP3)
-        return false;
+        return hasUserTracks;
     return (stationId >= PORT_RADIO_STATION_FIRST && stationId <= PORT_RADIO_STATION_LAST_BROADCAST) ||
            stationId == PORT_RADIO_STATION_OFF;
 }
 
 const PortBottomRadioStationInfo *PortBottomGetRadioStationInfo(int stationId)
 {
-    for (int i = 0; i < PORT_BOTTOM_RADIO_TILE_COUNT; i++) {
+    for (int i = 0; i < PORT_BOTTOM_RADIO_TILE_COUNT_WITH_USER; i++) {
         if (kRadioStations[i].stationId == stationId)
             return &kRadioStations[i];
     }

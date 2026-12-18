@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(gtasa-3ds-host-tests CXX)
+project(gtasa-3ds-host-tests C CXX)
 
 enable_testing()
 # GCC rejects bare __stdcall outside i386 host targets
@@ -504,3 +504,17 @@ add_executable(gyro_3ds_test gyro_3ds.cpp ../source/gyro_3ds.cpp)
 set_property(TARGET gyro_3ds_test PROPERTY CXX_STANDARD 98)
 target_include_directories(gyro_3ds_test PRIVATE ../include)
 add_test(NAME gyro_3ds COMMAND gyro_3ds_test)
+
+# Verify User Track Player MP3 (dr_mp3) and WAV decoders (mono/stereo, chunks, seek, duration)
+add_executable(usertracks_3ds_test
+  usertracks_3ds.cpp
+  ../source/usertracks_mp3_3ds.cpp
+  ../source/dr_mp3_impl.c
+  ../../../src/Game/Audio/AEWaveDecoder.cpp
+  ../../../src/Game/Audio/AEStreamingDecoder.cpp)
+target_compile_features(usertracks_3ds_test PRIVATE cxx_std_98)
+target_compile_definitions(usertracks_3ds_test PRIVATE PLATFORM_3DS PLATFORM_LINUX GTASA_3DS_HOST_TEST=1 NOASM __int64=long\ long)
+target_compile_options(usertracks_3ds_test PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-Wno-ignored-attributes>)
+target_include_directories(usertracks_3ds_test PRIVATE ../include ../../linux/include ../../../src/Game
+                           ../../../src/RenderWare/include ../../../thirdparty/dr_mp3)
+add_test(NAME usertracks_3ds COMMAND usertracks_3ds_test)

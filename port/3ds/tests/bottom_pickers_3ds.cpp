@@ -135,18 +135,24 @@ void CheckAdaptiveWeaponPickerGrids()
     }
 }
 
-void CheckRadioPickerGridAndMp3Exclusion()
+void CheckRadioPickerGridAndUserTrackModes()
 {
-    CHECK(!PortBottomIsValidRadioPickerStation(0));
-    CHECK(!PortBottomIsValidRadioPickerStation(PORT_RADIO_STATION_MP3));
-    CHECK(!PortBottomIsValidRadioPickerStation(14));
+    CHECK(!PortBottomIsValidRadioPickerStation(0, false));
+    CHECK(!PortBottomIsValidRadioPickerStation(0, true));
+    CHECK(!PortBottomIsValidRadioPickerStation(PORT_RADIO_STATION_MP3, false));
+    CHECK(PortBottomIsValidRadioPickerStation(PORT_RADIO_STATION_MP3, true));
+    CHECK(!PortBottomIsValidRadioPickerStation(14, false));
+    CHECK(!PortBottomIsValidRadioPickerStation(14, true));
     CHECK(PortBottomGetRadioStationInfo(0) == NULL);
-    CHECK(PortBottomGetRadioStationInfo(PORT_RADIO_STATION_MP3) == NULL);
+    const PortBottomRadioStationInfo *mp3Info = PortBottomGetRadioStationInfo(PORT_RADIO_STATION_MP3);
+    CHECK(mp3Info != NULL && mp3Info->stationId == PORT_RADIO_STATION_MP3);
+    CHECK(mp3Info != NULL && strcmp(mp3Info->fullName, "USER TRACK PLAYER") == 0);
 
+    // Without custom tracks, keep the compact 3x4 12-tile layout excluding RS_MP3.
     const int expectedStations[PORT_BOTTOM_RADIO_TILE_COUNT] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13};
     for (int si = 0; si < PORT_BOTTOM_RADIO_TILE_COUNT; si++) {
         const int station = expectedStations[si];
-        CHECK(PortBottomIsValidRadioPickerStation(station));
+        CHECK(PortBottomIsValidRadioPickerStation(station, false));
         const PortBottomRadioStationInfo *info = PortBottomGetRadioStationInfo(station);
         CHECK(info != NULL);
         CHECK(info->stationId == station);
@@ -155,7 +161,7 @@ void CheckRadioPickerGridAndMp3Exclusion()
         CHECK(info->line2 != NULL);
 
         PortBottomPickerLayout layout;
-        PortBottomBuildRadioPickerLayout(station, &layout);
+        PortBottomBuildRadioPickerLayout(station, false, &layout);
         CHECK(layout.mode == PORT_BOTTOM_OVERLAY_RADIO);
         CHECK(RectEquals(layout.headerRect, 0, 0, 320, 26));
         CHECK(RectEquals(layout.closeRect, 256, 3, 314, 23));
@@ -195,6 +201,67 @@ void CheckRadioPickerGridAndMp3Exclusion()
               PORT_BOTTOM_PICKER_HIT_NONE);
         CHECK(gapVal == -1);
     }
+
+    // With custom tracks present, expose 12 music tiles plus a full-width Radio Off bar.
+    const int expectedWithUser[PORT_BOTTOM_RADIO_TILE_COUNT_WITH_USER] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13};
+    for (int si = 0; si < PORT_BOTTOM_RADIO_TILE_COUNT_WITH_USER; si++) {
+        const int station = expectedWithUser[si];
+        CHECK(PortBottomIsValidRadioPickerStation(station, true));
+        PortBottomPickerLayout layout;
+        PortBottomBuildRadioPickerLayout(station, true, &layout);
+        CHECK(layout.mode == PORT_BOTTOM_OVERLAY_RADIO);
+        CHECK(layout.cols == 3 && layout.rows == 5);
+        CHECK(layout.tileCount == 13);
+
+        int activeCount = 0;
+        for (int i = 0; i < layout.tileCount; i++) {
+            const PortBottomPickerTile &t = layout.tiles[i];
+            CHECK(t.value == expectedWithUser[i]);
+            CHECK(RectContainsRect(layout.bodyRect, t.rect));
+            CHECK(!RectsOverlap(t.rect, layout.headerRect));
+            if (i < 12) {
+                CHECK(t.rect.x1 - t.rect.x0 == 100);
+                CHECK(t.rect.y1 - t.rect.y0 == 37);
+            } else {
+                CHECK(t.rect.x1 - t.rect.x0 == 308);
+                CHECK(t.rect.y1 - t.rect.y0 == 36);
+            }
+            if (t.active) {
+                activeCount++;
+                CHECK(t.value == station);
+            }
+            for (int j = i + 1; j < layout.tileCount; j++)
+                CHECK(!RectsOverlap(t.rect, layout.tiles[j].rect));
+
+            int hitVal = -1;
+            CHECK(PortBottomHitTestPicker(layout, (t.rect.x0 + t.rect.x1) / 2, (t.rect.y0 + t.rect.y1) / 2, &hitVal) ==
+                  PORT_BOTTOM_PICKER_HIT_TILE);
+            CHECK(hitVal == t.value);
+        }
+        CHECK(activeCount == 1);
+    }
+
+    // Touch-selecting User Track Player succeeds when hasUserTracks is enabled.
+    PortBottomUiState state;
+    PortBottomStateInit(state, true);
+    state.gameplayStarted = true;
+    state.inGameplayScene = true;
+    state.radioTunable = true;
+    state.hasUserTracks = true;
+    PortBottomStateSetScreenMode(state, PORT_BOTTOM_MODE_FULL_MAP);
+    CHECK(PortBottomApplyStateAction(state, PORT_BOTTOM_ACT_OPEN_RADIO_PICKER));
+    PortBottomPickerLayout activeLayout;
+    CHECK(PortBottomBuildActivePickerLayout(state, &activeLayout));
+    CHECK(activeLayout.tileCount == 13);
+    const PortBottomRect &mp3Tile = activeLayout.tiles[11].rect;
+    CHECK(activeLayout.tiles[11].value == PORT_RADIO_STATION_MP3);
+    PortBottomTouchDown(state, (mp3Tile.x0 + mp3Tile.x1) / 2, (mp3Tile.y0 + mp3Tile.y1) / 2, 0.0f, 1.0f);
+    CHECK(PortBottomTouchUp(state, (mp3Tile.x0 + mp3Tile.x1) / 2, (mp3Tile.y0 + mp3Tile.y1) / 2) ==
+          PORT_BOTTOM_ACT_SELECT_RADIO_STATION);
+    CHECK(state.pendingSelectionValue == PORT_RADIO_STATION_MP3);
+    CHECK(PortBottomApplyStateAction(state, PORT_BOTTOM_ACT_SELECT_RADIO_STATION));
+    CHECK(state.activeRadioStation == PORT_RADIO_STATION_MP3);
+    CHECK(state.overlayMode == PORT_BOTTOM_OVERLAY_NONE);
 }
 
 void CheckEmptyAndIdleUnobtrusiveness()
@@ -590,6 +657,11 @@ void CheckFingerprintAndThrottleWakeup()
     CHECK(PortBottomShouldRender(throttle, false, fp));
     CHECK(!PortBottomShouldRender(throttle, false, fp));
 
+    fp.hasUserTracks = true;
+    CHECK(PortBottomShouldRender(throttle, false, fp));
+    CHECK(PortBottomShouldRender(throttle, false, fp));
+    CHECK(!PortBottomShouldRender(throttle, false, fp));
+
     // Closing drawer wakes immediately back to map rendering.
     fp.overlayMode = PORT_BOTTOM_OVERLAY_NONE;
     CHECK(PortBottomShouldRender(throttle, false, fp));
@@ -602,7 +674,7 @@ void CheckFingerprintAndThrottleWakeup()
 int main()
 {
     CheckAdaptiveWeaponPickerGrids();
-    CheckRadioPickerGridAndMp3Exclusion();
+    CheckRadioPickerGridAndUserTrackModes();
     CheckEmptyAndIdleUnobtrusiveness();
     CheckAutoDismissTransitions();
     CheckTouchFlowsAndMapIsolation();

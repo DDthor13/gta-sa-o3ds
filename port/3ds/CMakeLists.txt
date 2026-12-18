@@ -53,7 +53,7 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 set(GTASA_RW_INCLUDE "${ROOT}/src/RenderWare/include")
 include(${ROOT}/port/linux/platform-units.cmake)
-list(REMOVE_ITEM GTASA_PLATFORM_UNITS ${GTASA_AUDIO_DEVICE_UNITS})
+list(REMOVE_ITEM GTASA_PLATFORM_UNITS ${GTASA_AUDIO_DEVICE_UNITS} src/Game/Audio/AEUserRadioTrackManager.cpp)
 
 file(GLOB_RECURSE GAME_SOURCES RELATIVE ${ROOT} CONFIGURE_DEPENDS ${ROOT}/src/Game/*.cpp ${ROOT}/src/Game/*.c)
 list(REMOVE_ITEM GAME_SOURCES src/Game/win/PadDevices.cpp)
@@ -197,6 +197,10 @@ target_link_libraries(gtasa_vorbis PRIVATE gtasa_3ds_flags)
 target_include_directories(gtasa_vorbis PRIVATE ${VORBIS_DIR}/lib)
 target_compile_definitions(gtasa_vorbis PRIVATE HAVE_ALLOCA_H)
 
+add_library(gtasa_mp3 OBJECT source/dr_mp3_impl.c)
+target_link_libraries(gtasa_mp3 PRIVATE gtasa_3ds_flags)
+target_include_directories(gtasa_mp3 PRIVATE ${ROOT}/thirdparty/dr_mp3)
+
 # Unified shader binary entries:
 # - 0: Im2D, 1: world, 2: kept grass, 3: world_apart, 4: world_short, 5: per-fragment ped lighting
 set(SHADER_SOURCES
@@ -289,7 +293,7 @@ set(PLATFORM_GAME_SOURCES
   source/car_pipe_3ds.cpp
   ${LINUX_PORT}/platform/aliases.cpp
   ${LINUX_PORT}/platform/settings.cpp
-  ${LINUX_PORT}/stubs/usertracks_null.cpp)
+  source/usertracks_mp3_3ds.cpp)
 if(GTASA_3DS_TEST_HARNESS)
   list(APPEND PLATFORM_GAME_SOURCES
     source/test_harness_3ds.cpp
@@ -353,7 +357,7 @@ add_library(gtasa_platform OBJECT
 target_link_libraries(gtasa_platform PRIVATE gtasa_3ds_flags)
 target_include_directories(gtasa_platform PRIVATE ${ROOT}/src/Game ${ROOT}/src/RenderWare ${LINUX_PORT}
                            ${CMAKE_CURRENT_BINARY_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/texcache
-                           ${ROOT}/thirdparty/rg_etc1)
+                           ${ROOT}/thirdparty/rg_etc1 ${ROOT}/thirdparty/dr_mp3)
 add_dependencies(gtasa_platform gtasa_3ds_shaders gtasa_3ds_skin_shaders gtasa_3ds_opendsp)
 # Custom title artwork options stamp custom branding into the build metadata header.
 set(GTASA_GAME_DATA_DIR "" CACHE PATH "PC 1.0 game data folder for custom CIA icon, banner, and audio extraction")
@@ -411,6 +415,7 @@ add_executable(gtasa-3ds-link
   $<TARGET_OBJECTS:gtasa_thirdparty>
   $<TARGET_OBJECTS:gtasa_ogg>
   $<TARGET_OBJECTS:gtasa_vorbis>
+  $<TARGET_OBJECTS:gtasa_mp3>
   $<TARGET_OBJECTS:gtasa_platform>
   $<TARGET_OBJECTS:gtasa_texcache>
   $<TARGET_OBJECTS:gtasa_3ds_shaders>

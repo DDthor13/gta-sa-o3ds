@@ -12,6 +12,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <string>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 #include <vector>
@@ -603,6 +604,78 @@ void BufferedFileSeekAndTell()
     unlink(path);
 }
 
+void FindFilesAndAttributes()
+{
+    char dirPath[128];
+    snprintf(dirPath, sizeof(dirPath), "/tmp/gtasa-3ds-find-%ld", (long)getpid());
+    CHECK(mkdir(dirPath, 0755) == 0);
+    std::string subDir = std::string(dirPath) + "/SubAlbum";
+    CHECK(mkdir(subDir.c_str(), 0755) == 0);
+
+    const char *files[] = {"zeta.OGG", "Alpha.mp3", "beta.wav", "ignore.txt"};
+    for (int i = 0; i < 4; i++) {
+        std::string p = std::string(dirPath) + "/" + files[i];
+        FILE *f = fopen(p.c_str(), "wb");
+        CHECK(f != NULL);
+        if (f) {
+            fwrite("abc", 1, 3, f);
+            fclose(f);
+        }
+    }
+
+    CHECK(GetFileAttributesA(dirPath) == FILE_ATTRIBUTE_DIRECTORY);
+    CHECK(GetFileAttributesA(subDir.c_str()) == FILE_ATTRIBUTE_DIRECTORY);
+    CHECK(GetFileAttributesA((std::string(dirPath) + "/Alpha.mp3").c_str()) == FILE_ATTRIBUTE_NORMAL);
+    CHECK(GetFileAttributesA((std::string(dirPath) + "/missing.mp3").c_str()) == INVALID_FILE_ATTRIBUTES);
+
+    // Match the double-backslash pattern produced by AEUserRadioTrackManager::writeSaUtraxDat.
+    std::string allPattern = std::string(dirPath) + "\\\\*.*";
+    WIN32_FIND_DATAA data;
+    HANDLE h = FindFirstFileA(allPattern.c_str(), &data);
+    CHECK(h != INVALID_HANDLE_VALUE);
+    std::vector<std::string> found;
+    bool sawSubDir = false;
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            if (data.cFileName[0] == '.')
+                continue;
+            found.push_back(data.cFileName);
+            if (strcmp(data.cFileName, "SubAlbum") == 0)
+                sawSubDir = (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+        } while (FindNextFileA(h, &data));
+        CHECK(FindClose(h));
+        CHECK(!FindClose(h));
+    }
+    CHECK(sawSubDir);
+    CHECK(found.size() == 5);
+    if (found.size() == 5) {
+        CHECK(found[0] == "Alpha.mp3");
+        CHECK(found[1] == "beta.wav");
+        CHECK(found[2] == "ignore.txt");
+        CHECK(found[3] == "SubAlbum");
+        CHECK(found[4] == "zeta.OGG");
+    }
+
+    // Wildcard matching is case-insensitive and handles non-matching masks cleanly.
+    std::string mp3Pattern = std::string(dirPath) + "\\*.MP3";
+    h = FindFirstFileA(mp3Pattern.c_str(), &data);
+    CHECK(h != INVALID_HANDLE_VALUE);
+    if (h != INVALID_HANDLE_VALUE) {
+        CHECK(strcmp(data.cFileName, "Alpha.mp3") == 0);
+        CHECK((data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0);
+        CHECK(data.nFileSizeLow == 3);
+        CHECK(!FindNextFileA(h, &data));
+        CHECK(FindClose(h));
+    }
+    CHECK(FindFirstFileA((std::string(dirPath) + "\\*.flac").c_str(), &data) == INVALID_HANDLE_VALUE);
+    CHECK(FindFirstFileA((std::string(dirPath) + "/missing/*.*").c_str(), &data) == INVALID_HANDLE_VALUE);
+
+    for (int i = 0; i < 4; i++)
+        unlink((std::string(dirPath) + "/" + files[i]).c_str());
+    rmdir(subDir.c_str());
+    rmdir(dirPath);
+}
+
 }  // namespace
 
 int main()
@@ -614,6 +687,7 @@ int main()
     Placed();
     PlacedFallback();
     BufferedFileSeekAndTell();
+    FindFilesAndAttributes();
     if (failures) {
         printf("%d failure(s)\n", failures);
         return 1;

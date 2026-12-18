@@ -3,6 +3,7 @@
 #include "AEDataStream.h"
 #include "AEVorbisDecoder.h"
 #ifdef PLATFORM_3DS
+#include <stdint.h>
 #include "memory_3ds.h"
 #endif
 
@@ -49,6 +50,31 @@ long CAEVorbisDecoder::FillBuffer(void *pBuffer, unsigned long size)
 {
 #ifdef PLATFORM_3DS
     PortMemoryDecoderScope memoryScope;
+    if (m_pInfo && m_pInfo->channels == 1)
+    {
+        unsigned long monoBytes = (size & ~3ul) / 2;
+        int bitstream = -1;
+        unsigned long total = 0;
+
+        while (total < monoBytes)
+        {
+            long read = ov_read(m_pOggFile, (char *)pBuffer + total, monoBytes - total, 0, 2, 1, &bitstream);
+
+            if (read <= 0)
+                break;
+            total += read;
+        }
+        unsigned long samples = total / 2;
+        int16_t *out = (int16_t *)pBuffer;
+        // Expand mono Vorbis samples into stereo pairs for the streaming channel buffer.
+        for (unsigned long i = samples; i > 0; i--)
+        {
+            int16_t sample = out[i - 1];
+            out[(i - 1) * 2] = sample;
+            out[(i - 1) * 2 + 1] = sample;
+        }
+        return samples * 4;
+    }
 #endif
     int bitstream = -1;
     unsigned long total = 0;
@@ -76,7 +102,16 @@ bool CAEVorbisDecoder::Initialise()
     {
         m_pInfo = ov_info(m_pOggFile, -1);
         m_bInitialised = true;
+#ifdef PLATFORM_3DS
+        if (m_bCheckLength && (!m_pInfo || m_pInfo->rate <= 0 || m_pInfo->channels < 1 || m_pInfo->channels > 2))
+        {
+            bResult = false;
+            m_bInitialised = false;
+        }
+        else if (m_bCheckLength && GetStreamLengthMs() < MIN_STREAM_LENGTH_MS)
+#else
         if (m_bCheckLength && GetStreamLengthMs() < MIN_STREAM_LENGTH_MS)
+#endif
         {
             bResult = false;
             m_bInitialised = false;
