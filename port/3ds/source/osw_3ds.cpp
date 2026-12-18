@@ -1261,9 +1261,10 @@ int main(int argc, char **argv)
     PortPlayerCacheFlush();
     // Remove test fixture lights from the scene before world teardown.
     PortTestHarnessShutdown();
-    AudioEngine.Shutdown();
+    // Destroy world entities before shutting down audio so vehicle radio teardown stays valid.
     if (gGameState == GS_PLAYING_GAME)
         CGame::Shutdown();
+    AudioEngine.Shutdown();
     RsEventHandler(rsRWTERMINATE, NULL);
     RsEventHandler(rsTERMINATE, NULL);
     PortGpuReleaseShutdown();

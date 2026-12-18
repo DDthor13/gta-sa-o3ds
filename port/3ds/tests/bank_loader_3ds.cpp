@@ -55,6 +55,9 @@ int gMallocFailCalls = 0;
 
 // Configurable CdStream stub tracking active reads and injecting failures.
 int gCdReadCalls = 0;
+int gCdSyncCalls = 0;
+int gCdSyncLastChannel = -1;
+int gCdFreeWhilePending = 0;
 int gCdNullBufferCalls = 0;
 int gCdFailCountdown = 0;
 bool gCdBusyOnFail = false;
@@ -77,6 +80,9 @@ void ResetStubs()
     gMallocCalls = 0;
     gMallocFailCalls = 0;
     gCdReadCalls = 0;
+    gCdSyncCalls = 0;
+    gCdSyncLastChannel = -1;
+    gCdFreeWhilePending = 0;
     gCdNullBufferCalls = 0;
     gCdFailCountdown = 0;
     gCdBusyOnFail = false;
@@ -915,6 +921,30 @@ void TestOversizedFallbackAndOom()
     CHECK(gLiveAllocs == 0);
 }
 
+void TestDestructorSyncsPendingCdReadBeforeFree()
+{
+    ResetStubs();
+    std::vector<unsigned char> s0(512, 0x2A);
+    std::vector<unsigned char> s1(512, 0x4B);
+    PopulateBank(gPackImage, 500, &s0[0], (UInt32)s0.size(), &s1[0], (UInt32)s1.size());
+    SetupStandardConfig(500, 1024, 16384, 1024);
+
+    {
+        TestBankLoader loader;
+        CHECK(loader.Initialise() == true);
+        loader.LoadSoundBank(0, 0);
+        loader.readAudioStreams();
+        CHECK(gCdPending == true);
+        CHECK(gCdSyncCalls == 0);
+    }
+
+    CHECK(gCdSyncCalls == 1);
+    CHECK(gCdSyncLastChannel == BANK_CDSTREAM_CHANNEL);
+    CHECK(gCdPending == false);
+    CHECK(gCdFreeWhilePending == 0);
+    CHECK(gLiveAllocs == 0);
+}
+
 }  // namespace
 
 void PortDiagEvent(const char *event, const char *detail)
@@ -958,6 +988,8 @@ void CMemoryMgr::Free(void *pMem)
 {
     if (pMem)
     {
+        if (gCdPending)
+            gCdFreeWhilePending++;
         gLiveAllocs--;
         free(pMem);
     }
@@ -1054,6 +1086,14 @@ int CdStreamGetStatus(int)
     return status;
 }
 
+int CdStreamSync(int cid)
+{
+    gCdSyncCalls++;
+    gCdSyncLastChannel = cid;
+    CompletePendingCdRead();
+    return 0;
+}
+
 Int32 CAEAudioUtility::ConvertFromBytesToMS(UInt32 NumBytes, UInt32 SamplesPerSecond, UInt16 NumChannels)
 {
     if (!SamplesPerSecond || !NumChannels)
@@ -1072,6 +1112,7 @@ int main()
     TestRingWraparoundAndInitOom();
     TestScratchBufferReuseAndDestructor();
     TestOversizedFallbackAndOom();
+    TestDestructorSyncsPendingCdReadBeforeFree();
 
     if (gFailures)
         fprintf(stderr, "%d failure(s)\n", gFailures);

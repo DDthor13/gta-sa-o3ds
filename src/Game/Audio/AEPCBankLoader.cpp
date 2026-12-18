@@ -80,6 +80,8 @@ CAEMP3BankLoader::~CAEMP3BankLoader()
     if (s_PendingCountPtr == &field_666)
         s_PendingCountPtr = NULL;
 #ifdef PLATFORM_3DS
+    // Drain pending audio bank stream reads before freeing backing read buffers.
+    CdStreamSync(field_66a);
     for (int i = 0; i < BANK_MAX_REQUESTS; i++)
     {
         if (field_24[i].pBuffer)
