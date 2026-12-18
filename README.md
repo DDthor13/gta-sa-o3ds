@@ -33,6 +33,11 @@ Running a full PC open-world engine on New Nintendo 3DS hardware required some s
 - **Audio and storage reliability:** Built a native 3DS audio backend that prioritizes radio and dialogue over background disk activity, plus power-loss-safe saving for unified `sa.ini` settings and PC-compatible save slots.
 - **Console integration:** Added safe HOME Menu suspend/exit handling, sleep-mode support, and an in-game updater for official releases.
 
+## Limitations
+
+- **Interior mirror reflections:** Real-time planar mirror reflections in wardrobes, clothing shops, barbershops, and interior screens are omitted because the 3DS GPU memory cannot spare an additional full-scene offscreen render target alongside framebuffers, shadows, bloom, and Stereoscopic 3D.
+- **Pre-rendered boot logos:** The MPEG-1 startup logo videos (`Logo.mpg`, `GTAtitles.mpg`) are skipped at boot; real-time in-engine story cutscenes play normally.
+
 ## Requirements
 
 1. **Console:** New Nintendo 3DS, New Nintendo 3DS XL, or New Nintendo 2DS XL running custom firmware (such as Luma3DS).
