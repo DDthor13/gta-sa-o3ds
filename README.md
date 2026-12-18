@@ -92,7 +92,9 @@ sdmc:/
 <details>
 <summary>Show SD card folder screenshots</summary>
 
-<img src="docs/screenshots/sd-layout-gtasa.png" width="420" alt="SD card /3ds/gtasa folder layout" /> <img src="docs/screenshots/sd-layout-texcache.png" width="420" alt="SD card /3ds/gtasa/texcache folder layout" />
+| `gtasa` folder (`/3ds/gtasa/`) | `texcache` folder (`/3ds/gtasa/texcache/`) |
+| --- | --- |
+| ![SD card /3ds/gtasa folder layout](docs/screenshots/sd-layout-gtasa.png) | ![SD card /3ds/gtasa/texcache folder layout](docs/screenshots/sd-layout-texcache.png) |
 
 _Only `textures.cache` is required inside `texcache/` (any `.7z` archive can be omitted or removed after extraction)._
 
