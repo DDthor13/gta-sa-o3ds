@@ -52,6 +52,7 @@ int8 gChosenFpsCounter = -1;
 int8 gChosenStereo3D = -1;
 
 int8 gChosenVfxBloom = -1;
+int8 gChosenVfxShadows = -1;
 int8 gChosenVfxRealTimeShadow = -1;
 int8 gChosenVfxFragLighting = -1;
 int8 gChosenVfxStencilShadows = -1;
@@ -202,13 +203,14 @@ static const PortScreenOverride kScreenOverrides[] = {
       SCR_DISPLAY_ADVANCED,
       6,
       {
-          {MENUOPT_ONOFF_BLOOM, "3DS_BLM", TI_OPTION, SCR_3DS_EFFECTS, 0, 57, 104, {MENU_ALIGN_LEFT, 0}},
-          {MENUOPT_ONOFF_RT_SHADOW, "3DS_RTS", TI_OPTION, SCR_3DS_EFFECTS, 0, 57, 134, {MENU_ALIGN_LEFT, 0}},
-          {MENUOPT_ONOFF_FRAG_LIGHT, "3DS_FGL", TI_OPTION, SCR_3DS_EFFECTS, 0, 57, 164, {MENU_ALIGN_LEFT, 0}},
-          {MENUOPT_ONOFF_STENCIL_SHADOW, "3DS_STS", TI_OPTION, SCR_3DS_EFFECTS, 0, 57, 194, {MENU_ALIGN_LEFT, 0}},
-          {MENUOPT_ONOFF_MATFX_ENV, "3DS_MFX", TI_OPTION, SCR_3DS_EFFECTS, 0, 57, 224, {MENU_ALIGN_LEFT, 0}},
-          {MENUOPT_ONOFF_HQ_TEXTURES, "3DS_HQT", TI_OPTION, SCR_3DS_EFFECTS, 0, 57, 254, {MENU_ALIGN_LEFT, 0}},
-          {MENUOPT_ONOFF_GPU_SKIN, "3DS_GSK", TI_OPTION, SCR_3DS_EFFECTS, 0, 57, 284, {MENU_ALIGN_LEFT, 0}},
+          {MENUOPT_ONOFF_SHADOWS, "3DS_SHD", TI_OPTION, SCR_3DS_EFFECTS, 0, 57, 90, {MENU_ALIGN_LEFT, 0}},
+          {MENUOPT_ONOFF_RT_SHADOW, "3DS_RTS", TI_OPTION, SCR_3DS_EFFECTS, 0, 57, 120, {MENU_ALIGN_LEFT, 0}},
+          {MENUOPT_ONOFF_STENCIL_SHADOW, "3DS_STS", TI_OPTION, SCR_3DS_EFFECTS, 0, 57, 150, {MENU_ALIGN_LEFT, 0}},
+          {MENUOPT_ONOFF_BLOOM, "3DS_BLM", TI_OPTION, SCR_3DS_EFFECTS, 0, 57, 180, {MENU_ALIGN_LEFT, 0}},
+          {MENUOPT_ONOFF_FRAG_LIGHT, "3DS_FGL", TI_OPTION, SCR_3DS_EFFECTS, 0, 57, 210, {MENU_ALIGN_LEFT, 0}},
+          {MENUOPT_ONOFF_MATFX_ENV, "3DS_MFX", TI_OPTION, SCR_3DS_EFFECTS, 0, 57, 240, {MENU_ALIGN_LEFT, 0}},
+          {MENUOPT_ONOFF_HQ_TEXTURES, "3DS_HQT", TI_OPTION, SCR_3DS_EFFECTS, 0, 57, 270, {MENU_ALIGN_LEFT, 0}},
+          {MENUOPT_ONOFF_GPU_SKIN, "3DS_GSK", TI_OPTION, SCR_3DS_EFFECTS, 0, 57, 300, {MENU_ALIGN_LEFT, 0}},
           {MENUOPT_BACK, "FEDS_TB", TI_ENTER, SCR_DISPLAY_ADVANCED, 0, 320, 360, {MENU_ALIGN_CENTRE, 0}},
       }}},
     {SCR_CONTROLLER_JOYPADSETTINGS,
@@ -432,6 +434,9 @@ void SetStereo3D(bool8 on)
 
 bool8 GetVfxBloom() { return ReadVfxSetting(&gChosenVfxBloom, "Bloom", PortVfxSetBloom, true); }
 void SetVfxBloom(bool8 on) { WriteVfxSetting(&gChosenVfxBloom, "Bloom", on, PortVfxSetBloom); }
+
+bool8 GetVfxShadows() { return ReadVfxSetting(&gChosenVfxShadows, "Shadows", PortVfxSetShadows, true); }
+void SetVfxShadows(bool8 on) { WriteVfxSetting(&gChosenVfxShadows, "Shadows", on, PortVfxSetShadows); }
 
 bool8 GetVfxRealTimeShadow()
 {
@@ -699,6 +704,7 @@ void PortFrontendResetGraphicsDefaults()
     SetStereo3D(false);
     SetTop2DMode(0);
     SetVfxBloom(true);
+    SetVfxShadows(true);
     SetVfxRealTimeShadow(true);
     SetVfxFragLighting(true);
     SetVfxStencilShadows(false);
@@ -780,6 +786,7 @@ void PortFrontendOnLoadSettings(CMenuManager *menu)
     PortRenderSetFrameLimit(frameLimit);
     // Sync persisted visual effects toggles before particle and vehicle TXDs load.
     GetVfxBloom();
+    GetVfxShadows();
     GetVfxRealTimeShadow();
     GetVfxFragLighting();
     GetVfxStencilShadows();
@@ -808,6 +815,9 @@ bool PortFrontendHandleOption(CMenuManager *menu, uint8 action, int8 leftRight)
         return true;
     case MENUOPT_ONOFF_BLOOM:
         SetVfxBloom(!GetVfxBloom());
+        return true;
+    case MENUOPT_ONOFF_SHADOWS:
+        SetVfxShadows(!GetVfxShadows());
         return true;
     case MENUOPT_ONOFF_RT_SHADOW:
         SetVfxRealTimeShadow(!GetVfxRealTimeShadow());
@@ -1317,6 +1327,7 @@ bool PortFrontendGetEntryLabel(const CMenuManager *menu, Int32 optionIndex, char
         {"3DS_DSH", "DISPLAY & HUD"},
         {"3DS_GFX", "GRAPHICS"},
         {"3DS_VFX", "ADVANCED EFFECTS"},
+        {"3DS_SHD", "SHADOWS"},
         {"3DS_BLM", "BLOOM / RADIOSITY"},
         {"3DS_RTS", "PLAYER SHADOW"},
         {"3DS_FGL", "PED FRAG LIGHTING"},
@@ -1341,6 +1352,11 @@ bool PortFrontendGetEntryLabel(const CMenuManager *menu, Int32 optionIndex, char
         {
             AsciiToGxtChar(kEntryLabels[i].label, gGxtString);
             *outLabel = gGxtString;
+            if (!GetVfxShadows() && (strcmp(name, "3DS_RTS") == 0 || strcmp(name, "3DS_STS") == 0))
+            {
+                const bool isSelected = optionIndex == menu->CurrentOption && menu->InOptionsMenu;
+                CFont::SetColor(isSelected ? CRGBA(108, 128, 148, 255) : CRGBA(54, 66, 80, 255));
+            }
             return true;
         }
     }
@@ -1357,6 +1373,8 @@ char *PortFrontendGetOptionValue(uint8 action, char *printBuf)
         return TheText.Get(GetStereo3D() ? "FEM_ON" : "FEM_OFF");
     case MENUOPT_ONOFF_BLOOM:
         return TheText.Get(GetVfxBloom() ? "FEM_ON" : "FEM_OFF");
+    case MENUOPT_ONOFF_SHADOWS:
+        return TheText.Get(GetVfxShadows() ? "FEM_ON" : "FEM_OFF");
     case MENUOPT_ONOFF_RT_SHADOW:
         return TheText.Get(GetVfxRealTimeShadow() ? "FEM_ON" : "FEM_OFF");
     case MENUOPT_ONOFF_FRAG_LIGHT:

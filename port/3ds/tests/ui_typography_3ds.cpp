@@ -187,9 +187,9 @@ static void CheckNonOverlappingPitches()
     CHECK(374.0f + 30.0f < 417.2f);
     CHECK(374.0f + 47.0f < 448.0f);
 
-    // SCR_3DS_EFFECTS rows (104..284 step 30) and Back (360) clear title and hint footer.
-    const float vfxLastRowY = 104.0f + 6.0f * 30.0f;
-    CHECK(104.0f - 5.0f > titleBottom);
+    // SCR_3DS_EFFECTS rows (90..300 step 30) and Back (360) clear title and hint footer.
+    const float vfxLastRowY = 90.0f + 7.0f * 30.0f;
+    CHECK(90.0f - 5.0f > titleBottom);
     CHECK(primaryLine < 30.0f);
     CHECK(vfxLastRowY + 31.0f < 360.0f);
     CHECK(360.0f + 31.0f < 417.2f);

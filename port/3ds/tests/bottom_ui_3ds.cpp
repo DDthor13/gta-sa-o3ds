@@ -1155,6 +1155,17 @@ void CheckMenuDescriptionsAndWrap()
     CHECK(strstr(desc.body, "20 FPS") != NULL);
     CHECK(strstr(desc.body, "Skipped automatically in Stereoscopic 3D.") != NULL);
 
+    // Master Shadows toggle works in both 2D and Stereoscopic 3D and carries no 2D ONLY badge.
+    PortBottomDescribeMenuOption(PORT_MENU_ITEM_VFX_SHADOWS, false, false, &desc);
+    CHECK(desc.hasContent);
+    CHECK(strcmp(desc.screenTitle, "ADVANCED EFFECTS") == 0);
+    CHECK(strcmp(desc.optionTitle, "SHADOWS") == 0);
+    CHECK(desc.badges == PORT_MENU_BADGE_NONE);
+    CHECK(strstr(desc.body, "headlights") != NULL && strstr(desc.body, "Default: On.") != NULL);
+    char shadowsLines[8][64];
+    int shadowsWrapped = PortBottomWrapText(desc.body, 40, 8, &shadowsLines[0][0], 64);
+    CHECK(shadowsWrapped >= 3 && shadowsWrapped <= 6);
+
     // GPU skinning works in both 2D and Stereoscopic 3D and carries no 2D ONLY badge.
     PortBottomDescribeMenuOption(PORT_MENU_ITEM_VFX_GPU_SKINNING, false, false, &desc);
     CHECK(desc.hasContent);

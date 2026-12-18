@@ -774,17 +774,21 @@ static void CheckVfx()
     CHECK(PortVfxGetMatFxEnv());
     CHECK(!PortVfxGetHqTextures());
     CHECK(PortVfxGetGpuSkinning());
+    CHECK(PortVfxGetShadows());
     CHECK(Port3dsParseInputScript("0 vfx bloom 1\n10 VFX SHADOW 0\n20 vfx fraglight 1\n"
-                                  "30 vfx stencil 1\n40 VFX MatFx 0\n50 vfx gpuskin 0\n60 VFX GPUSKIN 1\n",
+                                  "30 vfx stencil 1\n40 VFX MatFx 0\n50 vfx gpuskin 0\n60 VFX GPUSKIN 1\n"
+                                  "70 vfx shadows 0\n80 VFX SHADOWS 1\n",
                                   &script) == 0);
-    CHECK(script.count == 7 && script.steps[0].command == PORT3DS_SCRIPT_VFX &&
+    CHECK(script.count == 9 && script.steps[0].command == PORT3DS_SCRIPT_VFX &&
           script.steps[0].args[0] == PORT_VFX_BLOOM && script.steps[0].args[1] == 1 &&
           script.steps[1].args[0] == PORT_VFX_REALTIME_SHADOW && script.steps[1].args[1] == 0 &&
           script.steps[2].args[0] == PORT_VFX_FRAG_LIGHTING && script.steps[2].args[1] == 1 &&
           script.steps[3].args[0] == PORT_VFX_STENCIL_SHADOWS && script.steps[3].args[1] == 1 &&
           script.steps[4].args[0] == PORT_VFX_MATFX_ENV && script.steps[4].args[1] == 0 &&
           script.steps[5].args[0] == PORT_VFX_GPU_SKINNING && script.steps[5].args[1] == 0 &&
-          script.steps[6].args[0] == PORT_VFX_GPU_SKINNING && script.steps[6].args[1] == 1);
+          script.steps[6].args[0] == PORT_VFX_GPU_SKINNING && script.steps[6].args[1] == 1 &&
+          script.steps[7].args[0] == PORT_VFX_SHADOWS && script.steps[7].args[1] == 0 &&
+          script.steps[8].args[0] == PORT_VFX_SHADOWS && script.steps[8].args[1] == 1);
     for (int id = 0; id < PORT_VFX_COUNT; id++) {
         const char *name = Port3dsScriptVfxName(id);
         if (!name)

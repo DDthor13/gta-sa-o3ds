@@ -38,6 +38,7 @@
 #include "../Core/ModelIds.h"
 #ifdef PLATFORM_3DS
 #include "render_hooks_3ds.h"
+#include "vfx_settings_3ds.h"
 #endif
 
 // Android's (its Shadows.cpp:31; libGTASA's DWARF has it): nothing on PC reads it, the first of this file's .data (8d5220)
@@ -127,6 +128,16 @@ static inline bool PortShadowSphereRejectXY(const CEntity *pEntity, float XMin, 
         cy = centre.y;
     }
     return (cx + r <= XMin || cx - r >= XMax || cy + r <= YMin || cy - r >= YMax);
+}
+
+// Distinguish cast entity and pole shadows from permanent decals and additive ground lights.
+static inline bool PortIsCastStaticShadow(const CStaticShadow &shadow)
+{
+    if (shadow.Type != SHAD_TYPE_DARK || shadow.pTex == gpBloodPoolTex)
+        return false;
+    const u_native permStart = (u_native)&CShadows::aPermanentShadows[0];
+    const u_native permEnd = (u_native)&CShadows::aPermanentShadows[MAX_PERMANENT_SHADOWS];
+    return shadow.ID < permStart || shadow.ID >= permEnd;
 }
 #endif
 
@@ -409,6 +420,11 @@ void CShadows::StoreShadowToBeRendered(UInt8 Type, RwTexture *pTexture, CVector 
                                        float ShadowDepth, bool OnWater, float TextureScale,
                                        CRealTimeShadow *pRealTimeShadow, bool bIsPlayer)
 {
+#ifdef PLATFORM_3DS
+    if (!PortVfxGetShadows() &&
+        (Type == SHAD_TYPE_MASKCOLOR || (Type == SHAD_TYPE_DARK && pTexture != gpBloodPoolTex)))
+        return;
+#endif
     if (ShadowsStoredToBeRendered < MAX_STORED_SHADOWS)
     {
         CStoredShadow *pStoredShadow = &asShadowsStored[ShadowsStoredToBeRendered];
@@ -453,6 +469,10 @@ static Int16 DaytimeShadowStrengthFloor(Int16 strength)
 // parentheses at each site.
 void CShadows::StoreShadowForVehicle(CVehicle *pVehicle, VEH_SHD_TYPE VehicleShadowType)
 {
+#ifdef PLATFORM_3DS
+    if (!PortVfxGetShadows())
+        return;
+#endif
     if (AreStencilShadowsEnabled())
         return;
 
@@ -808,6 +828,10 @@ float MAX_DISTANCE_PED_SHADOWS_SQR = MAX_DISTANCE_PED_SHADOWS * MAX_DISTANCE_PED
 void CShadows::StoreShadowForPedObject(CEntity *pPed, float ShadowDisplacementX, float ShadowDisplacementY,
                                        float ShadowFrontX, float ShadowFrontY, float ShadowSideX, float ShadowSideY)
 {
+#ifdef PLATFORM_3DS
+    if (!PortVfxGetShadows())
+        return;
+#endif
     CVector ShadowPos;
     ((CPed *)pPed)->GetBonePosition(ShadowPos, BONETAG_ROOT, false);
     float DistSqr = (ShadowPos.x - TheCamera.GetPosition().x) * (ShadowPos.x - TheCamera.GetPosition().x) +
@@ -861,6 +885,10 @@ void CShadows::StoreShadowForPedObject(CEntity *pPed, float ShadowDisplacementX,
 void CShadows::StoreRealTimeShadow(CPhysical *pPhysical, float ShadowDisplacementX, float ShadowDisplacementY,
                                    float ShadowFrontX, float ShadowFrontY, float ShadowSideX, float ShadowSideY)
 {
+#ifdef PLATFORM_3DS
+    if (!PortVfxGetShadows())
+        return;
+#endif
     CRealTimeShadow *pRealTimeShadow = pPhysical->m_pRealTimeShadow;
     if (!pRealTimeShadow)
         return;
@@ -952,6 +980,10 @@ void CShadows::StoreShadowForTree(CEntity *pTree)
 void CShadows::StoreShadowForPole(CEntity *pPole, float OffsetX, float OffsetY, float ShiftUp, float Length,
                                   float Width, UInt32 Number)
 {
+#ifdef PLATFORM_3DS
+    if (!PortVfxGetShadows())
+        return;
+#endif
     if (AreStencilShadowsEnabled())
         return;
 
@@ -1253,6 +1285,7 @@ void CShadows::RenderStaticShadows()
 
 #ifdef PLATFORM_3DS
     // Tighten static shadow draw range in stereo to cut dual-eye ground overdraw.
+    const bool shadowsEnabled = PortVfxGetShadows();
     const bool stereoActive = PortRenderStereoActive();
     const CVector stereoCamPos = TheCamera.GetPosition();
     const float stereoMaxDist = STATIC_SHADOW_DEFAULT_DRAW_DIST * 0.75f;
@@ -1263,6 +1296,13 @@ void CShadows::RenderStaticShadows()
     {
         if (!aStaticShadows[ShadowNum].pFirstBunch || aStaticShadows[ShadowNum].bRendered)
             continue;
+#ifdef PLATFORM_3DS
+        if (!shadowsEnabled && PortIsCastStaticShadow(aStaticShadows[ShadowNum]))
+        {
+            aStaticShadows[ShadowNum].bRendered = true;
+            continue;
+        }
+#endif
 
         SetRenderModeForShadowType(aStaticShadows[ShadowNum].Type);
         RwRenderStateSet(rwRENDERSTATETEXTURERASTER, RwTextureGetRaster(aStaticShadows[ShadowNum].pTex));
@@ -1273,6 +1313,11 @@ void CShadows::RenderStaticShadows()
                 aStaticShadows[ShadowNum].pTex != aStaticShadows[RenderShadowNum].pTex)
                 continue;
 #ifdef PLATFORM_3DS
+            if (!shadowsEnabled && PortIsCastStaticShadow(aStaticShadows[RenderShadowNum]))
+            {
+                aStaticShadows[RenderShadowNum].bRendered = true;
+                continue;
+            }
             if (stereoActive)
             {
                 const float dx = aStaticShadows[RenderShadowNum].Coors.x - stereoCamPos.x;
@@ -2383,8 +2428,19 @@ void CShadows::CastShadowEntityXYZ(CEntity *pEntity, CVector *pShadowPos, float 
 
 void CShadows::UpdateStaticShadows()
 {
+#ifdef PLATFORM_3DS
+    const bool shadowsEnabled = PortVfxGetShadows();
+#endif
     for (int32 C = 0; C < MAX_STATIC_SHADOWS; C++)
     {
+#ifdef PLATFORM_3DS
+        if (!shadowsEnabled && aStaticShadows[C].pFirstBunch && PortIsCastStaticShadow(aStaticShadows[C]))
+        {
+            aStaticShadows[C].Free();
+            aStaticShadows[C].UpdatedThisFrame = false;
+            continue;
+        }
+#endif
         if (aStaticShadows[C].pFirstBunch && !aStaticShadows[C].UpdatedThisFrame &&
             (!aStaticShadows[C].bFromTree ||
              // PC: `m_snTimeInMilliseconds > TimeAdded + TREE_SHADOW_KEEP_TIME`, so a tree's shadow added before the
@@ -2604,6 +2660,10 @@ void CShadows::CalcPedShadowValues(CVector UnitVecToLight, float *pShadowFrontX,
 
 void CShadows::RenderExtraPlayerShadows()
 {
+#ifdef PLATFORM_3DS
+    if (!PortVfxGetShadows())
+        return;
+#endif
     if (CTimeCycle::GetLightShadowStrength() == 0)
         return;
 

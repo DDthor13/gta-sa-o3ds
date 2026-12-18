@@ -1401,7 +1401,7 @@ void PortBottomDescribeMenuOption(PortBottomMenuItemId itemId, bool inMainMenu, 
     case PORT_MENU_ITEM_ADV_VISUAL_EFFECTS:
         outDesc->screenTitle = "GRAPHICS";
         outDesc->optionTitle = "ADVANCED EFFECTS";
-        outDesc->body = "Toggle individual PICA200 effects: bloom, player shadow, ped lighting, stencil shadows, world reflections, HQ textures, and GPU skinning.";
+        outDesc->body = "Toggle individual PICA200 effects: shadows, bloom, ped lighting, world reflections, HQ textures, and GPU skinning.";
         break;
     case PORT_MENU_ITEM_GRAPHICS_DEFAULTS:
         outDesc->screenTitle = "GRAPHICS";
@@ -1414,10 +1414,15 @@ void PortBottomDescribeMenuOption(PortBottomMenuItemId itemId, bool inMainMenu, 
         outDesc->body = "Adds soft glow and warm sunny radiosity highlights over bright scenes. Disabled in Stereoscopic 3D to avoid stereo ghosting and save frame time. Default: On.";
         outDesc->badges = PORT_MENU_BADGE_2D_ONLY;
         break;
+    case PORT_MENU_ITEM_VFX_SHADOWS:
+        outDesc->screenTitle = "ADVANCED EFFECTS";
+        outDesc->optionTitle = "SHADOWS";
+        outDesc->body = "Master switch for all ground, vehicle, ped, pole, player, and stencil shadows. Turn Off to boost performance while keeping headlights and markers. Default: On.";
+        break;
     case PORT_MENU_ITEM_VFX_PLAYER_SHADOW:
         outDesc->screenTitle = "ADVANCED EFFECTS";
         outDesc->optionTitle = "PLAYER SHADOW";
-        outDesc->body = "Projects a real-time soft silhouette shadow beneath CJ. Disabled in Stereoscopic 3D to preserve dual-eye frame time. Default: On.";
+        outDesc->body = "Projects a real-time soft silhouette shadow beneath CJ when Shadows is On. Disabled in Stereoscopic 3D to preserve dual-eye frame time. Default: On.";
         outDesc->badges = PORT_MENU_BADGE_2D_ONLY;
         break;
     case PORT_MENU_ITEM_VFX_PED_FRAG_LIGHT:
@@ -1429,7 +1434,7 @@ void PortBottomDescribeMenuOption(PortBottomMenuItemId itemId, bool inMainMenu, 
     case PORT_MENU_ITEM_VFX_STENCIL_SHADOWS:
         outDesc->screenTitle = "ADVANCED EFFECTS";
         outDesc->optionTitle = "STENCIL SHADOWS";
-        outDesc->body = "Casts dynamic volume shadows from nearby vehicles and buildings. Heavy GPU cost; can drop below 30 FPS in dense traffic, best with 20 FPS mode. Skipped automatically in Stereoscopic 3D. Default: Off.";
+        outDesc->body = "Casts dynamic volume shadows from nearby vehicles and buildings when Shadows is On. Heavy GPU cost; best with 20 FPS mode. Skipped automatically in Stereoscopic 3D. Default: Off.";
         outDesc->badges = PORT_MENU_BADGE_20FPS | PORT_MENU_BADGE_2D_ONLY;
         break;
     case PORT_MENU_ITEM_VFX_WORLD_REFLECTIONS:

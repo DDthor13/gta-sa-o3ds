@@ -110,6 +110,29 @@ void CheckVfxSettingState()
     PortVfxSetTop2DMode(PORT_TOP_2D_WIDE_800);
     PortVfxSetTop2DMode(3);
     CHECK(PortVfxGetTop2DMode() == PORT_TOP_2D_NORMAL);
+
+    // Master shadows toggle gates real-time and stencil shadows while preserving saved sub-toggles.
+    CHECK(PortVfxGetShadows());
+    CHECK(strcmp(PortVfxName(PORT_VFX_SHADOWS), "shadows") == 0);
+    CHECK(PortVfxGetRealTimeShadow());
+    CHECK(!PortVfxGetStencilShadows());
+
+    PortVfxSetStencilShadows(true);
+    CHECK(PortVfxGetStencilShadows());
+    PortVfxSetShadows(false);
+    CHECK(!PortVfxGetShadows());
+    CHECK(!PortVfxGetRealTimeShadow());
+    CHECK(!PortVfxGetStencilShadows());
+    CHECK(PortVfxGetById(PORT_VFX_REALTIME_SHADOW));
+    CHECK(PortVfxGetById(PORT_VFX_STENCIL_SHADOWS));
+
+    PortVfxSetShadows(true);
+    CHECK(PortVfxGetShadows());
+    CHECK(PortVfxGetRealTimeShadow());
+    CHECK(PortVfxGetStencilShadows());
+
+    PortVfxSetStencilShadows(false);
+    CHECK(!PortVfxGetStencilShadows());
 }
 
 }  // namespace

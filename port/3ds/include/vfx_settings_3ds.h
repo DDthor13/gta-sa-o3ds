@@ -11,6 +11,8 @@ enum PortVfxEffect {
     PORT_VFX_HQ_TEXTURES,
     // Enable hardware four-weight GPU vertex-shader skinning for meshes.
     PORT_VFX_GPU_SKINNING,
+    // Master toggle controlling all cast world, player, and stencil shadows.
+    PORT_VFX_SHADOWS,
     PORT_VFX_COUNT,
 };
 
@@ -28,6 +30,8 @@ bool PortVfxGetHqTextures();
 void PortVfxSetHqTextures(bool enabled);
 bool PortVfxGetGpuSkinning();
 void PortVfxSetGpuSkinning(bool enabled);
+bool PortVfxGetShadows();
+void PortVfxSetShadows(bool enabled);
 
 // Top-screen 2D output super-resolution mode (0 = 400x240, 1 = 2x AA, 2 = 800x240 wide).
 int PortVfxGetTop2DMode();

@@ -8,11 +8,11 @@
 namespace {
 
 bool vfxEnabled[PORT_VFX_COUNT] = {
-    true, true, true, false, true, false, true,
+    true, true, true, false, true, false, true, true,
 };
 
 const char *const vfxNames[PORT_VFX_COUNT] = {
-    "bloom", "shadow", "fraglight", "stencil", "matfx", "hqtex", "gpuskin",
+    "bloom", "shadow", "fraglight", "stencil", "matfx", "hqtex", "gpuskin", "shadows",
 };
 
 int top2dMode = PORT_TOP_2D_NORMAL;
@@ -25,13 +25,13 @@ void PortVfxSetStereoActive(bool active) { stereoActive = active; }
 bool PortVfxGetBloom() { return vfxEnabled[PORT_VFX_BLOOM] && !stereoActive; }
 void PortVfxSetBloom(bool enabled) { vfxEnabled[PORT_VFX_BLOOM] = enabled; }
 
-bool PortVfxGetRealTimeShadow() { return vfxEnabled[PORT_VFX_REALTIME_SHADOW]; }
+bool PortVfxGetRealTimeShadow() { return vfxEnabled[PORT_VFX_SHADOWS] && vfxEnabled[PORT_VFX_REALTIME_SHADOW]; }
 void PortVfxSetRealTimeShadow(bool enabled) { vfxEnabled[PORT_VFX_REALTIME_SHADOW] = enabled; }
 
 bool PortVfxGetFragLighting() { return vfxEnabled[PORT_VFX_FRAG_LIGHTING]; }
 void PortVfxSetFragLighting(bool enabled) { vfxEnabled[PORT_VFX_FRAG_LIGHTING] = enabled; }
 
-bool PortVfxGetStencilShadows() { return vfxEnabled[PORT_VFX_STENCIL_SHADOWS]; }
+bool PortVfxGetStencilShadows() { return vfxEnabled[PORT_VFX_SHADOWS] && vfxEnabled[PORT_VFX_STENCIL_SHADOWS]; }
 void PortVfxSetStencilShadows(bool enabled) { vfxEnabled[PORT_VFX_STENCIL_SHADOWS] = enabled; }
 
 bool PortVfxGetMatFxEnv() { return vfxEnabled[PORT_VFX_MATFX_ENV]; }
@@ -42,6 +42,9 @@ void PortVfxSetHqTextures(bool enabled) { vfxEnabled[PORT_VFX_HQ_TEXTURES] = ena
 
 bool PortVfxGetGpuSkinning() { return vfxEnabled[PORT_VFX_GPU_SKINNING]; }
 void PortVfxSetGpuSkinning(bool enabled) { vfxEnabled[PORT_VFX_GPU_SKINNING] = enabled; }
+
+bool PortVfxGetShadows() { return vfxEnabled[PORT_VFX_SHADOWS]; }
+void PortVfxSetShadows(bool enabled) { vfxEnabled[PORT_VFX_SHADOWS] = enabled; }
 
 int PortVfxGetTop2DMode() { return top2dMode; }
 void PortVfxSetTop2DMode(int mode) { top2dMode = PortTop2DSanitizeMode(mode); }

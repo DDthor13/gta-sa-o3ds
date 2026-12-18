@@ -1441,7 +1441,13 @@ bool CStencilShadows__Process(const CVector &vecCentre)
     static UInt8 nStencilShadowFrame;
 
     if (!AreStencilShadowsEnabled())
+    {
+#ifdef PLATFORM_3DS
+        if (pStencilShadowObjects)
+            ShutdownStencilShadows();
+#endif
         return false;
+    }
 #ifdef PLATFORM_3DS
     if (!PortStencilShadowShouldProcess(CTimeCycle::GetShadowStrength()))
         return false;

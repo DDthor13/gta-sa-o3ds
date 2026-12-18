@@ -38,6 +38,8 @@ void SetStereo3D(bool8 on);
 
 bool8 GetVfxBloom();
 void SetVfxBloom(bool8 on);
+bool8 GetVfxShadows();
+void SetVfxShadows(bool8 on);
 bool8 GetVfxRealTimeShadow();
 void SetVfxRealTimeShadow(bool8 on);
 bool8 GetVfxFragLighting();

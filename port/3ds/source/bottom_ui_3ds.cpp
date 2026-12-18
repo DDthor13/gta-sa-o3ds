@@ -2197,6 +2197,8 @@ PortBottomMenuItemId ResolveActiveMenuItem(const char **outFallbackScreen)
         return PORT_MENU_ITEM_ADV_FPS_COUNTER;
     case MENUOPT_ONOFF_BLOOM:
         return PORT_MENU_ITEM_VFX_BLOOM;
+    case MENUOPT_ONOFF_SHADOWS:
+        return PORT_MENU_ITEM_VFX_SHADOWS;
     case MENUOPT_ONOFF_RT_SHADOW:
         return PORT_MENU_ITEM_VFX_PLAYER_SHADOW;
     case MENUOPT_ONOFF_FRAG_LIGHT:

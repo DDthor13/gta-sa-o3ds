@@ -49,7 +49,7 @@ const char *const vertexPathNames[PORT_VPATHS] = {"attr", "fields", "pack", "vra
                                                   "four"};
 // Runtime visual effect toggle names indexed by PortVfxEffect.
 const char *const vfxScriptNames[PORT_VFX_COUNT] = {
-    "bloom", "shadow", "fraglight", "stencil", "matfx", NULL, "gpuskin",
+    "bloom", "shadow", "fraglight", "stencil", "matfx", NULL, "gpuskin", "shadows",
 };
 
 struct CommandName
