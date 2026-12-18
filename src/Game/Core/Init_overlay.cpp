@@ -745,7 +745,8 @@ void CFont::Initialise()
     // the pads' button glyphs (#5634): models/padbtns.txd, when it's there
     CPadGlyphs::Initialise();
 #ifdef PLATFORM_3DS
-    PortPixelFontInit();
+    PortPixelFontInit(Size[FO_FONT_STYLE_STANDARD].x, FONT_NUM_PROP_CHARACTERS + 1,
+                      Size[FO_FONT_STYLE_STANDARD].NonProportionalWidth);
 #endif
 }
 

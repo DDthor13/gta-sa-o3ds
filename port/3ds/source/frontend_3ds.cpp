@@ -2225,12 +2225,13 @@ void CMenuManager::DrawCheatsScreen()
 
     // Concise prompt above the code field.
     CFont::SetOrientation(FO_CENTRE);
+    CFont::SetCentreSize(StretchX(580.0f));
     CFont::SetFontStyle(FO_FONT_STYLE_STANDARD);
     PortSetMenuTierScale(PORT_UI_TIER_SUBTITLE_BODY, true);
     CFont::SetEdge(2);
     CFont::SetDropColor(CRGBA(0, 0, 0, 255));
     CFont::SetColor(CRGBA(210, 218, 228, 255));
-    PrintAsciiLine(StretchX(320.0f), StretchY(108.0f), "Enter a PC cheat code on the bottom keyboard");
+    PrintAsciiLine(StretchX(320.0f), StretchY(108.0f), "Enter a PC cheat code below");
 
     // Recessed code display box showing typed characters and a blinking caret.
     const bool readyToSubmit = state.inputLen >= PORT_CHEAT_KB_MIN_CODE_LEN;
@@ -2329,15 +2330,15 @@ void CMenuManager::DrawCheatsScreen()
 
     // Warn players about GTA SA's cheated-save flag matching FES_CHE.
     CFont::SetOrientation(FO_CENTRE);
-    CFont::SetCentreSize(StretchX(560.0f));
+    CFont::SetCentreSize(StretchX(592.0f));
     CFont::SetFontStyle(FO_FONT_STYLE_STANDARD);
     PortSetMenuTierScale(PORT_UI_TIER_HINT_FOOTER, true);
     CFont::SetEdge(1);
     CFont::SetDropColor(CRGBA(0, 0, 0, 255));
     CFont::SetColor(CCheat::m_bHasPlayerCheated ? CRGBA(226, 192, 99, 255) : CRGBA(156, 168, 180, 255));
     PrintAsciiLine(StretchX(320.0f), StretchY(330.0f),
-                   CCheat::m_bHasPlayerCheated ? "Cheats used this session - saving marks your save file"
-                                               : "Note: Saving after cheating marks your save file");
+                   CCheat::m_bHasPlayerCheated ? "Cheats active - saving marks your save file"
+                                               : "Saving after cheating marks your save file");
 
     // Bottom helper prompt fitted cleanly on one line.
     float hintSx = 0.0f;
@@ -2346,13 +2347,13 @@ void CMenuManager::DrawCheatsScreen()
                             &hintSx, &hintSy);
     CFont::SetFontStyle(FO_FONT_STYLE_STANDARD);
     CFont::SetOrientation(FO_RIGHT);
-    CFont::SetRightJustifyWrap(StretchX(24.0f));
+    CFont::SetRightJustifyWrap(StretchX(12.0f));
     CFont::SetEdge(1);
     CFont::SetDropColor(CRGBA(0, 0, 0, 255));
     CFont::SetColor(CRGBA(172, 203, 241, 255));
     char helpGxt[128];
-    AsciiToGxtChar("A: TYPE  X: DEL  Y: CLEAR  START: ENTER  B: BACK", helpGxt);
-    PrintHelperFooter(helpGxt, hintSx, hintSy, StretchX(HELPER_TEXT_X - 24.0f), StretchX(HELPER_TEXT_X),
+    AsciiToGxtChar("A: KEY  X: DEL  Y: CLEAR  START: ENTER  B: BACK", helpGxt);
+    PrintHelperFooter(helpGxt, hintSx, hintSy, StretchX(HELPER_TEXT_X - 16.0f), StretchX(HELPER_TEXT_X),
                       RsGlobal.screenHeight - StretchY(HELPER_TEXT_BOTTOM));
 }
 

@@ -9,6 +9,7 @@
 #include "dxt_3ds.h"
 #include "font_snap_3ds.h"
 #include "gpu_release_3ds.h"
+#include "pixel_font_3ds.h"
 #include "raster_texels_3ds.h"
 #include "render_hooks_3ds.h"
 #include "stencil_shadow_3ds.h"
@@ -1424,6 +1425,8 @@ RwBool NativeTextureRead(void *streamIn, void *textureOut, RwInt32)
         RwRaster *fontRaster = NULL;
         if (alphaBuf && ExtractPureWhiteAlpha(pixels0, size0, header.width, header.height, header.d3dFormat, alphaBuf)) {
             PortFontNormalizeAlpha(alphaBuf, (size_t)header.width * header.height);
+            if (strcasecmp(header.name, "font1") == 0)
+                PortPixelFontCacheSourceAlpha(alphaBuf, (int)header.width, (int)header.height);
             RwUInt32 mipLevels = 1;
             while (mipLevels < 4 && (header.width >> mipLevels) >= 64 && (header.height >> mipLevels) >= 64)
                 mipLevels++;

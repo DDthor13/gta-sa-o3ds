@@ -7,10 +7,10 @@
 
 #include "font_snap_3ds.h"
 
-// Fixed dimensions for the 3-tier pixel-exact geometric sans bitmap atlas.
+// Fixed dimensions for the 3-tier runtime-baked native 3DS GPU_A8 font atlas.
 const int PORT_PIXEL_FONT_ATLAS_WIDTH = 256;
-const int PORT_PIXEL_FONT_ATLAS_HEIGHT = 128;
-const int PORT_PIXEL_FONT_GLYPH_COUNT = 144;
+const int PORT_PIXEL_FONT_ATLAS_HEIGHT = 256;
+const int PORT_PIXEL_FONT_GLYPH_COUNT = 192;
 const int PORT_PIXEL_FONT_TIER_COUNT = 3;
 
 struct PortPixelFontGlyph {
@@ -60,9 +60,13 @@ inline int PortPixelFontSelectTier(bool isStandardMain, float slope, float scale
     return 2;
 }
 
-// Access packed tier metadata and expand the 1-bit atlas into 256x128 alpha texels.
+// Bake three 1:1 native-3DS GPU_A8 tiers directly from decoded font1 alpha and fonts.dat widths.
+bool PortPixelFontBakeFromFont1(const uint8_t *srcAlpha, int srcWidth, int srcHeight, const uint8_t *propWidths,
+                                int propWidthCount, uint8_t unpropWidth, uint8_t *outAtlas, size_t outAtlasBytes,
+                                PortPixelFontTier outTiers[PORT_PIXEL_FONT_TIER_COUNT]);
+
+// Access active runtime-baked tier metadata (NULL when uninitialized or out of range).
 const PortPixelFontTier *PortPixelFontGetTier(int tier);
-void PortPixelFontExpandAtlas(uint8_t *outAlpha, size_t outBytes);
 
 // Return integer physical pixel advance for a glyph slot in the selected tier.
 inline int PortPixelFontAdvancePx(int tierIndex, uint8_t slot, bool proportional, int edgeAmount)
@@ -108,9 +112,15 @@ inline bool PortPixelFontComputeQuad(int tierIndex, uint8_t slot, float x, float
     return true;
 }
 
+#if defined(GTASA_3DS_HOST_TEST)
+void PortPixelFontSetTestTiers(const PortPixelFontTier tiers[PORT_PIXEL_FONT_TIER_COUNT], bool ready);
+#endif
+
 #if defined(PLATFORM_3DS) && !defined(GTASA_3DS_HOST_TEST)
-// Manage the GPU_A8 bitmap atlas texture lifecycle and RenderWare state binding.
-void PortPixelFontInit();
+// Cache decoded font1 level-0 alpha temporarily until CFont::Initialise bakes native tiers.
+void PortPixelFontCacheSourceAlpha(const uint8_t *alpha, int width, int height);
+// Bake native 1:1 tiers from cached font1 alpha and upload the GPU_A8 atlas.
+void PortPixelFontInit(const uint8_t *propWidths, int propWidthCount, uint8_t unpropWidth);
 void PortPixelFontShutdown();
 bool PortPixelFontReady();
 void PortPixelFontSetRenderState();

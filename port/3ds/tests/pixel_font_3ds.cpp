@@ -2,6 +2,7 @@
 
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static int failures;
@@ -25,6 +26,31 @@ static bool Near(float value, float expected)
 static bool IsInteger(float value)
 {
     return Near(value, floorf(value + 0.5f));
+}
+
+// Synthesize a realistic 512x512 font1 alpha sheet (16x12.8 grid of 32x40 bold cells).
+static void BuildSyntheticFont1(uint8_t *srcAlpha, int width, int height, uint8_t propWidths[PORT_PIXEL_FONT_GLYPH_COUNT])
+{
+    memset(srcAlpha, 0, (size_t)width * (size_t)height);
+    for (int slot = 0; slot < PORT_PIXEL_FONT_GLYPH_COUNT; slot++) {
+        propWidths[slot] = (slot == 0) ? 12u : (slot == 63 ? 12u : 22u);
+        if (slot == 0 || slot == 63)
+            continue;
+        int row = slot >> 4;
+        int col = slot & 15;
+        int x0 = col * 32;
+        int y0 = row * 40;
+        // Draw bold 6px vertical stems and 5px crossbars with smooth anti-aliased fringes.
+        for (int py = 6; py <= 30; py++) {
+            for (int px = 3; px <= 21; px++) {
+                bool solid = (px >= 4 && px <= 9) || (px >= 15 && px <= 20) || (py >= 16 && py <= 20);
+                bool fringe = !solid && ((px == 3 || px == 10 || px == 14 || px == 21) || py == 6 || py == 30);
+                uint8_t a = solid ? 255u : (fringe ? 128u : 0u);
+                if (a)
+                    srcAlpha[(size_t)(y0 + py) * (size_t)width + (size_t)(x0 + px)] = a;
+            }
+        }
+    }
 }
 
 static void CheckTierSelection()
@@ -56,21 +82,43 @@ static void CheckTierSelection()
     CHECK(PortPixelFontSelectTier(true, 0.0f, 0.48f, 0.88f, 1.0f) == 2);
 }
 
-static void CheckAtlasAndGlyphCoverage()
+static void CheckRuntimeBakeAndAtlasPacking()
 {
-    uint8_t atlas[PORT_PIXEL_FONT_ATLAS_WIDTH * PORT_PIXEL_FONT_ATLAS_HEIGHT];
-    memset(atlas, 0x55, sizeof(atlas));
-    PortPixelFontExpandAtlas(atlas, sizeof(atlas));
+    const int srcW = 512;
+    const int srcH = 512;
+    uint8_t *srcAlpha = (uint8_t *)malloc((size_t)srcW * (size_t)srcH);
+    uint8_t *atlas = (uint8_t *)malloc((size_t)PORT_PIXEL_FONT_ATLAS_WIDTH * (size_t)PORT_PIXEL_FONT_ATLAS_HEIGHT);
+    uint8_t propWidths[PORT_PIXEL_FONT_GLYPH_COUNT];
+    PortPixelFontTier tiers[PORT_PIXEL_FONT_TIER_COUNT];
+    CHECK(srcAlpha != NULL && atlas != NULL);
 
-    // Only strict 0 or 255 values exist in the binary pixel-hinted atlas.
-    int litCount = 0;
-    for (size_t i = 0; i < sizeof(atlas); i++) {
-        CHECK(atlas[i] == 0u || atlas[i] == 255u);
-        if (atlas[i] == 255u)
-            litCount++;
-    }
-    CHECK(litCount > 5000);
+    BuildSyntheticFont1(srcAlpha, srcW, srcH, propWidths);
 
+    // Uninitialized state reports NULL tiers.
+    PortPixelFontSetTestTiers(NULL, false);
+    CHECK(PortPixelFontGetTier(0) == NULL);
+
+    // Invalid inputs must fail cleanly without writing out of bounds.
+    CHECK(!PortPixelFontBakeFromFont1(NULL, srcW, srcH, propWidths, PORT_PIXEL_FONT_GLYPH_COUNT, 24u, atlas,
+                                      PORT_PIXEL_FONT_ATLAS_WIDTH * PORT_PIXEL_FONT_ATLAS_HEIGHT, tiers));
+    CHECK(!PortPixelFontBakeFromFont1(srcAlpha, 32, 32, propWidths, PORT_PIXEL_FONT_GLYPH_COUNT, 24u, atlas,
+                                      PORT_PIXEL_FONT_ATLAS_WIDTH * PORT_PIXEL_FONT_ATLAS_HEIGHT, tiers));
+    CHECK(!PortPixelFontBakeFromFont1(srcAlpha, srcW, srcH, propWidths, PORT_PIXEL_FONT_GLYPH_COUNT, 24u, atlas, 1024u,
+                                      tiers));
+
+    // Bake all 3 tiers from synthetic 512x512 font1 alpha sheet.
+    const bool baked =
+        PortPixelFontBakeFromFont1(srcAlpha, srcW, srcH, propWidths, PORT_PIXEL_FONT_GLYPH_COUNT, 24u, atlas,
+                                   (size_t)PORT_PIXEL_FONT_ATLAS_WIDTH * (size_t)PORT_PIXEL_FONT_ATLAS_HEIGHT, tiers);
+    CHECK(baked);
+    PortPixelFontSetTestTiers(tiers, true);
+
+    // Track pixel occupancy to verify zero overlapping glyph boxes in the packed atlas.
+    uint8_t *occupied = (uint8_t *)calloc((size_t)PORT_PIXEL_FONT_ATLAS_WIDTH * (size_t)PORT_PIXEL_FONT_ATLAS_HEIGHT, 1);
+    CHECK(occupied != NULL);
+
+    int peakAlpha = 0;
+    int midAlphaCount = 0;
     int prevCapH = 0;
     for (int t = 0; t < PORT_PIXEL_FONT_TIER_COUNT; t++) {
         const PortPixelFontTier *tier = PortPixelFontGetTier(t);
@@ -78,39 +126,52 @@ static void CheckAtlasAndGlyphCoverage()
         CHECK(tier->capHeight > prevCapH);
         prevCapH = tier->capHeight;
 
-        // Every visible slot (except space 0 and nbsp 63) must have valid atlas bounds and lit pixels.
         for (int slot = 0; slot < PORT_PIXEL_FONT_GLYPH_COUNT; slot++) {
             const PortPixelFontGlyph &g = tier->glyphs[slot];
-            CHECK(g.advance >= 2 && g.advance <= 12);
+            CHECK(g.advance >= 2 && g.advance <= 16);
             if (slot == 0 || slot == 63) {
                 CHECK(g.width == 0 && g.height == 0);
                 continue;
             }
             CHECK(g.width > 0 && g.height > 0);
+            CHECK((int)g.atlasX >= 1 && (int)g.atlasY >= 1);
             CHECK((int)g.atlasX + (int)g.width < PORT_PIXEL_FONT_ATLAS_WIDTH);
             CHECK((int)g.atlasY + (int)g.height < PORT_PIXEL_FONT_ATLAS_HEIGHT);
+
             int glyphLit = 0;
             for (int py = 0; py < (int)g.height; py++) {
                 for (int px = 0; px < (int)g.width; px++) {
-                    if (atlas[((int)g.atlasY + py) * PORT_PIXEL_FONT_ATLAS_WIDTH + (int)g.atlasX + px] == 255u)
+                    size_t idx = (size_t)((int)g.atlasY + py) * (size_t)PORT_PIXEL_FONT_ATLAS_WIDTH +
+                                 (size_t)((int)g.atlasX + px);
+                    CHECK(occupied[idx] == 0u);
+                    occupied[idx] = 1u;
+                    uint8_t a = atlas[idx];
+                    if (a > peakAlpha)
+                        peakAlpha = a;
+                    if (a > 0u && a < 255u)
+                        midAlphaCount++;
+                    if (a >= 200u)
                         glyphLit++;
                 }
             }
             CHECK(glyphLit > 0);
         }
 
-        // Digits 0..9 must share identical tabular advance within each tier.
-        int digitAdv = tier->glyphs[16].advance;
-        for (int d = 17; d <= 25; d++)
-            CHECK((int)tier->glyphs[d].advance == digitAdv);
-
         // Edge tracking adds +1px to visible glyphs and leaves spaces unchanged.
         CHECK(PortPixelFontAdvancePx(t, 33, true, 0) + 1 == PortPixelFontAdvancePx(t, 33, true, 1));
         CHECK(PortPixelFontAdvancePx(t, 0, true, 0) == PortPixelFontAdvancePx(t, 0, true, 1));
         CHECK(PortPixelFontAdvancePx(t, 33, false, 0) == (int)tier->monoAdvance);
     }
+
+    // Verify full peak white on bold stems plus smooth 8-bit grayscale edge pixels.
+    CHECK(peakAlpha == 255);
+    CHECK(midAlphaCount > 0);
     CHECK(PortPixelFontGetTier(-1) == NULL);
     CHECK(PortPixelFontGetTier(PORT_PIXEL_FONT_TIER_COUNT) == NULL);
+
+    free(occupied);
+    free(atlas);
+    free(srcAlpha);
 }
 
 static void CheckExactPixelQuadsAcrossModes()
@@ -118,6 +179,7 @@ static void CheckExactPixelQuadsAcrossModes()
     PortPixelFontQuadCoords q;
     const uint8_t slotA = (uint8_t)('A' - ' ');
     const PortPixelFontTier *t1 = PortPixelFontGetTier(1);
+    CHECK(t1 != NULL);
     const PortPixelFontGlyph &gA = t1->glyphs[slotA];
 
     // 400x240 gameplay (physScaleX = 1.0, visualScaleX = 1.0): exact 1:1 texel-to-pixel.
@@ -151,7 +213,7 @@ static void CheckExactPixelQuadsAcrossModes()
 int main()
 {
     CheckTierSelection();
-    CheckAtlasAndGlyphCoverage();
+    CheckRuntimeBakeAndAtlasPacking();
     CheckExactPixelQuadsAcrossModes();
     if (failures)
         return 1;
