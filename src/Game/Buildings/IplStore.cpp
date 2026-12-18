@@ -23,7 +23,9 @@
 #include "../Core/Game.h"
 #include "../Core/Pools.h"
 #include "../Core/QuadTree.h"
+#ifndef PLATFORM_3DS
 #include "../Core/Renderer.h"
+#endif
 #include "../Core/Timer.h"
 #include "../Core/World.h"
 #include "../Core/player.h"
@@ -115,6 +117,7 @@ void CIplStore::Initialise()
 
 // Equivalent: one byte off, base and index swapped in the read of m_aFlags (docs/symptoms/*pool-flag-reads-have-two-register-orders*): the original has
 // [ecx + esi], and this gives [esi + ecx]. It also has to wait for its ??_G, Flush and ~CPool at 405a60, 4049c0 and 405960
+#ifndef PLATFORM_3DS
 // #5729: the pools an IPL's instances fill, and the log of what's skipped for want of room (after SetIplsRequired)
 enum
 {
@@ -128,11 +131,14 @@ enum
 static int32 IplPoolShort(const int32 *need);
 static void LogIplSkip(int32 pool, const char *what, const char *ipl, int32 count, int32 model, const CVector &posn);
 static void LogIplSkipSummary();
+#endif
 
 void CIplStore::Shutdown()
 {
     RemoveAllIpls();
+#ifndef PLATFORM_3DS
     LogIplSkipSummary();  // #5729
+#endif
 
     for (int32 i = 0; i < GetSize(); i++)
     {
@@ -263,6 +269,8 @@ bool CIplStore::LoadIpl(int32 index, uint8 *pData, int32 size)
         {
             p_Header->pObjectInstances = (CFileObjectInstance *)(pData + (u_native)p_Header->pObjectInstances);
 
+#ifndef PLATFORM_3DS
+            // Skip desktop pool pre-check on 3DS because its 900-entry matrix cache recycles used slots.
             // #5729: room for every instance, or none is loaded: PC's pools were sized for PC's range, and a full one
             // was a crash (LoadObjectInstance, CEntity::Add). Skipped, the IPL is asked for again (ConvertBufferToObject)
             // and loads once there's room. Each instance takes a building or a dummy, at most one matrix, and PtrNodes
@@ -279,6 +287,7 @@ bool CIplStore::LoadIpl(int32 index, uint8 *pData, int32 size)
                     return false;
                 }
             }
+#endif
 
             for (UInt32 i = 0; i < p_Header->iNumObjectInstance; i++)
             {
@@ -728,6 +737,7 @@ void SetIfInteriorIplIsRequired(const CVector2D &posn, void *data)
         pIplDef->required = true;
 }
 
+#ifndef PLATFORM_3DS
 extern CMatrixLinkList gMatrixList;  // Placeable.cpp
 
 // #5729: SetIplsRequired's further test: an IPL within gfIplLoadMargin of the rect's centre is required too
@@ -836,6 +846,7 @@ static void SetIfIplIsRequiredFar(const CRect &rect, void *data)
     if (!pIplDef->interior && pIplDef->bb.DoesIntersect(centre, gfIplLoadMargin))
         pIplDef->required = true;
 }
+#endif
 
 void SetIfIplIsRequiredReducedBB(const CVector2D &posn, void *data)
 {
@@ -865,6 +876,7 @@ void CIplStore::SetIplsRequired(const CVector &posn, int32 areaCode)
     else if (entityAreaCode == CGame::currArea)
     {
         ms_pQuadTree->ForAllMatching(CVector2D(posn), SetIfIplIsRequired);
+#ifndef PLATFORM_3DS
         // #5729: PC loads a map IPL (its buildings, props and trees) once the camera is within 200 m of its entities'
         // bounds (350 m with one whose draw range is over 150 m: LoadIpl's Grow). That was as far as PC drew them; with
         // a larger Draw Distance or DrawDistanceToFog they're drawn further, so an IPL loading as the camera came up to
@@ -873,6 +885,7 @@ void CIplStore::SetIplsRequired(const CVector &posn, int32 areaCode)
         gfIplLoadMargin = CRenderer::GetIplLoadMargin();
         if (gfIplLoadMargin > 0.0f && IplRoomForFurther())
             ms_pQuadTree->ForAllMatching(CRect(CVector2D(posn), gfIplLoadMargin), SetIfIplIsRequiredFar);
+#endif
     }
     else
         ms_pQuadTree->ForAllMatching(CVector2D(posn), SetIfIplIsRequiredReducedBB);
