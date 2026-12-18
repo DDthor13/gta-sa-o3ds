@@ -265,6 +265,7 @@ set(PLATFORM_GAME_SOURCES
   source/text_3ds.cpp
   source/cdstream_3ds.cpp
   source/audio_3ds.cpp
+  source/audio_reverb_3ds.cpp
   source/diagnostics_3ds.cpp
   source/diagnostics_screen_3ds.cpp
   source/memory_3ds.cpp

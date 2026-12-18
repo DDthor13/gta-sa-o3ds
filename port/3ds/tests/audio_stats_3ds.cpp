@@ -7,6 +7,7 @@
 #include "Audio/AESmoothFadeThread.h"
 #include "Audio/AEStreamingChannel.h"
 #include "Audio/AEStreamingDecoder.h"
+#include "Audio/eax.h"
 #include "audio_stats_3ds.h"
 #include "diagnostics_3ds.h"
 #include "memory_3ds.h"
@@ -742,6 +743,86 @@ void TestConcurrentMixAndRelease()
     device->Release();
 }
 
+void TestEaxReverbPropertySetAndWetTail()
+{
+    ResetHostStubs(0);
+    LPDIRECTSOUND8 device = NULL;
+    CHECK(EAXDirectSoundCreate8(NULL, &device, NULL) == DS_OK);
+
+    WAVEFORMATEX format;
+    memset(&format, 0, sizeof(format));
+    format.wFormatTag = WAVE_FORMAT_PCM;
+    format.nChannels = 1;
+    format.nSamplesPerSec = 32728;
+    format.wBitsPerSample = 16;
+    format.nBlockAlign = 2;
+    format.nAvgBytesPerSec = 32728 * 2;
+
+    DSBUFFERDESC desc;
+    memset(&desc, 0, sizeof(desc));
+    desc.dwSize = sizeof(desc);
+    desc.dwFlags = DSBCAPS_LOCSOFTWARE | DSBCAPS_CTRL3D | DSBCAPS_CTRLVOLUME;
+    desc.dwBufferBytes = 512 * 2;
+    desc.lpwfxFormat = &format;
+
+    IDirectSoundBuffer *buf = NULL;
+    CHECK(device->CreateSoundBuffer(&desc, &buf, NULL) == DS_OK);
+    FillConstantMono16(buf, 16000);
+
+    IDirectSound3DBuffer *buf3d = NULL;
+    CHECK(buf->QueryInterface(IID_IDirectSound3DBuffer, (void **)&buf3d) == DS_OK);
+    IKsPropertySet *props = NULL;
+    CHECK(buf3d->QueryInterface(IID_IKsPropertySet, (void **)&props) == DS_OK);
+
+    GUID fxSlot = EAXPROPERTYID_EAX40_FXSlot0;
+    CHECK(props->Set(EAXPROPERTYID_EAX40_Context, EAXCONTEXT_PRIMARYFXSLOTID, NULL, 0, &fxSlot, sizeof(fxSlot)) ==
+          DS_OK);
+    GUID badSlot = GUID_NULL;
+    CHECK(props->Set(EAXPROPERTYID_EAX40_Context, EAXCONTEXT_PRIMARYFXSLOTID, NULL, 0, &badSlot, sizeof(badSlot)) ==
+          E_INVALIDARG);
+
+    uint32_t env = EAX_ENVIRONMENT_SEWERPIPE;
+    int32_t roomMb = -400;
+    int32_t srcRoom = EAXSOURCE_DEFAULTROOM;
+    CHECK(props->Set(EAXPROPERTYID_EAX40_FXSlot0, EAXREVERB_ENVIRONMENT, NULL, 0, &env, sizeof(env)) == DS_OK);
+    uint32_t badEnv = 99u;
+    CHECK(props->Set(EAXPROPERTYID_EAX40_FXSlot0, EAXREVERB_ENVIRONMENT, NULL, 0, &badEnv, sizeof(badEnv)) ==
+          E_INVALIDARG);
+    CHECK(props->Set(EAXPROPERTYID_EAX40_FXSlot0, EAXREVERB_ROOM, NULL, 0, &roomMb, sizeof(roomMb)) == DS_OK);
+    CHECK(props->Set(EAXPROPERTYID_EAX40_Source, EAXSOURCE_ROOM, NULL, 0, &srcRoom, sizeof(srcRoom)) == DS_OK);
+
+    // Play a short burst then stop; wet tail must continue ringing in output buffers.
+    CHECK(buf->Play(0, 0, 0) == DS_OK);
+    StepMixerBlocks(2);
+    CHECK(buf->Stop() == DS_OK);
+
+    long long tailAbsSum = 0;
+    for (int step = 0; step < 12; step++) {
+        StepMixerBlocks(1);
+        const short *pcm = queuedBufs[0]->data_pcm16;
+        for (unsigned int i = 0; i < GTASA_3DS_AUDIO_OUTPUT_FRAMES * 2u; i++)
+            tailAbsSum += pcm[i] >= 0 ? pcm[i] : -pcm[i];
+    }
+    CHECK(tailAbsSum > 5000);
+
+    // Mute room depth and verify reverb drains back to dry silence.
+    int32_t dryRoom = EAXREVERB_MINROOM;
+    CHECK(props->Set(EAXPROPERTYID_EAX40_FXSlot0, EAXREVERB_ROOM, NULL, 0, &dryRoom, sizeof(dryRoom)) == DS_OK);
+    StepMixerBlocks(GTASA_3DS_AUDIO_OUTPUT_BUFFERS + 2);
+    long long dryAbsSum = 0;
+    for (unsigned int b = 0; b < GTASA_3DS_AUDIO_OUTPUT_BUFFERS; b++) {
+        const short *pcm = queuedBufs[b]->data_pcm16;
+        for (unsigned int i = 0; i < GTASA_3DS_AUDIO_OUTPUT_FRAMES * 2u; i++)
+            dryAbsSum += pcm[i] >= 0 ? pcm[i] : -pcm[i];
+    }
+    CHECK(dryAbsSum == 0);
+
+    props->Release();
+    buf3d->Release();
+    buf->Release();
+    device->Release();
+}
+
 }  // namespace
 
 // Libctru, port, and Win32 stubs
@@ -933,6 +1014,7 @@ int main()
     TestSilentFallback();
     TestDeferredAndImmediate3D();
     TestConcurrentMixAndRelease();
+    TestEaxReverbPropertySetAndWetTail();
     if (failures) {
         printf("%d checks failed\n", failures);
         return 1;

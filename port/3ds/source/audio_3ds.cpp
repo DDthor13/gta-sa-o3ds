@@ -2,6 +2,7 @@
 #include <dsound.h>
 
 #include "audio_hooks_3ds.h"
+#include "audio_reverb_3ds.h"
 #include "diagnostics_3ds.h"
 #include "memory_3ds.h"
 #include "suspend_3ds.h"
@@ -53,6 +54,18 @@ const unsigned int MAX_BUFFER_BYTES = GTASA_3DS_AUDIO_MAX_BUFFER_BYTES;
 const unsigned int TOTAL_BUFFER_BYTES = GTASA_3DS_AUDIO_PCM_BUDGET;
 const unsigned int MAX_EQ_BANDS = 2;
 const float SOFTWARE_3D_GAIN = 0.5754399f;
+const float REVERB_MONO_SEND_SCALE = 0.7071068f;
+const ULONG EAX_DEFERRED_FLAG = 0x80000000u;
+const ULONG EAXCONTEXT_PRIMARYFXSLOTID_ID = 2u;
+const ULONG EAXREVERB_ENVIRONMENT_ID = 2u;
+const ULONG EAXREVERB_ROOM_ID = 5u;
+const ULONG EAXSOURCE_ROOM_ID = 7u;
+
+struct PendingReverbState {
+    uint32_t environment;
+    int32_t roomMb;
+    uint32_t gen;
+};
 
 struct ListenerState {
     float position[3];
@@ -87,6 +100,9 @@ uint32_t listenerPanGen = 1;
 uint32_t deferredCommitGen = 0;
 LightLock listenerLock;
 LightLock buffersLock;
+LightLock reverbLock;
+PendingReverbState pendingReverb = {0u, PORT_AUDIO_REVERB_ROOM_MIN_MB, 0u};
+PortAudioReverb3ds mixerReverb;
 
 void UpdateListenerBasisLocked()
 {
@@ -198,11 +214,7 @@ class Buffer3D : public IDirectSound3DBuffer {
 public:
     Buffer *owner;
 
-    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID, void **object)
-    {
-        *object = NULL;
-        return E_NOINTERFACE;
-    }
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void **object);
     ULONG STDMETHODCALLTYPE AddRef();
     ULONG STDMETHODCALLTYPE Release();
     HRESULT STDMETHODCALLTYPE SetPosition(D3DVALUE x, D3DVALUE y, D3DVALUE z, DWORD apply);
@@ -240,6 +252,8 @@ class Buffer : public IDirectSoundBuffer8 {
     LONG mixSnapVolume;
     DWORD fxCount;
     EqBand fx[MAX_EQ_BANDS];
+    LONG reverbRoomMb;
+    float reverbSendGain;
     LightLock lock;
 
     float Sample(DWORD frame, DWORD next, int channel, unsigned int fraction)
@@ -268,7 +282,7 @@ public:
           playbackRate(0), blockAlign(1), channels(1), bits(16), volume(DSBVOLUME_MAX), gain(1.0f), gainDirty(false),
           position(0), looping(false), playing(false), pendingCommitGen(0), positionDeferred(false), panLeft(1.0f),
           panRight(1.0f), panDirty(false), panListenerGen(0), mixLeft(1.0f), mixRight(1.0f), mixSnapPending(false),
-          mixSnapVolume(DSBVOLUME_MAX), fxCount(0), next(NULL), previous(NULL)
+          mixSnapVolume(DSBVOLUME_MAX), fxCount(0), reverbRoomMb(0), reverbSendGain(0.0f), next(NULL), previous(NULL)
     {
         sourcePosition[0] = sourcePosition[1] = sourcePosition[2] = 0.0f;
         pendingPosition[0] = pendingPosition[1] = pendingPosition[2] = 0.0f;
@@ -321,6 +335,8 @@ public:
         panLeft = panRight = 1.0f;
         panDirty = (caps & DSBCAPS_CTRL3D) != 0;
         panListenerGen = 0;
+        reverbRoomMb = 0;
+        reverbSendGain = (caps & DSBCAPS_CTRL3D) ? 1.0f : 0.0f;
         return DS_OK;
     }
 
@@ -370,6 +386,8 @@ public:
         mixSnapPending = false;
         mixSnapVolume = DSBVOLUME_MAX;
         fxCount = 0;
+        reverbRoomMb = 0;
+        reverbSendGain = (caps & DSBCAPS_CTRL3D) ? 1.0f : 0.0f;
         if (!(caps & GTASA_3DS_DSBCAPS_UNCLEARED))
             memset(data, 0, size);
         LightLock_Unlock(&lock);
@@ -611,8 +629,19 @@ public:
         LightLock_Unlock(&lock);
     }
 
-    void Mix(float *output, unsigned int outputFrames, const ListenerState &mixListener, uint32_t mixListenerGen,
-             uint32_t mixCommitGen)
+    void SetReverbRoom(LONG roomMb)
+    {
+        LightLock_Lock(&lock);
+        reverbRoomMb = roomMb;
+        reverbSendGain = (caps & DSBCAPS_CTRL3D)
+                             ? PortAudioReverbGainFromMb((int32_t)roomMb, PORT_AUDIO_REVERB_SOURCE_MIN_MB,
+                                                         PORT_AUDIO_REVERB_SOURCE_MAX_MB)
+                             : 0.0f;
+        LightLock_Unlock(&lock);
+    }
+
+    void Mix(float *output, float *reverbSend, unsigned int outputFrames, const ListenerState &mixListener,
+             uint32_t mixListenerGen, uint32_t mixCommitGen)
     {
         LightLock_Lock(&lock);
         if (!playing || !size || !outputFrames) {
@@ -683,6 +712,9 @@ public:
         }
         const float leftStep = (targetLeft - mixLeft) / outputFrames;
         const float rightStep = (targetRight - mixRight) / outputFrames;
+        const float sendScale =
+            (reverbSend && (caps & DSBCAPS_CTRL3D) && reverbSendGain > 0.0f) ? (reverbSendGain * REVERB_MONO_SEND_SCALE)
+                                                                             : 0.0f;
         float left = mixLeft;
         float right = mixRight;
 
@@ -710,6 +742,8 @@ public:
                     sample = fx[band].Run(0, sample);
                 output[i * 2] += sample * left;
                 output[i * 2 + 1] += sample * right;
+                if (sendScale > 0.0f)
+                    reverbSend[i] += sample * (left + right) * sendScale;
             } else {
                 float sampleLeft = Sample(frame, next, 0, fraction);
                 float sampleRight = Sample(frame, next, 1, fraction);
@@ -731,6 +765,74 @@ public:
     }
 };
 
+class PropertySet : public IKsPropertySet {
+    volatile LONG refs;
+    Buffer *owner;
+
+public:
+    explicit PropertySet(Buffer *buffer) : refs(1), owner(buffer) { owner->AddRef(); }
+    ~PropertySet() { owner->Release(); }
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID, void **object)
+    {
+        *object = NULL;
+        return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() { return __atomic_add_fetch(&refs, 1, __ATOMIC_ACQ_REL); }
+    ULONG STDMETHODCALLTYPE Release()
+    {
+        ULONG left = __atomic_sub_fetch(&refs, 1, __ATOMIC_ACQ_REL);
+        if (!left)
+            delete this;
+        return left;
+    }
+    HRESULT STDMETHODCALLTYPE Set(REFGUID set, ULONG id, LPVOID, ULONG, LPVOID data, ULONG length)
+    {
+        id &= ~EAX_DEFERRED_FLAG;
+        if (!data)
+            return E_INVALIDARG;
+        if (set == EAXPROPERTYID_EAX40_Context && id == EAXCONTEXT_PRIMARYFXSLOTID_ID && length >= sizeof(GUID))
+            return *(const GUID *)data == EAXPROPERTYID_EAX40_FXSlot0 ? DS_OK : E_INVALIDARG;
+        if (set == EAXPROPERTYID_EAX40_FXSlot0 && id == EAXREVERB_ENVIRONMENT_ID && length >= 4) {
+            uint32_t env = *(const uint32_t *)data;
+            if (env >= PORT_AUDIO_REVERB_ENV_COUNT)
+                return E_INVALIDARG;
+            LightLock_Lock(&reverbLock);
+            pendingReverb.environment = env;
+            pendingReverb.roomMb = PortAudioReverbGetPreset(env)->defaultRoomMb;
+            pendingReverb.gen++;
+            LightLock_Unlock(&reverbLock);
+            return DS_OK;
+        }
+        if (set == EAXPROPERTYID_EAX40_FXSlot0 && id == EAXREVERB_ROOM_ID && length >= 4) {
+            int32_t room = *(const int32_t *)data;
+            if (room < PORT_AUDIO_REVERB_ROOM_MIN_MB || room > PORT_AUDIO_REVERB_ROOM_MAX_MB)
+                return E_INVALIDARG;
+            LightLock_Lock(&reverbLock);
+            pendingReverb.roomMb = room;
+            pendingReverb.gen++;
+            LightLock_Unlock(&reverbLock);
+            return DS_OK;
+        }
+        if (set == EAXPROPERTYID_EAX40_Source && id == EAXSOURCE_ROOM_ID && length >= 4) {
+            int32_t room = *(const int32_t *)data;
+            if (room < PORT_AUDIO_REVERB_SOURCE_MIN_MB || room > PORT_AUDIO_REVERB_SOURCE_MAX_MB)
+                return E_INVALIDARG;
+            owner->SetReverbRoom((LONG)room);
+            return DS_OK;
+        }
+        return E_NOTIMPL;
+    }
+};
+
+HRESULT STDMETHODCALLTYPE Buffer3D::QueryInterface(REFIID iid, void **object)
+{
+    *object = NULL;
+    if (iid == IID_IKsPropertySet) {
+        *object = static_cast<IKsPropertySet *>(new PropertySet(owner));
+        return DS_OK;
+    }
+    return E_NOINTERFACE;
+}
 ULONG STDMETHODCALLTYPE Buffer3D::AddRef() { return owner->AddRef(); }
 ULONG STDMETHODCALLTYPE Buffer3D::Release() { return owner->Release(); }
 HRESULT STDMETHODCALLTYPE Buffer3D::SetPosition(D3DVALUE x, D3DVALUE y, D3DVALUE z, DWORD apply)
@@ -993,7 +1095,9 @@ class Device : public IDirectSound8 {
     bool openDspActive;
     bool silentOutput;
     bool mixerStackReserved;
+    uint32_t appliedReverbGen;
     float mixed[OUTPUT_FRAMES * 2];
+    float reverbSend[OUTPUT_FRAMES];
 
     static void MixerMain(void *parameter)
     {
@@ -1048,15 +1152,31 @@ class Device : public IDirectSound8 {
         mixListenerGen = listenerPanGen;
         mixCommitGen = deferredCommitGen;
         LightLock_Unlock(&listenerLock);
+
+        PendingReverbState mixReverb;
+        LightLock_Lock(&reverbLock);
+        mixReverb = pendingReverb;
+        LightLock_Unlock(&reverbLock);
+        if (mixReverb.gen != appliedReverbGen) {
+            PortAudioReverbConfigure(&mixerReverb, mixReverb.environment, mixReverb.roomMb);
+            appliedReverbGen = mixReverb.gen;
+        }
+        float *sendPtr = NULL;
+        if (destination && PortAudioReverbAcceptsSend(&mixerReverb)) {
+            memset(reverbSend, 0, sizeof(reverbSend));
+            sendPtr = reverbSend;
+        }
         // Mix and release buffers off buffersLock so main-thread allocations never stall.
         Buffer *snapshot[MAX_BUFFERS];
         unsigned int count = SnapshotBuffers(snapshot);
         for (unsigned int i = 0; i < count; i++) {
-            snapshot[i]->Mix(mixed, OUTPUT_FRAMES, mixListener, mixListenerGen, mixCommitGen);
+            snapshot[i]->Mix(mixed, sendPtr, OUTPUT_FRAMES, mixListener, mixListenerGen, mixCommitGen);
             snapshot[i]->Release();
         }
         if (!destination)
             return;
+        if (PortAudioReverbIsActive(&mixerReverb))
+            PortAudioReverbProcessBlock(&mixerReverb, sendPtr, mixed, OUTPUT_FRAMES);
         for (unsigned int frame = 0; frame < OUTPUT_FRAMES * 2; frame++) {
             float sample = mixed[frame];
             int value = (int)(sample + (sample >= 0.0f ? 0.5f : -0.5f));
@@ -1094,7 +1214,7 @@ class Device : public IDirectSound8 {
 public:
     Device() : refs(1), output(NULL), mixerThread(NULL), quit(false), pauseRequested(false), pauseEpoch(0),
                pausedEpoch(0), ndspStarted(false), openDspActive(false), silentOutput(false),
-               mixerStackReserved(false)
+               mixerStackReserved(false), appliedReverbGen(0u)
     {
         memset(waves, 0, sizeof(waves));
         LightEvent_Init(&wake, RESET_ONESHOT);
@@ -1181,6 +1301,13 @@ public:
         BumpListenerPanGenLocked();
         memset(&pendingListener, 0, sizeof(pendingListener));
         LightLock_Unlock(&listenerLock);
+        LightLock_Lock(&reverbLock);
+        pendingReverb.environment = 0u;
+        pendingReverb.roomMb = PORT_AUDIO_REVERB_ROOM_MIN_MB;
+        pendingReverb.gen = 0u;
+        LightLock_Unlock(&reverbLock);
+        PortAudioReverbInit(&mixerReverb);
+        appliedReverbGen = 0u;
         // Reset custom DSP component so every open prefers sdmc:/3ds/dspfirm.cdc first.
         ndspUseComponent(NULL, 0, 0, 0);
         openDspActive = false;

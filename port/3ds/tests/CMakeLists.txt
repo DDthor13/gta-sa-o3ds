@@ -138,6 +138,7 @@ find_package(Threads REQUIRED)
 add_executable(audio_stats_3ds_test
   audio_stats_3ds.cpp
   ../source/audio_3ds.cpp
+  ../source/audio_reverb_3ds.cpp
   ../source/audio_stats_3ds.cpp
   ../../../src/Game/Audio/AEStreamingChannel.cpp
   ../../../src/Game/Audio/AEAudioChannel.cpp
@@ -524,3 +525,9 @@ add_executable(cheat_keyboard_3ds_test cheat_keyboard_3ds.cpp ../source/cheat_ke
 set_property(TARGET cheat_keyboard_3ds_test PROPERTY CXX_STANDARD 98)
 target_include_directories(cheat_keyboard_3ds_test PRIVATE ../include ../../../src/Game)
 add_test(NAME cheat_keyboard_3ds COMMAND cheat_keyboard_3ds_test)
+
+# Verify Core 2 EAX 4.0 lightweight Schroeder/Freeverb wet bus presets, decay, dry bypass, and safety
+add_executable(audio_reverb_3ds_test audio_reverb_3ds.cpp ../source/audio_reverb_3ds.cpp)
+set_property(TARGET audio_reverb_3ds_test PROPERTY CXX_STANDARD 98)
+target_include_directories(audio_reverb_3ds_test PRIVATE ../include)
+add_test(NAME audio_reverb_3ds COMMAND audio_reverb_3ds_test)
