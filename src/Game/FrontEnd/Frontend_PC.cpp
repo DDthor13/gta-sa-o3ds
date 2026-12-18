@@ -3319,7 +3319,7 @@ void CMenuManager::UserInput()
     else
     {
 #ifdef PLATFORM_3DS
-        if (GetNumberOfMenuOptions() > 1 || CurrentScreen == SCR_UPDATE)
+        if (GetNumberOfMenuOptions() > 1 || CurrentScreen == SCR_UPDATE || CurrentScreen == SCR_3DS_CHEATS)
 #else
         if (GetNumberOfMenuOptions() > 1)
 #endif
@@ -3423,7 +3423,11 @@ void CMenuManager::UserInput()
         {
             if (CurrentScreen != SCR_MAINMENU && CurrentScreen != SCR_PAUSEMENU && CurrentScreen != SCR_SAVEGAMELIST &&
                 CurrentScreen != SCR_SAVE_AND_CHEAT_SCR && CurrentScreen != SCR_SAVE_WARNING_SCR &&
-                CurrentScreen != SCR_DELETE_WARNING && CurrentScreen != SCR_QUITTING_TO_OS)
+                CurrentScreen != SCR_DELETE_WARNING && CurrentScreen != SCR_QUITTING_TO_OS
+#ifdef PLATFORM_3DS
+                && CurrentScreen != SCR_3DS_CHEATS
+#endif
+            )
             {
                 DisplayTheMouse = false;
                 GoBackOneMenu = true;

@@ -516,6 +516,7 @@ void CMenuManager::DrawBackground()
     case SCR_OPTIONS:
 #ifdef PLATFORM_3DS
     case SCR_UPDATE:
+    case SCR_3DS_CHEATS:
 #endif
         backgroundToDraw = SPRITEI_MENU_BACKGROUND3;
         break;
@@ -611,6 +612,9 @@ void CMenuManager::DrawBackground()
 #ifdef PLATFORM_3DS
     case SCR_UPDATE:
         DrawUpdateScreen();
+        break;
+    case SCR_3DS_CHEATS:
+        DrawCheatsScreen();
         break;
 #endif
     default:
@@ -805,6 +809,12 @@ void CMenuManager::DrawStandardMenus(bool8 DrawingCurrentScreen)
         SyncMainMenuUpdateEntry();
 #endif
     }
+#ifdef PLATFORM_3DS
+    else if (CurrentScreen == SCR_PAUSEMENU)
+    {
+        SyncPauseMenuCheatsEntry();
+    }
+#endif
     CFont::SetBackground(false, false);
     CFont::SetProportional(true);
     CFont::SetOrientation(FO_LEFT);
@@ -2473,9 +2483,16 @@ void CMenuManager::ProcessUserInput(bool8 GoDownMenu, bool8 GoUpMenu, bool8 Ente
 #ifdef PLATFORM_3DS
     if (CurrentScreen == SCR_MAINMENU)
         SyncMainMenuUpdateEntry();
+    else if (CurrentScreen == SCR_PAUSEMENU)
+        SyncPauseMenuCheatsEntry();
     if (CurrentScreen == SCR_UPDATE)
     {
         ProcessUpdateScreenInput(GoDownMenu, GoUpMenu, EnterMenuOption, GoBackOneMenu);
+        return;
+    }
+    if (CurrentScreen == SCR_3DS_CHEATS)
+    {
+        ProcessCheatsScreenInput(GoDownMenu, GoUpMenu, EnterMenuOption, GoBackOneMenu, LeftRight);
         return;
     }
 #endif
@@ -3898,6 +3915,11 @@ uint8 CMenuManager::GetNumberOfMenuOptions()
         if (CurrentScreen == SCR_MAINMENU)
         {
             SyncMainMenuUpdateEntry();
+            oldCurrentScreen = FRONTEND_NONE;
+        }
+        else if (CurrentScreen == SCR_PAUSEMENU)
+        {
+            SyncPauseMenuCheatsEntry();
             oldCurrentScreen = FRONTEND_NONE;
         }
 #endif

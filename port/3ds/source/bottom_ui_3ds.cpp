@@ -7,6 +7,8 @@
 
 #include "bottom_pickers_3ds.h"
 #include "bottom_ui_3ds.h"
+#include "cheat_keyboard_3ds.h"
+#include "frontend_3ds.h"
 #include "render_3ds.h"
 #include "ui_typography_3ds.h"
 #include "updater_3ds.h"
@@ -100,6 +102,28 @@ const CRGBA COL_GEAR_DN_TXT(184, 242, 176, 255);
 const CRGBA COL_GEAR_TR_BG(76, 54, 16, 230);
 const CRGBA COL_GEAR_TR_TXT(255, 236, 170, 255);
 const CRGBA COL_GEAR_UP_BG(28, 28, 30, 220);
+const CRGBA COL_KB_WELL_BG(11, 12, 14, 255);
+const CRGBA COL_KB_CHAR_FILL(38, 41, 46, 255);
+const CRGBA COL_KB_CHAR_LIGHT(64, 69, 78, 255);
+const CRGBA COL_KB_CHAR_SHADE(22, 24, 28, 255);
+const CRGBA COL_KB_EDGE(8, 9, 10, 255);
+const CRGBA COL_KB_ACTION_FILL(30, 34, 40, 255);
+const CRGBA COL_KB_ACTION_LIGHT(54, 60, 70, 255);
+const CRGBA COL_KB_ACTION_FADED(23, 25, 28, 255);
+const CRGBA COL_KB_PRIMARY_FILL(186, 150, 62, 255);
+const CRGBA COL_KB_PRIMARY_LIGHT(232, 200, 110, 255);
+const CRGBA COL_KB_PRIMARY_SHADE(132, 104, 38, 255);
+const CRGBA COL_KB_PRIMARY_IDLE(58, 48, 24, 255);
+const CRGBA COL_KB_HELD_LIGHT(248, 224, 152, 255);
+const CRGBA COL_KB_HELD_SHADE(164, 132, 54, 255);
+const CRGBA COL_KB_BADGE_FILL(20, 22, 26, 255);
+const CRGBA COL_KB_BADGE_RIM(92, 100, 112, 255);
+const CRGBA COL_KB_OK_BG(24, 46, 28, 255);
+const CRGBA COL_KB_OK_EDGE(92, 184, 88, 255);
+const CRGBA COL_KB_OK_TXT(176, 244, 168, 255);
+const CRGBA COL_KB_ERR_BG(56, 22, 22, 255);
+const CRGBA COL_KB_ERR_EDGE(215, 92, 92, 255);
+const CRGBA COL_KB_ERR_TXT(255, 174, 174, 255);
 
 struct AircraftTelemetry {
     PortBottomAircraftTelemetryMode mode;
@@ -371,6 +395,15 @@ PortBottomRenderFingerprint BuildRenderFingerprint(PortBottomUiView view, CPlaye
         fp.menuOption = (int)FrontEndMenuManager.CurrentOption;
         fp.menuMain = FrontEndMenuManager.m_MainMenu != 0;
         fp.menuItemId = (int)ResolveActiveMenuItem(NULL);
+
+        if (fp.menuScreen == SCR_3DS_CHEATS) {
+            const PortCheatKbState &kb = PortCheatsKeyboardState();
+            const uint32_t nowMs = (uint32_t)CTimer::GetCurrentTimeInPauseMode();
+            const bool caretVisible = ((nowMs / 500u) & 1u) == 0u;
+            const bool statusVisible = PortCheatKbStatusVisible(kb, nowMs);
+            fp.updateTextHash = PortCheatKbRenderHash(kb, caretVisible, statusVisible);
+            return fp;
+        }
 
         PortUpdateStatus updateStatus;
         PortUpdateGetStatus(&updateStatus);
@@ -2123,6 +2156,8 @@ const char *ScreenHeaderFallback(int screen)
         return "LANGUAGE";
     case SCR_UPDATE:
         return "UPDATES";
+    case SCR_3DS_CHEATS:
+        return "CHEATS";
     case SCR_QUITTING_TO_OS:
         return "";
     default:
@@ -2177,6 +2212,8 @@ PortBottomMenuItemId ResolveActiveMenuItem(const char **outFallbackScreen)
         return PORT_MENU_ITEM_PAUSE_RESUME;
     case MENUOPT_UPDATE_OPEN:
         return (screen == SCR_MAINMENU) ? PORT_MENU_ITEM_MAIN_UPDATE_AVAILABLE : PORT_MENU_ITEM_OPT_CHECK_UPDATES;
+    case MENUOPT_CHEATS_OPEN:
+        return PORT_MENU_ITEM_PAUSE_CHEATS;
     case MENUOPT_SLIDER_BRIGHTNESS:
         return PORT_MENU_ITEM_DISPLAY_TOP_BRIGHTNESS;
     case MENUOPT_3DS_BOTTOM_BRIGHTNESS:
@@ -2500,6 +2537,201 @@ void DrawMenuDescriptionView(const PortBottomLayout &layout)
     }
 }
 
+// Draw a raised, chamfered keycap modeled on kgb's bevelled touch keyboard.
+void DrawCheatRaisedKeycap(const PortBottomRect &face, const CRGBA &fill, const CRGBA &bevelLight,
+                           const CRGBA &bevelShade, bool pressed, bool focused)
+{
+    const int x0 = face.x0;
+    const int x1 = face.x1;
+    const int y0 = face.y0 + (pressed ? 1 : 0);
+    const int y1 = face.y1;
+    const int lowerH = pressed ? 1 : PORT_CHEAT_KB_LOWER_EDGE;
+    const int faceY1 = y1 - lowerH;
+
+    if (x1 - x0 < 6 || faceY1 - y0 < 6)
+        return;
+
+    // Darker lower extrusion underneath the raised cap.
+    DrawSolidRect(x0 + 1, faceY1 - 1, x1 - 1, y1, COL_KB_EDGE);
+    DrawSolidRect(x0, faceY1 - 1, x1, y1 - 1, COL_KB_EDGE);
+
+    // Chamfered main face body.
+    DrawSolidRect(x0 + 1, y0, x1 - 1, faceY1, fill);
+    DrawSolidRect(x0, y0 + 1, x1, faceY1 - 1, fill);
+
+    // Top light bevel and bottom shade bevel.
+    DrawSolidRect(x0 + 1, y0, x1 - 1, y0 + 1, bevelLight);
+    DrawSolidRect(x0 + 1, faceY1 - 1, x1 - 1, faceY1, bevelShade);
+    DrawSolidRect(x0, y0 + 1, x0 + 1, faceY1 - 1, bevelLight);
+    DrawSolidRect(x1 - 1, y0 + 1, x1, faceY1 - 1, bevelShade);
+
+    // Crisp gold outline showing D-Pad cursor focus without obscuring the face.
+    if (focused && !pressed) {
+        DrawSolidRect(x0 + 1, y0, x1 - 1, y0 + 1, COL_GOLD);
+        DrawSolidRect(x0 + 1, faceY1 - 1, x1 - 1, faceY1, COL_GOLD);
+        DrawSolidRect(x0, y0 + 1, x0 + 1, faceY1 - 1, COL_GOLD);
+        DrawSolidRect(x1 - 1, y0 + 1, x1, faceY1 - 1, COL_GOLD);
+    }
+}
+
+void DrawCheatKeyBadge(int x0, int y0, int w, int h, const char *badgeText, const CRGBA &fill, const CRGBA &rim,
+                       const CRGBA &ink)
+{
+    DrawSolidRect(x0 + 1, y0, x0 + w - 1, y0 + h, rim);
+    DrawSolidRect(x0, y0 + 1, x0 + w, y0 + h - 1, rim);
+    if (w > 2 && h > 2)
+        DrawSolidRect(x0 + 1, y0 + 1, x0 + w - 1, y0 + h - 1, fill);
+    PrintPickerAscii(x0 + w / 2, y0 + 2, PORT_PICKER_FONT_TILE_COMPACT_SX, PORT_PICKER_FONT_TILE_COMPACT_SY,
+                     FO_CENTRE, ink, badgeText, w - 2);
+}
+
+void DrawCheatsKeyboardView()
+{
+    const PortCheatKbLayout &layout = PortCheatsKeyboardLayout();
+    const PortCheatKbState &state = PortCheatsKeyboardState();
+    const uint32_t nowMs = (uint32_t)CTimer::GetCurrentTimeInPauseMode();
+    const bool caretVisible = ((nowMs / 500u) & 1u) == 0u;
+    const bool statusVisible = PortCheatKbStatusVisible(state, nowMs);
+    const bool readyToSubmit = state.inputLen >= PORT_CHEAT_KB_MIN_CODE_LEN;
+
+    DrawSolidRect(0, 0, PORT_BOTTOM_SCREEN_WIDTH, PORT_BOTTOM_SCREEN_HEIGHT, COL_BG_WARM_BLACK);
+
+    // Top recessed input and feedback strip.
+    const PortBottomRect &bar = layout.inputBar;
+    CRGBA wellBg = COL_KB_WELL_BG;
+    CRGBA wellBorder = readyToSubmit ? COL_GOLD : COL_MENU_STEEL;
+    if (state.inputLen == 0 && statusVisible) {
+        if (state.status == PORT_CHEAT_KB_STATUS_ACTIVATED) {
+            wellBg = COL_KB_OK_BG;
+            wellBorder = COL_KB_OK_EDGE;
+        } else if (state.status == PORT_CHEAT_KB_STATUS_DEACTIVATED) {
+            wellBg = COL_WARN_BG;
+            wellBorder = COL_GOLD;
+        } else if (state.status == PORT_CHEAT_KB_STATUS_INVALID) {
+            wellBg = COL_KB_ERR_BG;
+            wellBorder = COL_KB_ERR_EDGE;
+        }
+    }
+    DrawBorderedRect(bar.x0, bar.y0, bar.x1, bar.y1, wellBg, wellBorder);
+
+    char countBuf[16];
+    snprintf(countBuf, sizeof(countBuf), "%d/%d", state.inputLen, PORT_CHEAT_KB_MAX_INPUT);
+    PrintPickerAscii(bar.x1 - 7, bar.y0 + 11, PORT_PICKER_FONT_TILE_COMPACT_SX, PORT_PICKER_FONT_TILE_COMPACT_SY,
+                     FO_RIGHT, COL_TEXT_MUTED, countBuf, 44);
+
+    if (state.inputLen > 0) {
+        float textSx = 0.36f;
+        float textSy = 0.72f;
+        const float maxCodeW = (float)(bar.x1 - bar.x0 - 58);
+        char codeGxt[64];
+        AsciiToGxtChar(state.input, codeGxt);
+        ConfigureFont(textSx, textSy, FO_FONT_STYLE_STANDARD, FO_LEFT, true, 0, COL_TEXT_PRIMARY);
+        float measured = CFont::GetStringWidth(codeGxt, true, false);
+        if (measured > maxCodeW) {
+            PortUiFitScaleUniform(maxCodeW, measured, &textSx, &textSy);
+            CFont::SetScale(textSx, textSy);
+            measured = CFont::GetStringWidth(codeGxt, true, false);
+        }
+        CFont::PrintString((float)(bar.x0 + 8), (float)(bar.y0 + 9), codeGxt);
+        if (caretVisible) {
+            if (measured > maxCodeW)
+                measured = maxCodeW;
+            const int cx = bar.x0 + 10 + (int)(measured + 0.5f);
+            if (cx + 2 < bar.x1 - 46)
+                DrawSolidRect(cx, bar.y0 + 9, cx + 2, bar.y0 + 23, COL_GOLD);
+        }
+    } else if (statusVisible) {
+        const char *msg = "CHEAT ACTIVATED";
+        CRGBA msgCol = COL_KB_OK_TXT;
+        if (state.status == PORT_CHEAT_KB_STATUS_DEACTIVATED) {
+            msg = "CHEAT DEACTIVATED";
+            msgCol = COL_WARN_TXT;
+        } else if (state.status == PORT_CHEAT_KB_STATUS_INVALID) {
+            msg = "INVALID CHEAT";
+            msgCol = COL_KB_ERR_TXT;
+        }
+        PrintPickerAscii(bar.x0 + 10, bar.y0 + 10, PORT_PICKER_FONT_SUBHEADER_SX, PORT_PICKER_FONT_SUBHEADER_SY,
+                         FO_LEFT, msgCol, msg, bar.x1 - bar.x0 - 56);
+    } else {
+        PrintPickerAscii(bar.x0 + 10, bar.y0 + 10, PORT_PICKER_FONT_SUBHEADER_SX, PORT_PICKER_FONT_SUBHEADER_SY,
+                         FO_LEFT, COL_TEXT_MUTED, "ENTER CHEAT CODE", bar.x1 - bar.x0 - 56);
+    }
+
+    // Five raised keycap rows matching kgb's 40 px finger-sized touch pitch.
+    for (int i = 0; i < layout.keyCount; i++) {
+        const PortCheatKbKey &key = layout.keys[i];
+        const bool pressed = state.touchDown && state.pressedIndex == i;
+        const bool focused = state.focusIndex == i;
+
+        CRGBA fill = COL_KB_CHAR_FILL;
+        CRGBA light = COL_KB_CHAR_LIGHT;
+        CRGBA shade = COL_KB_CHAR_SHADE;
+        CRGBA ink = COL_TEXT_PRIMARY;
+        bool faded = false;
+
+        if (pressed) {
+            fill = COL_GOLD;
+            light = COL_KB_HELD_LIGHT;
+            shade = COL_KB_HELD_SHADE;
+            ink = COL_BG_WARM_BLACK;
+        } else if (key.kind == PORT_CHEAT_KB_ENTER) {
+            if (readyToSubmit) {
+                fill = COL_KB_PRIMARY_FILL;
+                light = COL_KB_PRIMARY_LIGHT;
+                shade = COL_KB_PRIMARY_SHADE;
+                ink = COL_BG_WARM_BLACK;
+            } else {
+                fill = COL_KB_PRIMARY_IDLE;
+                light = COL_TRACK_DIVIDER;
+                shade = COL_KB_EDGE;
+                ink = COL_GOLD;
+            }
+        } else if (key.kind == PORT_CHEAT_KB_BACKSPACE || key.kind == PORT_CHEAT_KB_CLEAR) {
+            faded = state.inputLen == 0;
+            fill = faded ? COL_KB_ACTION_FADED : COL_KB_ACTION_FILL;
+            light = faded ? COL_TRACK_DIVIDER : COL_KB_ACTION_LIGHT;
+            shade = COL_KB_CHAR_SHADE;
+            ink = faded ? COL_TEXT_MUTED : COL_TEXT_PRIMARY;
+        } else if (key.kind == PORT_CHEAT_KB_BACK) {
+            fill = COL_KB_ACTION_FILL;
+            light = COL_KB_ACTION_LIGHT;
+            shade = COL_KB_CHAR_SHADE;
+            ink = COL_MENU_LIGHTBLUE;
+        }
+
+        DrawCheatRaisedKeycap(key.face, fill, light, shade, pressed, focused);
+
+        const int cx = (key.face.x0 + key.face.x1) / 2;
+        const int faceH = (key.face.y1 - (pressed ? 1 : PORT_CHEAT_KB_LOWER_EDGE)) - (key.face.y0 + (pressed ? 1 : 0));
+        const int faceTop = key.face.y0 + (pressed ? 1 : 0);
+
+        if (key.kind == PORT_CHEAT_KB_CHAR) {
+            PrintPickerAscii(cx, faceTop + (faceH - 15) / 2, 0.39f, 0.78f, FO_CENTRE, ink, key.label,
+                             key.face.x1 - key.face.x0 - 4);
+        } else {
+            const int badgeH = 13;
+            const int badgeW = (key.badge && strlen(key.badge) > 1) ? 38 : 15;
+            const int labelW = (int)(MeasureAsciiWidth(key.label, PORT_PICKER_FONT_HEADER_SX,
+                                                       PORT_PICKER_FONT_HEADER_SY, FO_FONT_STYLE_STANDARD) +
+                                     0.5f);
+            const int gap = 5;
+            const int groupW = badgeW + gap + labelW;
+            const int startX = cx - groupW / 2;
+            const int badgeY = faceTop + (faceH - badgeH) / 2;
+
+            CRGBA bFill = pressed ? COL_BG_WARM_BLACK : COL_KB_BADGE_FILL;
+            CRGBA bRim = pressed ? COL_KB_HELD_SHADE : (faded ? COL_TRACK_DIVIDER : COL_KB_BADGE_RIM);
+            CRGBA bInk = pressed ? COL_GOLD : (key.kind == PORT_CHEAT_KB_ENTER && readyToSubmit ? COL_GOLD : ink);
+            if (key.badge)
+                DrawCheatKeyBadge(startX, badgeY, badgeW, badgeH, key.badge, bFill, bRim, bInk);
+
+            PrintPickerAscii(startX + badgeW + gap, faceTop + (faceH - 12) / 2, PORT_PICKER_FONT_HEADER_SX,
+                             PORT_PICKER_FONT_HEADER_SY, FO_LEFT, ink, key.label,
+                             key.face.x1 - (startX + badgeW + gap) - 3);
+        }
+    }
+}
+
 bool ComputeLiveGameplayFlag(bool inMenu)
 {
     if (gGameState != GS_PLAYING_GAME || inMenu)
@@ -2677,6 +2909,10 @@ bool PortBottomUiGetMapStreamWindow(float *outOriginX, float *outOriginY, float 
 void PortBottomUiTouchDown(int x, int y)
 {
     EnsureInitialized();
+    if (PortCheatsIsScreenActive()) {
+        PortCheatsHandleTouchDown(x, y);
+        return;
+    }
     SyncLiveInteractionFlags();
     float sinH = 0.0f;
     float cosH = 1.0f;
@@ -2687,6 +2923,10 @@ void PortBottomUiTouchDown(int x, int y)
 void PortBottomUiTouchMove(int x, int y)
 {
     EnsureInitialized();
+    if (PortCheatsIsScreenActive()) {
+        PortCheatsHandleTouchMove(x, y);
+        return;
+    }
     float sinH = 0.0f;
     float cosH = 1.0f;
     GetHeadingSinCos(g_uiState.rotateWithCamera, &sinH, &cosH);
@@ -2696,6 +2936,10 @@ void PortBottomUiTouchMove(int x, int y)
 void PortBottomUiTouchUp(int x, int y)
 {
     EnsureInitialized();
+    if (PortCheatsIsScreenActive()) {
+        PortCheatsHandleTouchUp(x, y);
+        return;
+    }
     SyncLiveInteractionFlags();
     PortBottomAction action = PortBottomTouchUp(g_uiState, x, y);
     ExecuteAction(action);
@@ -2706,6 +2950,10 @@ void PortBottomUiTouchUp(int x, int y)
 void PortBottomUiTouchCancel()
 {
     EnsureInitialized();
+    if (PortCheatsIsScreenActive()) {
+        PortCheatsHandleTouchCancel();
+        return;
+    }
     PortBottomTouchCancel(g_uiState);
     PortBottomThrottleForceDirty(g_bottomThrottle);
 }
@@ -2786,7 +3034,10 @@ void PortBottomUiRender()
     } else if (activeOverlay == PORT_BOTTOM_OVERLAY_RADIO && ped) {
         DrawRadioPickerOverlay();
     } else if (view == PORT_BOTTOM_VIEW_MENU) {
-        DrawMenuDescriptionView(layout);
+        if (FrontEndMenuManager.PortCurrentScreen() == SCR_3DS_CHEATS)
+            DrawCheatsKeyboardView();
+        else
+            DrawMenuDescriptionView(layout);
     } else if (view == PORT_BOTTOM_VIEW_FULL_MAP && ped) {
         DrawFullMapView(layout, ped);
     } else if ((view == PORT_BOTTOM_VIEW_GROVE_SPLIT || view == PORT_BOTTOM_VIEW_PANORAMA) && ped) {

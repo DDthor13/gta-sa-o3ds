@@ -6,6 +6,8 @@
 
 class CMenuManager;
 struct sMenuEntry;
+struct PortCheatKbLayout;
+struct PortCheatKbState;
 
 // Layout constants for the scrollable 400x240 controls list on 3DS.
 #define PORT_REDEFINE_ROWS 14
@@ -106,5 +108,14 @@ void PortFrontendDrawEntryStrings(CMenuManager *menu, const sMenuEntry &entry, c
 void PortFrontendDrawSlider(CMenuManager *menu, const sMenuEntry &entry);
 void PortFrontendPrintRadioStationList(CMenuManager *menu);
 void PortFrontendSetDefaultPreferences(CMenuManager *menu, int8 screenToDefault);
+
+// Shared Cheats keyboard state and touch hooks bridging frontend and bottom UI.
+const PortCheatKbLayout &PortCheatsKeyboardLayout();
+PortCheatKbState &PortCheatsKeyboardState();
+bool PortCheatsIsScreenActive();
+void PortCheatsHandleTouchDown(int x, int y);
+void PortCheatsHandleTouchMove(int x, int y);
+void PortCheatsHandleTouchUp(int x, int y);
+void PortCheatsHandleTouchCancel();
 
 #endif

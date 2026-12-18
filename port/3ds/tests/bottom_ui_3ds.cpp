@@ -1282,6 +1282,10 @@ void CheckMenuDescriptionsAndWrap()
     CHECK(desc.hasContent && strcmp(desc.screenTitle, "USER TRACK OPTIONS") == 0);
     PortBottomDescribeMenuOption(PORT_MENU_ITEM_USER_SCAN, true, false, &desc);
     CHECK(desc.hasContent && strcmp(desc.screenTitle, "USER TRACK OPTIONS") == 0);
+    PortBottomDescribeMenuOption(PORT_MENU_ITEM_PAUSE_CHEATS, false, false, &desc);
+    CHECK(desc.hasContent && strcmp(desc.screenTitle, "PAUSE MENU") == 0);
+    CHECK(strcmp(desc.optionTitle, "CHEATS") == 0);
+    CHECK(desc.warning && desc.warning[0] != '\0');
 
     // Word wrapping splits on word boundaries, honors newlines, and breaks long tokens safely.
     char lines[6][64];

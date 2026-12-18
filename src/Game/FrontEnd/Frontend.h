@@ -620,6 +620,10 @@ public:
     void DrawUpdateScreen();
     void ProcessUpdateScreenInput(bool8 GoDownMenu, bool8 GoUpMenu, bool8 EnterMenuOption, bool8 GoBackOneMenu);
     void SyncMainMenuUpdateEntry();
+    void DrawCheatsScreen();
+    void ProcessCheatsScreenInput(bool8 GoDownMenu, bool8 GoUpMenu, bool8 EnterMenuOption, bool8 GoBackOneMenu,
+                                  Int8 LeftRight);
+    void SyncPauseMenuCheatsEntry();
     friend bool8 PortFrontendScanMissionPacks(CMenuManager *menu);
     friend bool PortFrontendDrawHelperText(CMenuManager *menu, char *passedHelper);
     friend void PortFrontendPrintRadioStationList(CMenuManager *menu);

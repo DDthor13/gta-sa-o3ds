@@ -518,3 +518,9 @@ target_compile_options(usertracks_3ds_test PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-Wn
 target_include_directories(usertracks_3ds_test PRIVATE ../include ../../linux/include ../../../src/Game
                            ../../../src/RenderWare/include ../../../thirdparty/dr_mp3)
 add_test(NAME usertracks_3ds COMMAND usertracks_3ds_test)
+
+# Verify Cheats bottom-screen keyboard layout, hit-testing, focus navigation, and JamCRC normalization
+add_executable(cheat_keyboard_3ds_test cheat_keyboard_3ds.cpp ../source/cheat_keyboard_3ds.cpp)
+set_property(TARGET cheat_keyboard_3ds_test PROPERTY CXX_STANDARD 98)
+target_include_directories(cheat_keyboard_3ds_test PRIVATE ../include ../../../src/Game)
+add_test(NAME cheat_keyboard_3ds COMMAND cheat_keyboard_3ds_test)

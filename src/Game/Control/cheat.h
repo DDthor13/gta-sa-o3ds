@@ -137,6 +137,15 @@ public:
     static void DoCheats();
     static void ResetCheats();
     static void AddToCheatString(char NewChar);
+#ifdef PLATFORM_3DS
+    enum eCheatSubmitResult
+    {
+        CHEAT_SUBMIT_INVALID = 0,
+        CHEAT_SUBMIT_ACTIVATED,
+        CHEAT_SUBMIT_DEACTIVATED,
+    };
+    static eCheatSubmitResult SubmitCheatCode(const char *code);
+#endif
     // the PlayStation 2's button-sequence cheats on the pads (#5701), beside PC's typed ones: cheat.cpp's DoCheats
     static void DoPadCheats();
     static void AddToPadCheatString(char NewChar);

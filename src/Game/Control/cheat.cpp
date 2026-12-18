@@ -680,6 +680,57 @@ void CCheat::AddToCheatString(char NewChar)
     }
 }
 
+#ifdef PLATFORM_3DS
+CCheat::eCheatSubmitResult CCheat::SubmitCheatCode(const char *code)
+{
+    if (!code || !code[0] || CCutsceneMgr::IsCutsceneRunning() || !FindPlayerPed())
+        return CHEAT_SUBMIT_INVALID;
+
+    char clean[CHEAT_STRING_LEN];
+    int32 len = 0;
+    for (const char *p = code; *p; p++)
+    {
+        char c = *p;
+        if (c == ' ' || c == '\t')
+            continue;
+        if (c >= 'a' && c <= 'z')
+            c = (char)(c - ('a' - 'A'));
+        if (!((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')))
+            return CHEAT_SUBMIT_INVALID;
+        if (len >= CHEAT_STRING_LEN - 1)
+            return CHEAT_SUBMIT_INVALID;
+        clean[len++] = c;
+    }
+    if (len < CHEAT_MIN_LENGTH)
+        return CHEAT_SUBMIT_INVALID;
+
+    char reversed[CHEAT_STRING_LEN];
+    for (int32 i = 0; i < len; i++)
+        reversed[i] = clean[len - 1 - i];
+    reversed[len] = '\0';
+
+    const uint32 hashKey = CKeyGen::GetKey(reversed);
+    for (int32 i = 0; i < NUM_CHEATS; i++)
+    {
+        if (m_aCheatHashKeys[i] == hashKey)
+        {
+            const bool wasActive = m_aCheatsActive[i] != 0;
+            if (wasActive)
+                CHud::SetHelpMessage(TheText.Get("CHEAT8"), true, false, false);
+            else
+                CHud::SetHelpMessage(TheText.Get("CHEAT1"), true, false, false);
+
+            CStats::IncrementStat(TIMES_CHEATED, 1.0f);
+            m_bHasPlayerCheated = true;
+            ActivateCheat(i);
+            m_CheatString[0] = 0;
+            return wasActive ? CHEAT_SUBMIT_DEACTIVATED : CHEAT_SUBMIT_ACTIVATED;
+        }
+    }
+    return CHEAT_SUBMIT_INVALID;
+}
+#endif
+
 void CCheat::WeaponCheat1()
 {
     CStreaming::RequestModel(MODEL_BRASSKNUCKLE, STRFLAG_DONTDELETE);

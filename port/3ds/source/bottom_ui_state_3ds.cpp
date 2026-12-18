@@ -1293,6 +1293,12 @@ void PortBottomDescribeMenuOption(PortBottomMenuItemId itemId, bool inMainMenu, 
         outDesc->optionTitle = "OPTIONS";
         outDesc->body = "Adjust controls, audio, top and bottom screen brightness, graphics, and language settings.";
         break;
+    case PORT_MENU_ITEM_PAUSE_CHEATS:
+        outDesc->screenTitle = "PAUSE MENU";
+        outDesc->optionTitle = "CHEATS";
+        outDesc->body = "Open the bottom-screen keyboard to enter PC cheat codes directly while paused in gameplay.";
+        outDesc->warning = "Saving after activating cheats flags the save file, just like the original PC game.";
+        break;
     case PORT_MENU_ITEM_PAUSE_QUIT:
         outDesc->screenTitle = "PAUSE MENU";
         outDesc->optionTitle = "QUIT GAME";
