@@ -89,6 +89,9 @@ public:
     Int32 writeSaUtraxDat(char *pPath, std::vector<tUserTrackInfo *> *pTracks, s_native file, Int32 *pOffset,
                           Int32 depth);
     bool startUtraxThread();
+#ifdef PLATFORM_3DS
+    bool SyncAutoScanIfChanged();
+#endif
 };
 
 extern CUserTracksStuff userTracksStuff;

@@ -3789,7 +3789,11 @@ void CMenuManager::SetDefaultPreferences(int8 ScreenToDefault)
         m_PrefsAudioOutputMode = AE_OUTPUT_MODE_STEREO;
         m_PrefsUseBass = true;
         m_PrefsAutoRetune = true;
+#ifdef PLATFORM_3DS
+        m_PrefsAutoMediaScan = true;
+#else
         m_PrefsAutoMediaScan = false;
+#endif
         m_PrefsPlayMode = AE_PLAY_MODE_RADIO;
         AudioEngine.SetMusicMasterVolume(FrontEndMenuManager.m_PrefsMusicVolume);
         AudioEngine.SetEffectsMasterVolume(FrontEndMenuManager.m_PrefsSfxVolume);

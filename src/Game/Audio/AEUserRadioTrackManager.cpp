@@ -37,6 +37,11 @@
 #include "AudioFileQT.h"
 
 #include "AEWMADecoder.h"
+#ifdef PLATFORM_3DS
+#include <string>
+#include "diag_hooks_3ds.h"
+#include "usertracks_scan_3ds.h"
+#endif
 
 // the file types InitializeUtrax knows by their extension, and how deep writeSaUtraxDat follows folders. Real names
 // unknown: Android has no user tracks
@@ -686,3 +691,151 @@ bool CUserTracksStuff::startUtraxThread()
     }
     return bFinished;
 }
+
+#ifdef PLATFORM_3DS
+namespace {
+
+const size_t MAX_USER_TRACK_INDEX_BYTES = 2u * 1024u * 1024u;
+
+bool ReadExistingIndexFile(const char *path, bool *exists, std::string *outData)
+{
+    *exists = false;
+    outData->clear();
+    DWORD attrs = GetFileAttributesA(path);
+    if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_DIRECTORY))
+        return true;
+
+    *exists = true;
+    s_native file = CFileMgr::OpenFile(path, "rb");
+    if (!file)
+        return false;
+    Int32 size = CFileMgr::GetTotalSize(file);
+    if (size < 0 || (size_t)size > MAX_USER_TRACK_INDEX_BYTES)
+    {
+        CFileMgr::CloseFile(file);
+        return false;
+    }
+    if (size > 0)
+    {
+        outData->resize((size_t)size);
+        Int32 got = CFileMgr::Read(file, &(*outData)[0], size);
+        if (got != size)
+        {
+            outData->clear();
+            CFileMgr::CloseFile(file);
+            return false;
+        }
+    }
+    CFileMgr::CloseFile(file);
+    return true;
+}
+
+void CollectUserTracksInMemory(CUserTracksStuff *owner, const char *path, std::string *filesBuf,
+                               std::vector<PortUserTrackIndexEntry> *entries, Int32 depth)
+{
+    if (depth >= USER_TRACKS_MAX_FOLDER_DEPTH)
+        return;
+
+    std::string search(path);
+    search += "\\*.*";
+    WIN32_FIND_DATAA findData;
+    HANDLE hFind = FindFirstFileA(search.c_str(), &findData);
+    if (hFind == INVALID_HANDLE_VALUE)
+        return;
+
+    do
+    {
+        if (findData.cFileName[0] == '.')
+            continue;
+        std::string fullPath(path);
+        fullPath += "\\";
+        fullPath += findData.cFileName;
+        if (findData.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+        {
+            CollectUserTracksInMemory(owner, fullPath.c_str(), filesBuf, entries, depth + 1);
+            continue;
+        }
+        Int32 trackType = owner->getAudioFileTypeByName(findData.cFileName);
+        if (trackType != USER_TRACK_NONE)
+        {
+            PortUserTrackIndexEntry entry;
+            entry.pathOffset = (int32_t)filesBuf->size();
+            entry.pathLength = (int32_t)fullPath.size();
+            entry.trackType = (int32_t)trackType;
+            filesBuf->append(fullPath);
+            entries->push_back(entry);
+        }
+    } while (FindNextFileA(hFind, &findData));
+    FindClose(hFind);
+}
+
+bool WriteRawIndexFile(const char *path, const std::string &data)
+{
+    s_native file = CFileMgr::OpenFile(path, "wb");
+    if (!file)
+        return false;
+    bool ok = true;
+    if (!data.empty())
+        ok = CFileMgr::Write(file, const_cast<char *>(data.data()), (Int32)data.size()) == (Int32)data.size();
+    CFileMgr::CloseFile(file);
+    return ok;
+}
+
+}  // namespace
+
+bool CUserTracksStuff::SyncAutoScanIfChanged()
+{
+    UserFilesFolder();
+
+    char *tracksRoot = UserFilePath("User Tracks\\");
+    std::string expectedFiles;
+    std::vector<PortUserTrackIndexEntry> expectedEntries;
+    CollectUserTracksInMemory(this, tracksRoot, &expectedFiles, &expectedEntries, 0);
+    delete[] tracksRoot;
+
+    char *filesPath = UserFilePath("sa-ufiles.dat");
+    char *tracksPath = UserFilePath("sa-utrax.dat");
+    bool filesExist = false;
+    bool tracksExist = false;
+    std::string diskFiles;
+    std::string diskTracks;
+    bool filesReadOk = ReadExistingIndexFile(filesPath, &filesExist, &diskFiles);
+    bool tracksReadOk = ReadExistingIndexFile(tracksPath, &tracksExist, &diskTracks);
+    delete[] filesPath;
+    delete[] tracksPath;
+
+    if (filesReadOk && tracksReadOk &&
+        PortUserTracksIndexMatches(expectedFiles, expectedEntries, filesExist, diskFiles, tracksExist, diskTracks))
+    {
+        if (!expectedEntries.empty())
+        {
+            char detail[64];
+            snprintf(detail, sizeof(detail), "auto-scan up to date (%u track%s)", (unsigned)expectedEntries.size(),
+                     expectedEntries.size() == 1 ? "" : "s");
+            PortDiagEvent("user tracks", detail);
+        }
+        return false;
+    }
+
+    std::string expectedTracksBytes;
+    PortUserTracksSerializeIndex(expectedEntries, &expectedTracksBytes);
+
+    char *filesTemp = UserFilePath("sa-ufiles.dat.tmp");
+    char *tracksTemp = UserFilePath("sa-utrax.dat.tmp");
+    bool wroteFiles = WriteRawIndexFile(filesTemp, expectedFiles);
+    bool wroteTracks = wroteFiles && WriteRawIndexFile(tracksTemp, expectedTracksBytes);
+    delete[] filesTemp;
+    delete[] tracksTemp;
+
+    if (ReplaceScanFiles(wroteTracks))
+    {
+        FrontEndMenuManager.m_PrefsLastUserTrackID = 0;
+        char detail[64];
+        snprintf(detail, sizeof(detail), "auto-scan updated (%u track%s)", (unsigned)expectedEntries.size(),
+                 expectedEntries.size() == 1 ? "" : "s");
+        PortDiagEvent("user tracks", detail);
+        return true;
+    }
+    return false;
+}
+#endif

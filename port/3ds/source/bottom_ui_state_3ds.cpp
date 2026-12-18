@@ -1520,7 +1520,7 @@ void PortBottomDescribeMenuOption(PortBottomMenuItemId itemId, bool inMainMenu, 
     case PORT_MENU_ITEM_USER_AUTO_SCAN:
         outDesc->screenTitle = "USER TRACK OPTIONS";
         outDesc->optionTitle = "AUTOMATIC MEDIA SCAN";
-        outDesc->body = "Automatically scans /3ds/gtasa/user/User Tracks/ on startup for new or removed tracks.";
+        outDesc->body = "Checks /3ds/gtasa/user/User Tracks/ on startup and rescans only when tracks change. Default: On.";
         break;
     case PORT_MENU_ITEM_USER_SCAN:
         outDesc->screenTitle = "USER TRACK OPTIONS";

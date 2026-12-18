@@ -1281,6 +1281,7 @@ void CheckMenuDescriptionsAndWrap()
     CHECK(desc.hasContent && strcmp(desc.screenTitle, "USER TRACK OPTIONS") == 0);
     PortBottomDescribeMenuOption(PORT_MENU_ITEM_USER_AUTO_SCAN, true, false, &desc);
     CHECK(desc.hasContent && strcmp(desc.screenTitle, "USER TRACK OPTIONS") == 0);
+    CHECK(strstr(desc.body, "only when tracks change") != NULL && strstr(desc.body, "Default: On") != NULL);
     PortBottomDescribeMenuOption(PORT_MENU_ITEM_USER_SCAN, true, false, &desc);
     CHECK(desc.hasContent && strcmp(desc.screenTitle, "USER TRACK OPTIONS") == 0);
     PortBottomDescribeMenuOption(PORT_MENU_ITEM_PAUSE_CHEATS, false, false, &desc);

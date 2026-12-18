@@ -990,6 +990,9 @@ Bool8 CAEAudioHardware::Initialise()
 
     if (FrontEndMenuManager.m_PrefsAutoMediaScan)
     {
+#ifdef PLATFORM_3DS
+        userTracksStuff.SyncAutoScanIfChanged();
+#else
         userTracksStuff.startUtraxThread();
 
         for (;;)
@@ -999,6 +1002,7 @@ Bool8 CAEAudioHardware::Initialise()
                 break;
             Sleep(100);
         }
+#endif
     }
 
     userTracksStuff.InitializeUtrax();

@@ -11,6 +11,7 @@
 #include "Audio/AEWMADecoder.h"
 #include "Audio/AEWaveDecoder.h"
 #include "Audio/AudioFileQT.h"
+#include "usertracks_scan_3ds.h"
 
 namespace {
 
@@ -411,12 +412,79 @@ void CheckWaveDecoder()
     }
 }
 
+void CheckAutoScanIndexComparison()
+{
+    std::vector<PortUserTrackIndexEntry> emptyEntries;
+    std::string emptyFiles;
+    std::string emptyTracks;
+
+    // 1. Empty folder with missing or empty index files requires no rescan.
+    CHECK(PortUserTracksIndexMatches(emptyFiles, emptyEntries, false, "", false, ""));
+    CHECK(PortUserTracksIndexMatches(emptyFiles, emptyEntries, true, "", true, ""));
+
+    // 2. Empty folder with stale non-empty index files must rescan to clear removed tracks.
+    CHECK(!PortUserTracksIndexMatches(emptyFiles, emptyEntries, true, "stale", true, "0123456789ab"));
+    CHECK(!PortUserTracksIndexMatches(emptyFiles, emptyEntries, false, "", true, "0123456789ab"));
+
+    // 3. Single track serializes as two identical 12-byte records (24 bytes) and skips unchanged rescans.
+    const std::string path1 = "sdmc:/3ds/gtasa/user\\User Tracks\\\\Flash FM.ogg";
+    std::vector<PortUserTrackIndexEntry> oneTrack;
+    PortUserTrackIndexEntry e1;
+    e1.pathOffset = 0;
+    e1.pathLength = (int32_t)path1.size();
+    e1.trackType = 1;
+    oneTrack.push_back(e1);
+
+    std::string oneTracksBytes;
+    PortUserTracksSerializeIndex(oneTrack, &oneTracksBytes);
+    CHECK(oneTracksBytes.size() == 24u);
+    CHECK(memcmp(oneTracksBytes.data(), oneTracksBytes.data() + 12, 12) == 0);
+    CHECK(PortUserTracksIndexMatches(path1, oneTrack, true, path1, true, oneTracksBytes));
+
+    // Missing either index file forces a scan.
+    CHECK(!PortUserTracksIndexMatches(path1, oneTrack, false, "", true, oneTracksBytes));
+    CHECK(!PortUserTracksIndexMatches(path1, oneTrack, true, path1, false, ""));
+
+    // 4. Adding a second track, renaming, or changing track type invalidates the index.
+    const std::string path2 = "sdmc:/3ds/gtasa/user\\User Tracks\\\\Fever 105.mp3";
+    std::string twoFiles = path1 + path2;
+    std::vector<PortUserTrackIndexEntry> twoTracks = oneTrack;
+    PortUserTrackIndexEntry e2;
+    e2.pathOffset = (int32_t)path1.size();
+    e2.pathLength = (int32_t)path2.size();
+    e2.trackType = 4;
+    twoTracks.push_back(e2);
+
+    std::string twoTracksBytes;
+    PortUserTracksSerializeIndex(twoTracks, &twoTracksBytes);
+    CHECK(twoTracksBytes.size() == 24u);
+    CHECK(!PortUserTracksIndexMatches(twoFiles, twoTracks, true, path1, true, oneTracksBytes));
+    CHECK(PortUserTracksIndexMatches(twoFiles, twoTracks, true, twoFiles, true, twoTracksBytes));
+
+    // Removing the second track invalidates the 2-track index.
+    CHECK(!PortUserTracksIndexMatches(path1, oneTrack, true, twoFiles, true, twoTracksBytes));
+
+    // Renaming a track invalidates the index even if length is identical.
+    const std::string renamedPath = "sdmc:/3ds/gtasa/user\\User Tracks\\\\VRock FM.ogg";
+    CHECK(renamedPath.size() == path1.size());
+    CHECK(!PortUserTracksIndexMatches(renamedPath, oneTrack, true, path1, true, oneTracksBytes));
+
+    // Changing codec type invalidates the index.
+    std::vector<PortUserTrackIndexEntry> changedType = oneTrack;
+    changedType[0].trackType = 4;
+    CHECK(!PortUserTracksIndexMatches(path1, changedType, true, path1, true, oneTracksBytes));
+
+    // Corrupted / truncated disk sa-utrax.dat invalidates the index.
+    CHECK(!PortUserTracksIndexMatches(path1, oneTrack, true, path1, true, oneTracksBytes.substr(0, 12)));
+}
+
 }  // namespace
 
 int main()
 {
     CheckMp3Decoder();
     CheckWaveDecoder();
+    CheckAutoScanIndexComparison();
     if (failures) {
         printf("%d failure(s)\n", failures);
         return 1;
