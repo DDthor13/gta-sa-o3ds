@@ -16,19 +16,24 @@ struct TierSpec {
     int dstHeight;
     int fallbackCapTop;
     int fallbackCapHeight;
+    uint8_t horizScale;
 };
 
-// Native 3DS physical tier targets matching GTA SA font1 proportions.
+// Native 3DS 1x (400px/320px) and 2x-wide (800px) tier targets matching font1 proportions.
 const TierSpec kTierSpecs[PORT_PIXEL_FONT_TIER_COUNT] = {
-    {0.25f, 10, 1, 6},
-    {0.30f, 12, 1, 7},
-    {0.37f, 15, 2, 9},
+    {0.25f, 10, 1, 6, 1},
+    {0.30f, 12, 1, 7, 1},
+    {0.37f, 15, 2, 9, 1},
+    {0.50f, 10, 1, 6, 2},
+    {0.60f, 12, 1, 7, 2},
+    {0.74f, 15, 2, 9, 2},
 };
 
-const float BAKE_SHARPEN = 0.55f;
-const float BAKE_GAMMA = 0.65f;
-const float BAKE_THRESHOLD_LO = 28.0f;
-const int MAX_CELL_W = 16;
+const float BAKE_SHARPEN = 0.65f;
+const float BAKE_GAMMA = 0.72f;
+const float BAKE_THRESHOLD_LO = 40.0f;
+const float BAKE_THRESHOLD_HI = 235.0f;
+const int MAX_CELL_W = 24;
 const int MAX_CELL_H = 18;
 const uint8_t REF_CAP_SLOT = (uint8_t)('H' - ' ');
 
@@ -72,10 +77,12 @@ void BuildToneLut(uint8_t lut[256])
 {
     for (int i = 0; i < 256; i++) {
         float v = (float)i;
-        if (v < BAKE_THRESHOLD_LO) {
+        if (v <= BAKE_THRESHOLD_LO) {
             lut[i] = 0u;
+        } else if (v >= BAKE_THRESHOLD_HI) {
+            lut[i] = 255u;
         } else {
-            float n = (v - BAKE_THRESHOLD_LO) / (255.0f - BAKE_THRESHOLD_LO);
+            float n = (v - BAKE_THRESHOLD_LO) / (BAKE_THRESHOLD_HI - BAKE_THRESHOLD_LO);
             int mapped = (int)floorf(powf(n, BAKE_GAMMA) * 255.0f + 0.5f);
             lut[i] = (uint8_t)ClampInt(mapped, 0, 255);
         }
@@ -194,14 +201,16 @@ bool PortPixelFontBakeFromFont1(const uint8_t *srcAlpha, int srcWidth, int srcHe
         tier.cellHeight = (uint8_t)dstH;
         tier.capTop = (uint8_t)spec.fallbackCapTop;
         tier.capHeight = (uint8_t)spec.fallbackCapHeight;
+        tier.horizScale = spec.horizScale;
+        const int hScale = (int)spec.horizScale;
         const int monoPx = (int)floorf((float)(unpropWidth ? unpropWidth : 24u) * spec.scaleX + 0.5f);
-        tier.monoAdvance = (uint8_t)ClampInt(monoPx, 4, 24);
+        tier.monoAdvance = (uint8_t)ClampInt(monoPx, 4 * hScale, 48);
 
         for (int slot = 0; slot < PORT_PIXEL_FONT_GLYPH_COUNT; slot++) {
             PortPixelFontGlyph &glyph = tier.glyphs[slot];
             const int rawWidth = (int)propWidths[slot];
             const int advPx = (int)floorf((float)rawWidth * spec.scaleX + 0.5f);
-            glyph.advance = (uint8_t)ClampInt(advPx, (slot == 0) ? 2 : 1, 24);
+            glyph.advance = (uint8_t)ClampInt(advPx, (slot == 0) ? (2 * hScale) : hScale, 48);
             if (slot == 0)
                 continue;
 
@@ -245,14 +254,14 @@ bool PortPixelFontBakeFromFont1(const uint8_t *srcAlpha, int srcWidth, int srcHe
                 memcpy(dstRow, srcRow, (size_t)gw);
             }
 
-            glyph.atlasX = (uint8_t)cursorX;
-            glyph.atlasY = (uint8_t)cursorY;
+            glyph.atlasX = (uint16_t)cursorX;
+            glyph.atlasY = (uint16_t)cursorY;
             glyph.width = (uint8_t)gw;
             glyph.height = (uint8_t)gh;
             glyph.offsetX = (int8_t)minX;
             glyph.offsetY = (int8_t)minY;
             if (rawWidth == 0 && gw > 0)
-                glyph.advance = (uint8_t)ClampInt(minX + gw + 1, 2, 24);
+                glyph.advance = (uint8_t)ClampInt(minX + gw + hScale, 2 * hScale, 48);
 
             if (slot == (int)REF_CAP_SLOT) {
                 tier.capTop = (uint8_t)minY;
@@ -314,17 +323,21 @@ void PortPixelFontInit(const uint8_t *propWidths, int propWidthCount, uint8_t un
         return;
 
     const size_t atlasBytes = (size_t)PORT_PIXEL_FONT_ATLAS_WIDTH * (size_t)PORT_PIXEL_FONT_ATLAS_HEIGHT;
+    const size_t tiersBytes = sizeof(PortPixelFontTier) * PORT_PIXEL_FONT_TIER_COUNT;
     uint8_t *atlas = (uint8_t *)malloc(atlasBytes);
-    if (!atlas) {
+    PortPixelFontTier *bakedTiers = (PortPixelFontTier *)malloc(tiersBytes);
+    if (!atlas || !bakedTiers) {
+        free(bakedTiers);
+        free(atlas);
         FreeSourceAlpha();
         return;
     }
 
-    PortPixelFontTier bakedTiers[PORT_PIXEL_FONT_TIER_COUNT];
     const bool baked = PortPixelFontBakeFromFont1(g_sourceAlpha, g_sourceWidth, g_sourceHeight, propWidths,
                                                   propWidthCount, unpropWidth, atlas, atlasBytes, bakedTiers);
     FreeSourceAlpha();
     if (!baked) {
+        free(bakedTiers);
         free(atlas);
         return;
     }
@@ -332,18 +345,22 @@ void PortPixelFontInit(const uint8_t *propWidths, int propWidthCount, uint8_t un
     RwRaster *raster =
         PortRenderCreateAlphaFontRaster(PORT_PIXEL_FONT_ATLAS_WIDTH, PORT_PIXEL_FONT_ATLAS_HEIGHT, atlas, true);
     free(atlas);
-    if (!raster)
+    if (!raster) {
+        free(bakedTiers);
         return;
+    }
     RwTexture *texture = RwTextureCreate(raster);
     if (!texture) {
         RwRasterDestroy(raster);
+        free(bakedTiers);
         return;
     }
     RwTextureSetName(texture, "font1_px");
     RwTextureSetFilterMode(texture, rwFILTERNEAREST);
     RwTextureSetAddressingU(texture, rwTEXTUREADDRESSCLAMP);
     RwTextureSetAddressingV(texture, rwTEXTUREADDRESSCLAMP);
-    memcpy(g_tiers, bakedTiers, sizeof(g_tiers));
+    memcpy(g_tiers, bakedTiers, tiersBytes);
+    free(bakedTiers);
     g_tiersReady = true;
     g_pixelFontTexture = texture;
 }

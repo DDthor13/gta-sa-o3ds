@@ -80,6 +80,13 @@ static void CheckTierSelection()
     // Tier 2: medium STANDARD labels (0.72..0.90).
     CHECK(PortPixelFontSelectTier(true, 0.0f, 0.42f, 0.75f, 1.0f) == 2);
     CHECK(PortPixelFontSelectTier(true, 0.0f, 0.48f, 0.88f, 1.0f) == 2);
+
+    // Wide 800x240 mode maps the same visual scales to 2x-wide tiers 3..5.
+    CHECK(PortPixelFontSelectTier(true, 0.0f, 0.25f, 0.48f, 1.0f, true) == 3);
+    CHECK(PortPixelFontSelectTier(true, 0.0f, 0.32f, 0.62f, 1.0f, true) == 4);
+    CHECK(PortPixelFontSelectTier(true, 0.0f, 0.40f, 0.589f, 0.8f, true) == 4);
+    CHECK(PortPixelFontSelectTier(true, 0.0f, 0.42f, 0.75f, 1.0f, true) == 5);
+    CHECK(PortPixelFontSelectTier(false, 0.0f, 0.30f, 0.60f, 1.0f, true) == -1);
 }
 
 static void CheckRuntimeBakeAndAtlasPacking()
@@ -106,7 +113,7 @@ static void CheckRuntimeBakeAndAtlasPacking()
     CHECK(!PortPixelFontBakeFromFont1(srcAlpha, srcW, srcH, propWidths, PORT_PIXEL_FONT_GLYPH_COUNT, 24u, atlas, 1024u,
                                       tiers));
 
-    // Bake all 3 tiers from synthetic 512x512 font1 alpha sheet.
+    // Bake all 6 tiers (3 normal 1x + 3 wide 2x) from synthetic 512x512 font1 alpha sheet.
     const bool baked =
         PortPixelFontBakeFromFont1(srcAlpha, srcW, srcH, propWidths, PORT_PIXEL_FONT_GLYPH_COUNT, 24u, atlas,
                                    (size_t)PORT_PIXEL_FONT_ATLAS_WIDTH * (size_t)PORT_PIXEL_FONT_ATLAS_HEIGHT, tiers);
@@ -119,16 +126,28 @@ static void CheckRuntimeBakeAndAtlasPacking()
 
     int peakAlpha = 0;
     int midAlphaCount = 0;
-    int prevCapH = 0;
+    int prevNormalCapH = 0;
+    int prevWideCapH = 0;
     for (int t = 0; t < PORT_PIXEL_FONT_TIER_COUNT; t++) {
         const PortPixelFontTier *tier = PortPixelFontGetTier(t);
         CHECK(tier != NULL);
-        CHECK(tier->capHeight > prevCapH);
-        prevCapH = tier->capHeight;
+        const int expectedHScale = (t < PORT_PIXEL_FONT_BASE_TIER_COUNT) ? 1 : 2;
+        CHECK((int)tier->horizScale == expectedHScale);
+        if (expectedHScale == 1) {
+            CHECK(tier->capHeight > prevNormalCapH);
+            prevNormalCapH = tier->capHeight;
+        } else {
+            CHECK(tier->capHeight > prevWideCapH);
+            prevWideCapH = tier->capHeight;
+            const PortPixelFontTier *base = PortPixelFontGetTier(t - PORT_PIXEL_FONT_BASE_TIER_COUNT);
+            CHECK(base != NULL);
+            CHECK(tier->capHeight == base->capHeight);
+            CHECK(tier->cellHeight == base->cellHeight);
+        }
 
         for (int slot = 0; slot < PORT_PIXEL_FONT_GLYPH_COUNT; slot++) {
             const PortPixelFontGlyph &g = tier->glyphs[slot];
-            CHECK(g.advance >= 2 && g.advance <= 16);
+            CHECK(g.advance >= 2 * expectedHScale && g.advance <= 24 * expectedHScale);
             if (slot == 0 || slot == 63) {
                 CHECK(g.width == 0 && g.height == 0);
                 continue;
@@ -137,6 +156,10 @@ static void CheckRuntimeBakeAndAtlasPacking()
             CHECK((int)g.atlasX >= 1 && (int)g.atlasY >= 1);
             CHECK((int)g.atlasX + (int)g.width < PORT_PIXEL_FONT_ATLAS_WIDTH);
             CHECK((int)g.atlasY + (int)g.height < PORT_PIXEL_FONT_ATLAS_HEIGHT);
+            if (expectedHScale == 2) {
+                const PortPixelFontGlyph &baseG = PortPixelFontGetTier(t - PORT_PIXEL_FONT_BASE_TIER_COUNT)->glyphs[slot];
+                CHECK(g.width > baseG.width);
+            }
 
             int glyphLit = 0;
             for (int py = 0; py < (int)g.height; py++) {
@@ -157,8 +180,8 @@ static void CheckRuntimeBakeAndAtlasPacking()
             CHECK(glyphLit > 0);
         }
 
-        // Edge tracking adds +1px to visible glyphs and leaves spaces unchanged.
-        CHECK(PortPixelFontAdvancePx(t, 33, true, 0) + 1 == PortPixelFontAdvancePx(t, 33, true, 1));
+        // Edge tracking adds +horizScale physical pixels to visible glyphs and leaves spaces unchanged.
+        CHECK(PortPixelFontAdvancePx(t, 33, true, 0) + expectedHScale == PortPixelFontAdvancePx(t, 33, true, 1));
         CHECK(PortPixelFontAdvancePx(t, 0, true, 0) == PortPixelFontAdvancePx(t, 0, true, 1));
         CHECK(PortPixelFontAdvancePx(t, 33, false, 0) == (int)tier->monoAdvance);
     }
@@ -188,13 +211,24 @@ static void CheckExactPixelQuadsAcrossModes()
     CHECK(Near(q.x1 - q.x0, (float)gA.width));
     CHECK(Near(q.y1 - q.y0, (float)gA.height));
 
-    // 800x240 wide squeezed frontend (physScaleX = 1.6, visualScaleX = 0.8, originX = -50): exact 2:1 integer wide px.
-    CHECK(PortPixelFontComputeQuad(1, slotA, 117.3f, 100.4f, 0.62f, true, 1.6f, 0.8f, -50.0f, &q));
+    // 800x240 wide squeezed frontend (physScaleX = 1.6, visualScaleX = 0.8, originX = -50): exact 1:1 800px wide tier.
+    const PortPixelFontTier *t4 = PortPixelFontGetTier(4);
+    CHECK(t4 != NULL);
+    const PortPixelFontGlyph &gWideA = t4->glyphs[slotA];
+    CHECK(PortPixelFontComputeQuad(4, slotA, 117.3f, 100.4f, 0.62f, true, 1.6f, 0.8f, -50.0f, &q));
     float physX0 = (q.x0 - (-50.0f)) * 1.6f;
     float physX1 = (q.x1 - (-50.0f)) * 1.6f;
     CHECK(IsInteger(physX0) && IsInteger(physX1));
-    CHECK(Near(physX1 - physX0, (float)gA.width * 2.0f));
+    CHECK(Near(physX1 - physX0, (float)gWideA.width));
     CHECK(IsInteger(q.y0) && IsInteger(q.y1));
+
+    // 800x240 full-width HUD (physScaleX = 2.0, visualScaleX = 1.0, originX = 0): exact 1:1 800px quad and advance.
+    CHECK(PortPixelFontComputeQuad(4, slotA, 40.3f, 100.4f, 0.62f, true, 2.0f, 1.0f, 0.0f, &q));
+    CHECK(IsInteger(q.x0 * 2.0f) && IsInteger(q.x1 * 2.0f));
+    CHECK(Near((q.x1 - q.x0) * 2.0f, (float)gWideA.width));
+    float advNormal = PortPixelFontAdvanceLogical(1, slotA, true, 1, 1.0f);
+    float advWide = PortPixelFontAdvanceLogical(4, slotA, true, 1, 1.0f);
+    CHECK(fabsf(advWide - advNormal) <= 0.6f);
 
     // Symmetric +/- 1px edge passes shift quad bounds by exact +/- 1 physical pixel.
     PortPixelFontQuadCoords qBase, qLeft, qRight, qUp, qDown;

@@ -1474,7 +1474,7 @@ void PortBottomDescribeMenuOption(PortBottomMenuItemId itemId, bool inMainMenu, 
     case PORT_MENU_ITEM_VFX_TOP_2D_MODE:
         outDesc->screenTitle = "GRAPHICS";
         outDesc->optionTitle = "TOP 2D MODE";
-        outDesc->body = "Top-screen 2D mode: 400x240, 2x AA (480x400), or 800x240 wide LCD. Both 2x AA and 800x240 draw 2x pixels (+887 KiB VRAM) at equal GPU cost; 800x240 is sharpest. Reverts to 400x240 in 3D.";
+        outDesc->body = "Top-screen 2D mode: 400x240, 2x AA (480x400), or 800x240 wide. Both draw 2x pixels (+887 KiB VRAM) at equal GPU cost; 800x240 is sharpest with crisp 800px text. Reverts to 400x240 in 3D.";
         outDesc->badges = PORT_MENU_BADGE_2D_ONLY;
         break;
     case PORT_MENU_ITEM_AUDIO_MUSIC_VOL:

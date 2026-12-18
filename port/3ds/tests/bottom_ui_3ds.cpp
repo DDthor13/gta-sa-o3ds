@@ -1134,6 +1134,7 @@ void CheckMenuDescriptionsAndWrap()
     CHECK(desc.badges == PORT_MENU_BADGE_2D_ONLY);
     CHECK(strstr(desc.body, "2x AA") != NULL);
     CHECK(strstr(desc.body, "equal GPU cost") != NULL && strstr(desc.body, "800x240 is sharpest") != NULL);
+    CHECK(strstr(desc.body, "crisp 800px text") != NULL);
     CHECK(strstr(desc.body, "400x240") != NULL && strstr(desc.body, "800x240") != NULL);
     char top2dLines[8][64];
     int top2dWrapped = PortBottomWrapText(desc.body, 40, 8, &top2dLines[0][0], 64);

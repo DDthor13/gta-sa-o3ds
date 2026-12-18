@@ -256,15 +256,17 @@ float CFont::GetCharacterSize(uint8 Character)
         Character = RemapCharacterWithoutGraphic(Character);
 
 #ifdef PLATFORM_3DS
+    float physScaleX = 1.0f;
     float visualScaleX = 1.0f;
-    FontSnapMetrics3ds(NULL, &visualScaleX, NULL);
+    FontSnapMetrics3ds(&physScaleX, &visualScaleX, NULL);
+    bool wide800 = physScaleX > visualScaleX * 1.5f;
     int pixelTier = PortPixelFontReady()
                         ? PortPixelFontSelectTier(Details.Style == FO_FONT_STYLE_STANDARD && !Details.ExtraFont,
-                                                  Details.Slope, Details.ScaleX, Details.ScaleY, visualScaleX)
+                                                  Details.Slope, Details.ScaleX, Details.ScaleY, visualScaleX, wide800)
                         : -1;
     if (pixelTier >= 0 && Character < PORT_PIXEL_FONT_GLYPH_COUNT)
-        return (float)PortPixelFontAdvancePx(pixelTier, Character, Details.Proportional != 0, Details.EdgeAmount) /
-               visualScaleX;
+        return PortPixelFontAdvanceLogical(pixelTier, Character, Details.Proportional != 0, Details.EdgeAmount,
+                                           visualScaleX);
 #endif
 
     if (Details.Proportional)
@@ -425,9 +427,10 @@ void CFont::PrintChar(float x, float y, uint8 Character)
             float visualScaleX = 1.0f;
             float originX = 0.0f;
             FontSnapMetrics3ds(&physScaleX, &visualScaleX, &originX);
+            bool wide800 = physScaleX > visualScaleX * 1.5f;
             int pixelTier = PortPixelFontSelectTier(RenderState.Style == FO_FONT_STYLE_STANDARD && !RenderState.ExtraFont,
                                                     RenderState.Slope, RenderState.ScaleX, RenderState.ScaleY,
-                                                    visualScaleX);
+                                                    visualScaleX, wide800);
             if (pixelTier >= 0 && Character < PORT_PIXEL_FONT_GLYPH_COUNT)
             {
                 PortPixelFontQuadCoords quad;
@@ -538,10 +541,11 @@ void CFont::RenderFontBuffer()
     float visualScaleX = 1.0f;
     float snapOriginX = 0.0f;
     FontSnapMetrics3ds(&physScaleX, &visualScaleX, &snapOriginX);
+    bool wide800 = physScaleX > visualScaleX * 1.5f;
     int statePixelTier =
         PortPixelFontReady()
             ? PortPixelFontSelectTier(RenderState.Style == FO_FONT_STYLE_STANDARD && !RenderState.ExtraFont,
-                                      RenderState.Slope, RenderState.ScaleX, RenderState.ScaleY, visualScaleX)
+                                      RenderState.Slope, RenderState.ScaleX, RenderState.ScaleY, visualScaleX, wide800)
             : -1;
 #endif
 
@@ -569,7 +573,8 @@ void CFont::RenderFontBuffer()
             statePixelTier =
                 PortPixelFontReady()
                     ? PortPixelFontSelectTier(RenderState.Style == FO_FONT_STYLE_STANDARD && !RenderState.ExtraFont,
-                                              RenderState.Slope, RenderState.ScaleX, RenderState.ScaleY, visualScaleX)
+                                              RenderState.Slope, RenderState.ScaleX, RenderState.ScaleY, visualScaleX,
+                                              wide800)
                     : -1;
 #endif
 
@@ -649,9 +654,8 @@ void CFont::RenderFontBuffer()
 #ifdef PLATFORM_3DS
             if (charPixelTier >= 0)
             {
-                x += (float)PortPixelFontAdvancePx(charPixelTier, ThisChar, RenderState.Proportional != 0,
-                                                   RenderState.EdgeAmount) /
-                     visualScaleX;
+                x += PortPixelFontAdvanceLogical(charPixelTier, ThisChar, RenderState.Proportional != 0,
+                                                 RenderState.EdgeAmount, visualScaleX);
                 if (ThisChar == 0)
                     x += RenderState.PixelsToAdd;
             }

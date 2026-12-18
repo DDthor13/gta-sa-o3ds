@@ -7,15 +7,16 @@
 
 #include "font_snap_3ds.h"
 
-// Fixed dimensions for the 3-tier runtime-baked native 3DS GPU_A8 font atlas.
-const int PORT_PIXEL_FONT_ATLAS_WIDTH = 256;
-const int PORT_PIXEL_FONT_ATLAS_HEIGHT = 256;
+// Fixed dimensions for the 6-tier runtime-baked native 3DS GPU_A8 font atlas.
+const int PORT_PIXEL_FONT_ATLAS_WIDTH = 512;
+const int PORT_PIXEL_FONT_ATLAS_HEIGHT = 512;
 const int PORT_PIXEL_FONT_GLYPH_COUNT = 192;
-const int PORT_PIXEL_FONT_TIER_COUNT = 3;
+const int PORT_PIXEL_FONT_BASE_TIER_COUNT = 3;
+const int PORT_PIXEL_FONT_TIER_COUNT = 6;
 
 struct PortPixelFontGlyph {
-    uint8_t atlasX;
-    uint8_t atlasY;
+    uint16_t atlasX;
+    uint16_t atlasY;
     uint8_t width;
     uint8_t height;
     uint8_t advance;
@@ -28,6 +29,7 @@ struct PortPixelFontTier {
     uint8_t capTop;
     uint8_t capHeight;
     uint8_t monoAdvance;
+    uint8_t horizScale;
     PortPixelFontGlyph glyphs[PORT_PIXEL_FONT_GLYPH_COUNT];
 };
 
@@ -42,8 +44,9 @@ struct PortPixelFontQuadCoords {
     float v1;
 };
 
-// Select a pixel-exact tier (0..2) for unslanted small STANDARD text, or -1 for fonts.txd.
-inline int PortPixelFontSelectTier(bool isStandardMain, float slope, float scaleX, float scaleY, float visualScaleX)
+// Select a native pixel-exact tier (0..2 normal, 3..5 wide 800px), or -1.
+inline int PortPixelFontSelectTier(bool isStandardMain, float slope, float scaleX, float scaleY, float visualScaleX,
+                                   bool wide800 = false)
 {
     if (!isStandardMain || slope != 0.0f || scaleX <= 0.0f || scaleY <= 0.0f || visualScaleX <= 0.0f)
         return -1;
@@ -53,14 +56,15 @@ inline int PortPixelFontSelectTier(bool isStandardMain, float slope, float scale
     float aspect = (scaleX * visualScaleX) / scaleY;
     if (aspect < 0.34f || aspect > 0.85f)
         return -1;
+    int baseTier = 2;
     if (physCellH < 10.6f)
-        return 0;
-    if (physCellH < 14.2f)
-        return 1;
-    return 2;
+        baseTier = 0;
+    else if (physCellH < 14.2f)
+        baseTier = 1;
+    return wide800 ? (baseTier + PORT_PIXEL_FONT_BASE_TIER_COUNT) : baseTier;
 }
 
-// Bake three 1:1 native-3DS GPU_A8 tiers directly from decoded font1 alpha and fonts.dat widths.
+// Bake standard 400px and wide 800px GPU_A8 tiers from font1 alpha and widths.
 bool PortPixelFontBakeFromFont1(const uint8_t *srcAlpha, int srcWidth, int srcHeight, const uint8_t *propWidths,
                                 int propWidthCount, uint8_t unpropWidth, uint8_t *outAtlas, size_t outAtlasBytes,
                                 PortPixelFontTier outTiers[PORT_PIXEL_FONT_TIER_COUNT]);
@@ -75,9 +79,21 @@ inline int PortPixelFontAdvancePx(int tierIndex, uint8_t slot, bool proportional
     if (!tier || slot >= PORT_PIXEL_FONT_GLYPH_COUNT)
         return 0;
     int base = proportional ? (int)tier->glyphs[slot].advance : (int)tier->monoAdvance;
+    int hScale = tier->horizScale > 0 ? (int)tier->horizScale : 1;
     if (edgeAmount > 0 && slot != 0 && slot != 63)
-        base += 1;
+        base += hScale;
     return base;
+}
+
+// Convert integer physical glyph advance into logical screen coordinates for the active tier.
+inline float PortPixelFontAdvanceLogical(int tierIndex, uint8_t slot, bool proportional, int edgeAmount,
+                                         float visualScaleX)
+{
+    const PortPixelFontTier *tier = PortPixelFontGetTier(tierIndex);
+    if (!tier || visualScaleX <= 0.0f)
+        return 0.0f;
+    float hScale = tier->horizScale > 0 ? (float)tier->horizScale : 1.0f;
+    return (float)PortPixelFontAdvancePx(tierIndex, slot, proportional, edgeAmount) / (visualScaleX * hScale);
 }
 
 // Compute pixel-aligned quad coordinates and exact integer texel UVs for one glyph.
@@ -95,12 +111,13 @@ inline bool PortPixelFontComputeQuad(int tierIndex, uint8_t slot, float x, float
     float snappedX = PortFontSnapToPixelGrid(x, physScaleX, originX);
     float snappedY = PortFontSnapToPixelGrid(y, 1.0f, 0.0f);
     int glyphOffX = proportional ? (int)g.offsetX : ((int)tier->monoAdvance - (int)g.width) / 2;
-    float invVisualX = 1.0f / visualScaleX;
+    float hScale = tier->horizScale > 0 ? (float)tier->horizScale : 1.0f;
+    float invGlyphX = 1.0f / (visualScaleX * hScale);
     float capTopY = floorf(snappedY + scaleY * 9.625f - (float)tier->capHeight * 0.5f + 0.5f);
 
-    outQuad->x0 = snappedX + (float)glyphOffX * invVisualX;
+    outQuad->x0 = snappedX + (float)glyphOffX * invGlyphX;
     outQuad->y0 = capTopY + (float)((int)g.offsetY - (int)tier->capTop);
-    outQuad->x1 = outQuad->x0 + (float)g.width * invVisualX;
+    outQuad->x1 = outQuad->x0 + (float)g.width * invGlyphX;
     outQuad->y1 = outQuad->y0 + (float)g.height;
 
     const float invW = 1.0f / (float)PORT_PIXEL_FONT_ATLAS_WIDTH;
