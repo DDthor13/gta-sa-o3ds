@@ -32,21 +32,43 @@ enum Port3dsAction
     PORT3DS_ACTION_SCREEN_LOG = 1u << 4,
 };
 
-// Sensitivity and radial deadzone bounds for New 3DS C-Stick response curve tuning.
-const int PORT_3DS_CSTICK_SENS_MIN = 50;
+// Sensitivity, deadzone, and response curve bounds for Circle Pad and C-Stick tuning.
+const int PORT_3DS_CSTICK_SENS_MIN = 25;
 const int PORT_3DS_CSTICK_SENS_MAX = 200;
 const int PORT_3DS_CSTICK_SENS_DEFAULT = 100;
-const int PORT_3DS_CSTICK_SENS_STEP = 10;
+const int PORT_3DS_CSTICK_SENS_STEP = 5;
+
+const int PORT_3DS_CPAD_SENS_MIN = 25;
+const int PORT_3DS_CPAD_SENS_MAX = 200;
+const int PORT_3DS_CPAD_SENS_DEFAULT = 100;
+const int PORT_3DS_CPAD_SENS_STEP = 5;
+const int PORT_3DS_CPAD_DEADZONE_DEFAULT = 12;
 
 const int PORT_3DS_CSTICK_DEADZONE_MIN = 5;
 const int PORT_3DS_CSTICK_DEADZONE_MAX = 40;
 const int PORT_3DS_CSTICK_DEADZONE_DEFAULT = 15;
 const int PORT_3DS_CSTICK_DEADZONE_STEP = 5;
 
+enum Port3dsStickCurve
+{
+    PORT_3DS_STICK_CURVE_LINEAR = 0,
+    PORT_3DS_STICK_CURVE_SMOOTH = 1,
+    PORT_3DS_STICK_CURVE_FINE = 2,
+    PORT_3DS_STICK_CURVE_COUNT = 3,
+    PORT_3DS_STICK_CURVE_DEFAULT = PORT_3DS_STICK_CURVE_SMOOTH,
+};
+
 struct Port3dsCStickConfig
 {
     int sensitivityPct;
     int deadzonePct;
+};
+
+struct Port3dsStickConfig
+{
+    int sensitivityPct;
+    int deadzonePct;
+    int curveMode;
 };
 
 struct Port3dsInputState
@@ -72,11 +94,18 @@ struct Port3dsChordState
 };
 
 int Port3dsClampCStickSensitivity(int pct);
+int Port3dsClampCirclePadSensitivity(int pct);
 int Port3dsClampCStickDeadzone(int pct);
+int Port3dsClampStickCurve(int mode);
+// Scale a continuous [-128, 128] stick axis smoothly into camera look output range.
+int16_t Port3dsScaleLookAxis(int16_t stick, int16_t maxOutput);
+// Map raw stick axes with radial deadzone, response curve, and sensitivity into pad range.
+void Port3dsMapStick(int16_t rawX, int16_t rawY, const Port3dsStickConfig &cfg, int32_t *outX, int32_t *outY);
 // Map raw C-Stick axes with radial deadzone and sensitivity scaling into pad range.
 void Port3dsMapCStick(int16_t rawX, int16_t rawY, const Port3dsCStickConfig &cfg, int32_t *outX, int32_t *outY);
 void Port3dsMapInput(const Port3dsInputState &input, Port3dsMappedState *output, Port3dsChordState *chord,
-                     const Port3dsCStickConfig *cstick = NULL);
+                     const Port3dsCStickConfig *cstick = NULL, const Port3dsStickConfig *circlePad = NULL,
+                     int cstickCurveMode = PORT_3DS_STICK_CURVE_LINEAR);
 const char *Port3dsJoyButtonName(int joyButton);
 
 #endif

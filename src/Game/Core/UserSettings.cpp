@@ -344,8 +344,10 @@ const UserSettingsKey UserSettingsKeys[] = {
     {"Controls", "InvertPadRightAxis", "0 or 1"},
     {"Controls", "Vibration", "1 the pad shakes, 0 it doesn't"},
 #ifdef PLATFORM_3DS
-    {"Controls", "CStickSensitivity", "C-Stick camera sensitivity in percent, 50 to 200 (100 the default)"},
+    {"Controls", "CirclePadSensitivity", "Circle Pad movement sensitivity in percent, 25 to 200 (100 the default)"},
+    {"Controls", "CStickSensitivity", "C-Stick camera sensitivity in percent, 25 to 200 (100 the default)"},
     {"Controls", "CStickDeadzone", "C-Stick radial deadzone in percent, 5 to 40 (15 the default)"},
+    {"Controls", "StickCurve", "Stick response curve: 0 linear, 1 smooth (the default), 2 fine"},
     {"Controls", "GyroAim", "0 off (the default), 1 active while aiming"},
     {"Controls", "GyroSensitivity", "Gyroscope aiming sensitivity, 1 to 10 (5 the default)"},
 #endif
@@ -1177,8 +1179,10 @@ const NamedKey NamedKeys[] = {
     {"MouseSmoothing", "Controls", "MouseSmoothing", false, NamedKey::NUMBER, 0, 50, "0"},
     {"Vibration", "Controls", "Vibration", false, NamedKey::BOOL, 0, 1, "1"},
 #ifdef PLATFORM_3DS
-    {"CStickSensitivity", "Controls", "CStickSensitivity", false, NamedKey::CLAMPED, 50, 200, "100"},
+    {"CirclePadSensitivity", "Controls", "CirclePadSensitivity", false, NamedKey::CLAMPED, 25, 200, "100"},
+    {"CStickSensitivity", "Controls", "CStickSensitivity", false, NamedKey::CLAMPED, 25, 200, "100"},
     {"CStickDeadzone", "Controls", "CStickDeadzone", false, NamedKey::CLAMPED, 5, 40, "15"},
+    {"StickCurve", "Controls", "StickCurve", false, NamedKey::CLAMPED, 0, 2, "1"},
     {"GyroAim", "Controls", "GyroAim", false, NamedKey::BOOL, 0, 1, "0"},
     {"GyroSensitivity", "Controls", "GyroSensitivity", false, NamedKey::CLAMPED, 1, 10, "5"},
 #endif

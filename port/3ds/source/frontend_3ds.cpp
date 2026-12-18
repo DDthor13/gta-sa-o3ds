@@ -65,8 +65,10 @@ int8 gChosenTopHudMode = -1;
 int8 gChosenTop2DMode = -1;
 int32 gChosenBottomBrightness = -1;
 
+int32 gChosenCirclePadSensitivity = -1;
 int32 gChosenCStickSensitivity = -1;
 int32 gChosenCStickDeadzone = -1;
+int8 gChosenStickCurve = -1;
 int8 gChosenGyroAimMode = -1;
 int32 gChosenGyroSensitivity = -1;
 
@@ -218,17 +220,19 @@ static const PortScreenOverride kScreenOverrides[] = {
       SCR_CONTROLLER_CONFIG_PC,
       1,
       {
-          {MENUOPT_SLIDER_CSTICK_SENS, "3DS_CSS", TI_OPTION, SCR_CONTROLLER_JOYPADSETTINGS, 0, 57, 110, {MENU_ALIGN_LEFT, 0}},
-          {MENUOPT_SLIDER_CSTICK_DEADZONE, "3DS_CSD", TI_OPTION, SCR_CONTROLLER_JOYPADSETTINGS, 0, 57, 144, {MENU_ALIGN_LEFT, 0}},
-          {MENUOPT_GYRO_AIM, "3DS_GYR", TI_OPTION, SCR_CONTROLLER_JOYPADSETTINGS, 0, 57, 178, {MENU_ALIGN_LEFT, 0}},
-          {MENUOPT_SLIDER_GYRO_SENS, "3DS_GYS", TI_OPTION, SCR_CONTROLLER_JOYPADSETTINGS, 0, 57, 212, {MENU_ALIGN_LEFT, 0}},
-          {MENUOPT_JUMP, "3DS_AXI", TI_ENTER, SCR_3DS_AXIS_INVERT, 0, 57, 256, {MENU_ALIGN_LEFT, 0}},
+          {MENUOPT_SLIDER_CPAD_SENS, "3DS_CPS", TI_OPTION, SCR_CONTROLLER_JOYPADSETTINGS, 0, 57, 96, {MENU_ALIGN_LEFT, 0}},
+          {MENUOPT_SLIDER_CSTICK_SENS, "3DS_CSS", TI_OPTION, SCR_CONTROLLER_JOYPADSETTINGS, 0, 57, 126, {MENU_ALIGN_LEFT, 0}},
+          {MENUOPT_SLIDER_CSTICK_DEADZONE, "3DS_CSD", TI_OPTION, SCR_CONTROLLER_JOYPADSETTINGS, 0, 57, 156, {MENU_ALIGN_LEFT, 0}},
+          {MENUOPT_STICK_CURVE, "3DS_SCV", TI_OPTION, SCR_CONTROLLER_JOYPADSETTINGS, 0, 57, 186, {MENU_ALIGN_LEFT, 0}},
+          {MENUOPT_GYRO_AIM, "3DS_GYR", TI_OPTION, SCR_CONTROLLER_JOYPADSETTINGS, 0, 57, 216, {MENU_ALIGN_LEFT, 0}},
+          {MENUOPT_SLIDER_GYRO_SENS, "3DS_GYS", TI_OPTION, SCR_CONTROLLER_JOYPADSETTINGS, 0, 57, 246, {MENU_ALIGN_LEFT, 0}},
+          {MENUOPT_JUMP, "3DS_AXI", TI_ENTER, SCR_3DS_AXIS_INVERT, 0, 57, 282, {MENU_ALIGN_LEFT, 0}},
           {MENUOPT_BACK, "FEDS_TB", TI_ENTER, SCR_CONTROLLER_CONFIG_PC, 0, 320, 360, {MENU_ALIGN_CENTRE, 0}},
       }}},
     {SCR_3DS_AXIS_INVERT,
      {"3DS_AXI",
       SCR_CONTROLLER_JOYPADSETTINGS,
-      4,
+      6,
       {
           {MENUOPT_ONOFF_JOY_LEFT_X_INVERSION, "FEJ_INX", TI_OPTION, SCR_3DS_AXIS_INVERT, 0, 57, 108, {MENU_ALIGN_LEFT, 0}},
           {MENUOPT_ONOFF_JOY_LEFT_Y_INVERSION, "FEJ_INY", TI_OPTION, SCR_3DS_AXIS_INVERT, 0, 57, 140, {MENU_ALIGN_LEFT, 0}},
@@ -585,6 +589,29 @@ void SetBottomBrightness(int32 level)
     PortBottomBrightnessSet(clamped, false);
 }
 
+int32 GetCirclePadSensitivity()
+{
+    if (gChosenCirclePadSensitivity < 0)
+    {
+        int32 value = PORT_3DS_CPAD_SENS_DEFAULT;
+        if (ReadRegistryNumber("CirclePadSensitivity", &value))
+            value = Port3dsClampCirclePadSensitivity(value);
+        else
+            value = PORT_3DS_CPAD_SENS_DEFAULT;
+        gChosenCirclePadSensitivity = value;
+    }
+    return gChosenCirclePadSensitivity;
+}
+
+void SetCirclePadSensitivity(int32 pct)
+{
+    int32 clamped = Port3dsClampCirclePadSensitivity(pct);
+    gChosenCirclePadSensitivity = clamped;
+    char value[16];
+    sprintf(value, "%d", (int)clamped);
+    WriteRegistryString("CirclePadSensitivity", value);
+}
+
 int32 GetCStickSensitivity()
 {
     if (gChosenCStickSensitivity < 0)
@@ -629,6 +656,29 @@ void SetCStickDeadzone(int32 pct)
     char value[16];
     sprintf(value, "%d", (int)clamped);
     WriteRegistryString("CStickDeadzone", value);
+}
+
+int32 GetStickCurve()
+{
+    if (gChosenStickCurve < 0)
+    {
+        int32 value = PORT_3DS_STICK_CURVE_DEFAULT;
+        if (ReadRegistryNumber("StickCurve", &value))
+            value = Port3dsClampStickCurve(value);
+        else
+            value = PORT_3DS_STICK_CURVE_DEFAULT;
+        gChosenStickCurve = (int8)value;
+    }
+    return gChosenStickCurve;
+}
+
+void SetStickCurve(int32 mode)
+{
+    int32 clamped = Port3dsClampStickCurve(mode);
+    gChosenStickCurve = (int8)clamped;
+    char value[16];
+    sprintf(value, "%d", (int)clamped);
+    WriteRegistryString("StickCurve", value);
 }
 
 int32 GetGyroAimMode()
@@ -683,8 +733,10 @@ void SetGyroSensitivity(int32 level)
 
 void PortFrontendResetControlsDefaults()
 {
+    SetCirclePadSensitivity(PORT_3DS_CPAD_SENS_DEFAULT);
     SetCStickSensitivity(PORT_3DS_CSTICK_SENS_DEFAULT);
     SetCStickDeadzone(PORT_3DS_CSTICK_DEADZONE_DEFAULT);
+    SetStickCurve(PORT_3DS_STICK_CURVE_DEFAULT);
     SetGyroAimMode(PORT_GYRO_OFF);
     SetGyroSensitivity(PORT_GYRO_SENS_DEFAULT);
 }
@@ -797,8 +849,10 @@ void PortFrontendOnLoadSettings(CMenuManager *menu)
     GetTopHudMode();
     GetTop2DMode();
     GetBottomBrightness();
+    GetCirclePadSensitivity();
     GetCStickSensitivity();
     GetCStickDeadzone();
+    GetStickCurve();
     PortGyroSetMode(GetGyroAimMode());
     PortGyroSetSensitivity(GetGyroSensitivity());
 }
@@ -846,6 +900,11 @@ bool PortFrontendHandleOption(CMenuManager *menu, uint8 action, int8 leftRight)
     case MENUOPT_3DS_TOP_2D:
         SetTop2DMode((GetTop2DMode() + (leftRight < 0 ? 2 : 1)) % 3);
         return true;
+    case MENUOPT_SLIDER_CPAD_SENS:
+        if (leftRight == 0)
+            return false;
+        SetCirclePadSensitivity(GetCirclePadSensitivity() + leftRight * PORT_3DS_CPAD_SENS_STEP);
+        return true;
     case MENUOPT_SLIDER_CSTICK_SENS:
         if (leftRight == 0)
             return false;
@@ -855,6 +914,10 @@ bool PortFrontendHandleOption(CMenuManager *menu, uint8 action, int8 leftRight)
         if (leftRight == 0)
             return false;
         SetCStickDeadzone(GetCStickDeadzone() + leftRight * PORT_3DS_CSTICK_DEADZONE_STEP);
+        return true;
+    case MENUOPT_STICK_CURVE:
+        SetStickCurve((GetStickCurve() + (leftRight < 0 ? PORT_3DS_STICK_CURVE_COUNT - 1 : 1)) %
+                      PORT_3DS_STICK_CURVE_COUNT);
         return true;
     case MENUOPT_GYRO_AIM:
         SetGyroAimMode(GetGyroAimMode() == PORT_GYRO_AIMING ? PORT_GYRO_OFF : PORT_GYRO_AIMING);
@@ -1009,6 +1072,7 @@ bool PortFrontendDrawHelperText(CMenuManager *menu, char *passedHelper)
             case MENUOPT_3DS_BOTTOM_BRIGHTNESS:
             case MENUOPT_SLIDER_LOD:
             case MENUOPT_SLIDER_MS_SPD_HORIZONTAL:
+            case MENUOPT_SLIDER_CPAD_SENS:
             case MENUOPT_SLIDER_CSTICK_SENS:
             case MENUOPT_SLIDER_CSTICK_DEADZONE:
             case MENUOPT_SLIDER_GYRO_SENS:
@@ -1340,8 +1404,10 @@ bool PortFrontendGetEntryLabel(const CMenuManager *menu, Int32 optionIndex, char
         {"3DS_T2D", "TOP 2D MODE"},
         {"FED_BRI", "TOP BRIGHTNESS"},
         {"3DS_BBR", "BOTTOM BRIGHTNESS"},
-        {"3DS_CSS", "C-STICK SENSITIVITY"},
+        {"3DS_CPS", "CIRCLE PAD SENS"},
+        {"3DS_CSS", "C-STICK SENS"},
         {"3DS_CSD", "C-STICK DEADZONE"},
+        {"3DS_SCV", "STICK CURVE"},
         {"3DS_GYR", "GYRO AIM"},
         {"3DS_GYS", "GYRO SENSITIVITY"},
         {"3DS_AXI", "AXIS INVERSIONS"},
@@ -1414,6 +1480,13 @@ char *PortFrontendGetOptionValue(uint8 action, char *printBuf)
         AsciiToGxtChar(kTop2dLabels[mode], printBuf);
         return printBuf;
     }
+    case MENUOPT_SLIDER_CPAD_SENS:
+    {
+        char text[16];
+        sprintf(text, "%d%%", (int)GetCirclePadSensitivity());
+        AsciiToGxtChar(text, printBuf);
+        return printBuf;
+    }
     case MENUOPT_SLIDER_CSTICK_SENS:
     {
         char text[16];
@@ -1426,6 +1499,13 @@ char *PortFrontendGetOptionValue(uint8 action, char *printBuf)
         char text[16];
         sprintf(text, "%d%%", (int)GetCStickDeadzone());
         AsciiToGxtChar(text, printBuf);
+        return printBuf;
+    }
+    case MENUOPT_STICK_CURVE:
+    {
+        static const char *const kStickCurveLabels[PORT_3DS_STICK_CURVE_COUNT] = {"LINEAR", "SMOOTH", "FINE"};
+        int32 mode = Port3dsClampStickCurve(GetStickCurve());
+        AsciiToGxtChar(kStickCurveLabels[mode], printBuf);
         return printBuf;
     }
     case MENUOPT_GYRO_AIM:
@@ -1448,8 +1528,8 @@ void PortFrontendDrawEntryStrings(CMenuManager *menu, const sMenuEntry &entry, c
     float mainPrintedWidth = 0.0f;
     const uint8 entryAction = entry.m_nAction;
     const bool isLabeledSlider =
-        entryAction == MENUOPT_SLIDER_CSTICK_SENS || entryAction == MENUOPT_SLIDER_CSTICK_DEADZONE ||
-        entryAction == MENUOPT_SLIDER_GYRO_SENS;
+        entryAction == MENUOPT_SLIDER_CPAD_SENS || entryAction == MENUOPT_SLIDER_CSTICK_SENS ||
+        entryAction == MENUOPT_SLIDER_CSTICK_DEADZONE || entryAction == MENUOPT_SLIDER_GYRO_SENS;
     const bool isSliderEntry =
         isLabeledSlider || entryAction == MENUOPT_SLIDER_BRIGHTNESS ||
         entryAction == MENUOPT_3DS_BOTTOM_BRIGHTNESS || entryAction == MENUOPT_SLIDER_MUSICVOLUME ||
@@ -1567,6 +1647,11 @@ void PortFrontendDrawSlider(CMenuManager *menu, const sMenuEntry &entry)
         value = (pos + 1.0f) / MOUSE_ACCEL_SLIDER_POSITIONS;
         break;
     }
+    case MENUOPT_SLIDER_CPAD_SENS:
+        sliderX = kLabeledSliderX;
+        value = (GetCirclePadSensitivity() - PORT_3DS_CPAD_SENS_MIN) /
+                (float)(PORT_3DS_CPAD_SENS_MAX - PORT_3DS_CPAD_SENS_MIN);
+        break;
     case MENUOPT_SLIDER_CSTICK_SENS:
         sliderX = kLabeledSliderX;
         value = (GetCStickSensitivity() - PORT_3DS_CSTICK_SENS_MIN) /

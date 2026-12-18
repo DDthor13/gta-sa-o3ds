@@ -62,11 +62,15 @@ void SetTop2DMode(int32 mode);
 int32 GetBottomBrightness();
 void SetBottomBrightness(int32 level);
 
-// Persisted 3DS C-Stick response curve and gyroscope aiming settings.
+// Persisted 3DS Circle Pad, C-Stick response curve, and gyroscope aiming settings.
+int32 GetCirclePadSensitivity();
+void SetCirclePadSensitivity(int32 pct);
 int32 GetCStickSensitivity();
 void SetCStickSensitivity(int32 pct);
 int32 GetCStickDeadzone();
 void SetCStickDeadzone(int32 pct);
+int32 GetStickCurve();
+void SetStickCurve(int32 mode);
 int32 GetGyroAimMode();
 void SetGyroAimMode(int32 mode);
 int32 GetGyroSensitivity();

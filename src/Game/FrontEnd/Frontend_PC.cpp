@@ -3410,6 +3410,7 @@ void CMenuManager::UserInput()
             case MENUOPT_SLIDER_BRIGHTNESS:
 #ifdef PLATFORM_3DS
             case MENUOPT_3DS_BOTTOM_BRIGHTNESS:
+            case MENUOPT_SLIDER_CPAD_SENS:
             case MENUOPT_SLIDER_CSTICK_SENS:
             case MENUOPT_SLIDER_CSTICK_DEADZONE:
             case MENUOPT_SLIDER_GYRO_SENS:
@@ -3460,6 +3461,7 @@ void CMenuManager::UserInput()
             case MENUOPT_SLIDER_BRIGHTNESS:
 #ifdef PLATFORM_3DS
             case MENUOPT_3DS_BOTTOM_BRIGHTNESS:
+            case MENUOPT_SLIDER_CPAD_SENS:
             case MENUOPT_SLIDER_CSTICK_SENS:
             case MENUOPT_SLIDER_CSTICK_DEADZONE:
             case MENUOPT_SLIDER_GYRO_SENS:
@@ -3490,6 +3492,7 @@ void CMenuManager::UserInput()
             case MENUOPT_SLIDER_BRIGHTNESS:
 #ifdef PLATFORM_3DS
             case MENUOPT_3DS_BOTTOM_BRIGHTNESS:
+            case MENUOPT_SLIDER_CPAD_SENS:
             case MENUOPT_SLIDER_CSTICK_SENS:
             case MENUOPT_SLIDER_CSTICK_DEADZONE:
             case MENUOPT_SLIDER_GYRO_SENS:
@@ -3553,6 +3556,7 @@ void CMenuManager::UserInput()
             case MENUOPT_SLIDER_BRIGHTNESS:
 #ifdef PLATFORM_3DS
             case MENUOPT_3DS_BOTTOM_BRIGHTNESS:
+            case MENUOPT_SLIDER_CPAD_SENS:
             case MENUOPT_SLIDER_CSTICK_SENS:
             case MENUOPT_SLIDER_CSTICK_DEADZONE:
             case MENUOPT_SLIDER_GYRO_SENS:

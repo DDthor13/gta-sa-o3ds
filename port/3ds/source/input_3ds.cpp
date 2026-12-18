@@ -65,12 +65,37 @@ int Port3dsClampCStickSensitivity(int pct)
     return ClampInt(pct, PORT_3DS_CSTICK_SENS_MIN, PORT_3DS_CSTICK_SENS_MAX);
 }
 
+int Port3dsClampCirclePadSensitivity(int pct)
+{
+    return ClampInt(pct, PORT_3DS_CPAD_SENS_MIN, PORT_3DS_CPAD_SENS_MAX);
+}
+
 int Port3dsClampCStickDeadzone(int pct)
 {
     return ClampInt(pct, PORT_3DS_CSTICK_DEADZONE_MIN, PORT_3DS_CSTICK_DEADZONE_MAX);
 }
 
-void Port3dsMapCStick(int16_t rawX, int16_t rawY, const Port3dsCStickConfig &cfg, int32_t *outX, int32_t *outY)
+int Port3dsClampStickCurve(int mode)
+{
+    return ClampInt(mode, PORT_3DS_STICK_CURVE_LINEAR, PORT_3DS_STICK_CURVE_COUNT - 1);
+}
+
+int16_t Port3dsScaleLookAxis(int16_t stick, int16_t maxOutput)
+{
+    if (stick == 0 || maxOutput <= 0)
+        return 0;
+    float scaled = (float)stick * ((float)maxOutput / 128.0f);
+    int32_t rounded = scaled >= 0.0f ? (int32_t)(scaled + 0.5f) : (int32_t)(scaled - 0.5f);
+    if (rounded == 0)
+        rounded = stick > 0 ? 1 : -1;
+    if (rounded > maxOutput)
+        rounded = maxOutput;
+    else if (rounded < -maxOutput)
+        rounded = -maxOutput;
+    return (int16_t)rounded;
+}
+
+void Port3dsMapStick(int16_t rawX, int16_t rawY, const Port3dsStickConfig &cfg, int32_t *outX, int32_t *outY)
 {
     float nx = ClampFloat((float)rawX / (float)STICK_MAX, -1.0f, 1.0f);
     float ny = ClampFloat((float)rawY / (float)STICK_MAX, -1.0f, 1.0f);
@@ -86,7 +111,13 @@ void Port3dsMapCStick(int16_t rawX, int16_t rawY, const Port3dsCStickConfig &cfg
     }
 
     // Rescale smoothly from zero at the deadzone edge to avoid a jump.
-    float t = (r - dz) / (1.0f - dz);
+    float t = ClampFloat((r - dz) / (1.0f - dz), 0.0f, 1.0f);
+    int curve = Port3dsClampStickCurve(cfg.curveMode);
+    if (curve == PORT_3DS_STICK_CURVE_SMOOTH)
+        t = t * sqrtf(t);
+    else if (curve == PORT_3DS_STICK_CURVE_FINE)
+        t = t * t;
+
     float sens = (float)Port3dsClampCStickSensitivity(cfg.sensitivityPct) / 100.0f;
     float scaled = ClampFloat(t * sens, 0.0f, 1.0f);
     float dirX = nx / r;
@@ -100,19 +131,42 @@ void Port3dsMapCStick(int16_t rawX, int16_t rawY, const Port3dsCStickConfig &cfg
         *outY = RoundAxis(dirY * magnitude);
 }
 
+void Port3dsMapCStick(int16_t rawX, int16_t rawY, const Port3dsCStickConfig &cfg, int32_t *outX, int32_t *outY)
+{
+    Port3dsStickConfig fullCfg;
+    fullCfg.sensitivityPct = cfg.sensitivityPct;
+    fullCfg.deadzonePct = cfg.deadzonePct;
+    fullCfg.curveMode = PORT_3DS_STICK_CURVE_LINEAR;
+    Port3dsMapStick(rawX, rawY, fullCfg, outX, outY);
+}
+
 void Port3dsMapInput(const Port3dsInputState &input, Port3dsMappedState *output, Port3dsChordState *chord,
-                     const Port3dsCStickConfig *cstick)
+                     const Port3dsCStickConfig *cstick, const Port3dsStickConfig *circlePad, int cstickCurveMode)
 {
     memset(output, 0, sizeof(*output));
-    output->leftX = ScaleStick(input.circleX);
-    // libctru up is positive
-    output->leftY = -ScaleStick(input.circleY);
+    if (circlePad != NULL) {
+        int32_t leftX = 0;
+        int32_t leftY = 0;
+        int16_t rawX = (int16_t)ClampInt(input.circleX, -STICK_MAX, STICK_MAX);
+        int16_t rawY = (int16_t)ClampInt(input.circleY, -STICK_MAX, STICK_MAX);
+        Port3dsMapStick(rawX, rawY, *circlePad, &leftX, &leftY);
+        output->leftX = (int)leftX;
+        output->leftY = (int)leftY;
+    } else {
+        output->leftX = ScaleStick(input.circleX);
+        // libctru up is positive
+        output->leftY = -ScaleStick(input.circleY);
+    }
     if (cstick != NULL) {
         int32_t rightX = 0;
         int32_t rightY = 0;
         int16_t rawX = (int16_t)ClampInt(input.cStickX, -STICK_MAX, STICK_MAX);
         int16_t rawY = (int16_t)ClampInt(input.cStickY, -STICK_MAX, STICK_MAX);
-        Port3dsMapCStick(rawX, rawY, *cstick, &rightX, &rightY);
+        Port3dsStickConfig rightCfg;
+        rightCfg.sensitivityPct = cstick->sensitivityPct;
+        rightCfg.deadzonePct = cstick->deadzonePct;
+        rightCfg.curveMode = cstickCurveMode;
+        Port3dsMapStick(rawX, rawY, rightCfg, &rightX, &rightY);
         output->rightX = (int)rightX;
         output->rightY = (int)rightY;
     } else {

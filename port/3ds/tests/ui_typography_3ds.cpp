@@ -167,10 +167,11 @@ static void CheckNonOverlappingPitches()
     CHECK(382.0f + 28.0f < 417.2f);
     CHECK(382.0f + 47.0f < 448.0f);
 
-    // SCR_CONTROLLER_JOYPADSETTINGS (110..212 step 34, Axis Inversions 256, Back 360) fits cleanly.
-    CHECK(110.0f - 5.0f > titleBottom);
-    CHECK(212.0f + 34.0f <= 256.0f);
-    CHECK(256.0f + 34.0f < 360.0f);
+    // SCR_CONTROLLER_JOYPADSETTINGS (96..246 step 30, Axis Inversions 282, Back 360) fits cleanly.
+    CHECK(96.0f - 5.0f > titleBottom);
+    CHECK(primaryLine < 30.0f);
+    CHECK(246.0f + 30.0f <= 282.0f);
+    CHECK(282.0f + 31.0f < 360.0f);
     CHECK(360.0f + 47.0f < 448.0f);
 
     // SCR_3DS_AXIS_INVERT (108..172 and 214..278 step 32, Back 360) fits cleanly.

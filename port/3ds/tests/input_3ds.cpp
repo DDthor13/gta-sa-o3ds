@@ -325,10 +325,14 @@ static int32_t Abs32(int32_t value)
 
 static void CheckCStickConfigClamp()
 {
-    CHECK(PORT_3DS_CSTICK_SENS_MIN == 50);
+    CHECK(PORT_3DS_CSTICK_SENS_MIN == 25);
     CHECK(PORT_3DS_CSTICK_SENS_MAX == 200);
     CHECK(PORT_3DS_CSTICK_SENS_DEFAULT == 100);
-    CHECK(PORT_3DS_CSTICK_SENS_STEP == 10);
+    CHECK(PORT_3DS_CSTICK_SENS_STEP == 5);
+    CHECK(PORT_3DS_CPAD_SENS_MIN == 25);
+    CHECK(PORT_3DS_CPAD_SENS_MAX == 200);
+    CHECK(PORT_3DS_CPAD_SENS_DEFAULT == 100);
+    CHECK(PORT_3DS_CPAD_SENS_STEP == 5);
     CHECK(PORT_3DS_CSTICK_DEADZONE_MIN == 5);
     CHECK(PORT_3DS_CSTICK_DEADZONE_MAX == 40);
     CHECK(PORT_3DS_CSTICK_DEADZONE_DEFAULT == 15);
@@ -336,11 +340,18 @@ static void CheckCStickConfigClamp()
 
     CHECK(Port3dsClampCStickSensitivity(10) == PORT_3DS_CSTICK_SENS_MIN);
     CHECK(Port3dsClampCStickSensitivity(-100) == PORT_3DS_CSTICK_SENS_MIN);
+    CHECK(Port3dsClampCStickSensitivity(25) == 25);
     CHECK(Port3dsClampCStickSensitivity(50) == 50);
     CHECK(Port3dsClampCStickSensitivity(100) == 100);
     CHECK(Port3dsClampCStickSensitivity(135) == 135);
     CHECK(Port3dsClampCStickSensitivity(200) == 200);
     CHECK(Port3dsClampCStickSensitivity(500) == PORT_3DS_CSTICK_SENS_MAX);
+    CHECK(Port3dsClampCirclePadSensitivity(10) == PORT_3DS_CPAD_SENS_MIN);
+    CHECK(Port3dsClampCirclePadSensitivity(65) == 65);
+    CHECK(Port3dsClampCirclePadSensitivity(300) == PORT_3DS_CPAD_SENS_MAX);
+    CHECK(Port3dsClampStickCurve(-1) == PORT_3DS_STICK_CURVE_LINEAR);
+    CHECK(Port3dsClampStickCurve(PORT_3DS_STICK_CURVE_SMOOTH) == PORT_3DS_STICK_CURVE_SMOOTH);
+    CHECK(Port3dsClampStickCurve(9) == PORT_3DS_STICK_CURVE_FINE);
 
     CHECK(Port3dsClampCStickDeadzone(0) == PORT_3DS_CSTICK_DEADZONE_MIN);
     CHECK(Port3dsClampCStickDeadzone(-20) == PORT_3DS_CSTICK_DEADZONE_MIN);
@@ -352,7 +363,7 @@ static void CheckCStickConfigClamp()
 
     // Out-of-range configuration values clamp cleanly inside the C-Stick mapper itself.
     const Port3dsCStickConfig lowRaw = {10, 0};
-    const Port3dsCStickConfig lowClamped = {50, 5};
+    const Port3dsCStickConfig lowClamped = {25, 5};
     const Port3dsCStickConfig highRaw = {500, 99};
     const Port3dsCStickConfig highClamped = {200, 40};
     const int16_t samples[][2] = {{7, 0}, {10, 0}, {62, 0}, {80, 40}, {156, 0}};
@@ -578,6 +589,42 @@ static void CheckCStickMapInputAndSpecialStick()
     Port3dsMapCStick(80, 80, def, &cx, &cy);
     Port3dsFilterSpecialVehicleStick((int)cx, (int)cy, &camX, &specialY, &yawX);
     CHECK(camX == 0 && specialY == (int)cy && yawX == 0 && specialY < 0);
+
+    // Response curves soften small deflections while preserving full-throw saturation.
+    const Port3dsStickConfig lin = {100, 12, PORT_3DS_STICK_CURVE_LINEAR};
+    const Port3dsStickConfig smooth = {100, 12, PORT_3DS_STICK_CURVE_SMOOTH};
+    const Port3dsStickConfig fine = {100, 12, PORT_3DS_STICK_CURVE_FINE};
+    int32_t linMid = 0, smoothMid = 0, fineMid = 0, dummyY = 0;
+    Port3dsMapStick(87, 0, lin, &linMid, &dummyY);
+    Port3dsMapStick(87, 0, smooth, &smoothMid, &dummyY);
+    Port3dsMapStick(87, 0, fine, &fineMid, &dummyY);
+    CHECK(fineMid > 0 && fineMid < smoothMid && smoothMid < linMid);
+
+    int32_t linFull = 0, smoothFull = 0, fineFull = 0;
+    Port3dsMapStick(156, 0, lin, &linFull, &dummyY);
+    Port3dsMapStick(156, 0, smooth, &smoothFull, &dummyY);
+    Port3dsMapStick(156, 0, fine, &fineFull, &dummyY);
+    CHECK(linFull == 2000 && smoothFull == 2000 && fineFull == 2000);
+
+    // Circle Pad config applies radial deadzone, curve, and sensitivity through Port3dsMapInput.
+    const Port3dsStickConfig cpadCfg = {50, 12, PORT_3DS_STICK_CURVE_SMOOTH};
+    Port3dsInputState cpadIn = {0, 18, 0, 87, 0};
+    Port3dsMapInput(cpadIn, &curved, NULL, &def, &cpadCfg, PORT_3DS_STICK_CURVE_FINE);
+    CHECK(curved.leftX == 0 && curved.leftY == 0);
+    CHECK(curved.rightX > 0 && curved.rightX < linMid);
+
+    cpadIn.circleX = 156;
+    Port3dsMapInput(cpadIn, &curved, NULL, &def, &cpadCfg, PORT_3DS_STICK_CURVE_SMOOTH);
+    CHECK(curved.leftX == 1000 && curved.leftY == 0);
+
+    // Continuous look scaling preserves micro-deflections without a 100/128 threshold jump.
+    CHECK(Port3dsScaleLookAxis(0, 78) == 0);
+    CHECK(Port3dsScaleLookAxis(1, 78) == 1);
+    CHECK(Port3dsScaleLookAxis(-1, 78) == -1);
+    CHECK(Port3dsScaleLookAxis(32, 78) == 20);
+    CHECK(Port3dsScaleLookAxis(64, 78) == 39);
+    CHECK(Port3dsScaleLookAxis(128, 78) == 78);
+    CHECK(Port3dsScaleLookAxis(-128, 78) == -78);
 }
 
 int main()

@@ -1,3 +1,6 @@
+#ifdef PLATFORM_3DS
+#include "special_stick_3ds.h"
+#endif
 #include "Pad.h"
 #include "Timer.h"
 #include "controllerconfig.h"
@@ -1603,11 +1606,15 @@ Int16 CPad::SniperModeLookLeftRight(CPed *pPed)
         }
     }
 
+#ifdef PLATFORM_3DS
+    return Stick;
+#else
     float fStick = Stick;
     return CMaths::Abs(fStick) > PAD_SNIPER_DEAD_ZONE
                ? (fStick > 0.0f ? (Int32)((fStick - PAD_SNIPER_DEAD_ZONE) * PAD_SNIPER_STICK_SCALE)
                                 : (Int32)((fStick + PAD_SNIPER_DEAD_ZONE) * PAD_SNIPER_STICK_SCALE))
                : 0;
+#endif
 }
 
 Int16 CPad::SniperModeLookUpDown(CPed *pPed)
@@ -1647,11 +1654,15 @@ Int16 CPad::SniperModeLookUpDown(CPed *pPed)
     if (bInvertLook4Pad)
         Stick = -Stick;
 
+#ifdef PLATFORM_3DS
+    return Stick;
+#else
     float fStick = Stick;
     return CMaths::Abs(fStick) > PAD_SNIPER_DEAD_ZONE
                ? (fStick > 0.0f ? (Int32)((fStick - PAD_SNIPER_DEAD_ZONE) * PAD_SNIPER_STICK_SCALE)
                                 : (Int32)((fStick + PAD_SNIPER_DEAD_ZONE) * PAD_SNIPER_STICK_SCALE))
                : 0;
+#endif
 }
 
 // not in Android's source: from this binary. The stick the ped walks with while aiming in first person, the one
@@ -1693,6 +1704,11 @@ Int16 CPad::SniperModeMoveUpDown(CPed *pPed)
 
 Int16 CPad::LookAroundLeftRight()
 {
+#ifdef PLATFORM_3DS
+    if (GetLookBehindForPed())
+        return 0;
+    return Port3dsScaleLookAxis(Pads[0].GetRightStickX(), 78);
+#else
     float StickX = Pads[0].GetRightStickX();
 
     if (ABS(StickX) > 100.0f && !GetLookBehindForPed())
@@ -1710,10 +1726,19 @@ Int16 CPad::LookAroundLeftRight()
     }
 
     return 0;
+#endif
 }
 
 Int16 CPad::LookAroundUpDown()
 {
+#ifdef PLATFORM_3DS
+    if (GetLookBehindForPed())
+        return 0;
+    Int16 StickY = Pads[0].GetRightStickY();
+    if (bInvertLook4Pad)
+        StickY = -StickY;
+    return Port3dsScaleLookAxis(StickY, 78);
+#else
     Int16 StickY = Pads[0].GetRightStickY();
 
     if (bInvertLook4Pad)
@@ -1734,6 +1759,7 @@ Int16 CPad::LookAroundUpDown()
     }
 
     return 0;
+#endif
 }
 
 Int16 CPad::AimWeaponLeftRight(CPed *pPed)

@@ -1198,8 +1198,10 @@ void CheckMenuDescriptionsAndWrap()
     CHECK(strstr(desc.body, "/3ds/gtasa/user/Gallery") != NULL);
 
     const PortBottomMenuItemId joypadItems[] = {
+        PORT_MENU_ITEM_CTRL_CPAD_SENS,
         PORT_MENU_ITEM_CTRL_CSTICK_SENS,
         PORT_MENU_ITEM_CTRL_CSTICK_DEADZONE,
+        PORT_MENU_ITEM_CTRL_STICK_CURVE,
         PORT_MENU_ITEM_CTRL_GYRO_AIM,
         PORT_MENU_ITEM_CTRL_GYRO_SENS,
         PORT_MENU_ITEM_CTRL_AXIS_INVERT,

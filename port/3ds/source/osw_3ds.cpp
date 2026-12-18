@@ -863,7 +863,13 @@ int CapturePad(unsigned int padID)
     Port3dsCStickConfig cstickCfg;
     cstickCfg.sensitivityPct = GetCStickSensitivity();
     cstickCfg.deadzonePct = GetCStickDeadzone();
-    Port3dsMapInput(input, &mapped, &inputChordState, &cstickCfg);
+    const int stickCurve = GetStickCurve();
+    // Keep menu stick navigation linear at full sensitivity regardless of gameplay tuning.
+    Port3dsStickConfig circleCfg;
+    circleCfg.sensitivityPct = FrontEndMenuManager.m_field5c ? PORT_3DS_CPAD_SENS_DEFAULT : GetCirclePadSensitivity();
+    circleCfg.deadzonePct = PORT_3DS_CPAD_DEADZONE_DEFAULT;
+    circleCfg.curveMode = FrontEndMenuManager.m_field5c ? PORT_3DS_STICK_CURVE_LINEAR : stickCurve;
+    Port3dsMapInput(input, &mapped, &inputChordState, &cstickCfg, &circleCfg, stickCurve);
     SendNativeActions(mapped.actions);
     ScreenActions(mapped.actions);
 
@@ -900,7 +906,7 @@ int CapturePad(unsigned int padID)
     float padX2 = state.lZ * 0.0005f;
     float padY2 = state.lRz * 0.0005f;
 
-    if (fabs(padX1) > 0.3f) {
+    if (padX1 != 0.0f) {
         if (FrontEndMenuManager.m_PrefsJoyLeftXInvert)
             padX1 = -padX1;
         if (!FrontEndMenuManager.m_PrefsJoyLeftAxisInvert)
@@ -908,7 +914,7 @@ int CapturePad(unsigned int padID)
         else
             pPad->PCTempJoyState.LeftStickY = padX1 * PAD_STICK_RANGE;
     }
-    if (fabs(padY1) > 0.3f) {
+    if (padY1 != 0.0f) {
         if (FrontEndMenuManager.m_PrefsJoyLeftYInvert)
             padY1 = -padY1;
         if (!FrontEndMenuManager.m_PrefsJoyLeftAxisInvert)

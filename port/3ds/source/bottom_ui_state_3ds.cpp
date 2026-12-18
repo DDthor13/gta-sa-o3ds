@@ -1508,12 +1508,12 @@ void PortBottomDescribeMenuOption(PortBottomMenuItemId itemId, bool inMainMenu, 
     case PORT_MENU_ITEM_CTRL_JOYPAD:
         outDesc->screenTitle = "CONTROLLER SETUP";
         outDesc->optionTitle = "JOYPAD SETTINGS";
-        outDesc->body = "Tune C-Stick sensitivity and deadzone, enable Gyro Aim, and configure Circle Pad or C-Stick axis inversions.";
+        outDesc->body = "Tune Circle Pad and C-Stick sensitivity, deadzone, response curve, Gyro Aim, and axis inversions.";
         break;
     case PORT_MENU_ITEM_CTRL_DEFAULTS:
         outDesc->screenTitle = "CONTROLLER SETUP";
         outDesc->optionTitle = "RESTORE DEFAULTS";
-        outDesc->body = "Resets C-Stick sensitivity, deadzone, Gyro Aim, and joypad axis inversions back to defaults.";
+        outDesc->body = "Resets Circle Pad, C-Stick, stick curve, Gyro Aim, and joypad axis inversions back to defaults.";
         break;
     case PORT_MENU_ITEM_CTRL_REDEFINE_FOOT:
         outDesc->screenTitle = "VIEW CONTROLS";
@@ -1530,15 +1530,25 @@ void PortBottomDescribeMenuOption(PortBottomMenuItemId itemId, bool inMainMenu, 
         outDesc->optionTitle = "FIXED 3DS LAYOUT";
         outDesc->body = "Control bindings follow a fixed PlayStation-style New 3DS layout and are read-only. Scroll with D-Pad or Circle Pad.";
         break;
+    case PORT_MENU_ITEM_CTRL_CPAD_SENS:
+        outDesc->screenTitle = "JOYPAD SETTINGS";
+        outDesc->optionTitle = "CIRCLE PAD SENSITIVITY";
+        outDesc->body = "Scales Circle Pad directional movement and steering from 25% to 200% in 5% steps with a smooth circular deadzone. Default: 100%.";
+        break;
     case PORT_MENU_ITEM_CTRL_CSTICK_SENS:
         outDesc->screenTitle = "JOYPAD SETTINGS";
         outDesc->optionTitle = "C-STICK SENSITIVITY";
-        outDesc->body = "Scales New 3DS C-Stick camera and aiming speed from 50% to 200%. Default: 100%.";
+        outDesc->body = "Scales New 3DS C-Stick camera and aiming speed from 25% to 200% in 5% steps with continuous look range. Default: 100%.";
         break;
     case PORT_MENU_ITEM_CTRL_CSTICK_DEADZONE:
         outDesc->screenTitle = "JOYPAD SETTINGS";
         outDesc->optionTitle = "C-STICK DEADZONE";
         outDesc->body = "Sets the circular C-Stick center deadzone (5% to 40%) with smooth rescaling from zero to remove edge jumpiness. Default: 15%.";
+        break;
+    case PORT_MENU_ITEM_CTRL_STICK_CURVE:
+        outDesc->screenTitle = "JOYPAD SETTINGS";
+        outDesc->optionTitle = "STICK CURVE";
+        outDesc->body = "Shapes low-deflection precision for Circle Pad and C-Stick: Linear (1:1), Smooth (finer near center), or Fine (extra granular). Default: Smooth.";
         break;
     case PORT_MENU_ITEM_CTRL_GYRO_AIM:
         outDesc->screenTitle = "JOYPAD SETTINGS";

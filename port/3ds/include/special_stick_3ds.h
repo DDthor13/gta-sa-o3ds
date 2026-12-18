@@ -1,6 +1,8 @@
 #ifndef GTASA_3DS_SPECIAL_STICK_H
 #define GTASA_3DS_SPECIAL_STICK_H
 
+#include <stdint.h>
+
 // Separate horizontal look from vertical special controls to prevent diagonal stick bleed.
 inline void Port3dsFilterSpecialVehicleStick(int rightX, int rightY, int *outCameraX, int *outSpecialY, int *outYawX)
 {
@@ -52,5 +54,8 @@ inline int Port3dsSpecialVehicleYawX(int rightX, int rightY)
     Port3dsFilterSpecialVehicleStick(rightX, rightY, 0, 0, &yawX);
     return yawX;
 }
+
+// Scale a continuous [-128, 128] stick axis smoothly into camera look output range.
+int16_t Port3dsScaleLookAxis(int16_t stick, int16_t maxOutput);
 
 #endif
