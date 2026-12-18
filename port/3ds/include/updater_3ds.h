@@ -26,6 +26,7 @@ struct PortUpdateStatus {
     char releaseTag[48];
     char assetName[96];
     char detail[128];
+    char releaseNotes[512];
     uint32_t bytesDone;
     uint32_t bytesTotal;
 };

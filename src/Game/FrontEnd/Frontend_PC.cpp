@@ -3322,7 +3322,11 @@ void CMenuManager::UserInput()
     }
     else
     {
+#ifdef PLATFORM_3DS
+        if (GetNumberOfMenuOptions() > 1 || CurrentScreen == SCR_UPDATE)
+#else
         if (GetNumberOfMenuOptions() > 1)
+#endif
         {
             AdditionalOptionInput(&GoUpMenu, &GoDownMenu);
 

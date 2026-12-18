@@ -2427,11 +2427,13 @@ void DrawMenuDescriptionView(const PortBottomLayout &layout)
 
     const bool isUpdaterItem = (itemId == PORT_MENU_ITEM_SCREEN_UPDATE || itemId == PORT_MENU_ITEM_OPT_CHECK_UPDATES ||
                                 itemId == PORT_MENU_ITEM_MAIN_UPDATE_AVAILABLE);
+    const bool hasReleaseNotes = isUpdaterItem && updateStatus.releaseNotes[0] != '\0';
     const float bodySx = hasWarning ? 0.30f : 0.32f;
     const float bodySy = hasWarning ? 0.58f : 0.62f;
     const float bodyStep = hasWarning ? 13.0f : 15.0f;
     const float bodyMaxY = hasWarning ? 136.0f : (isUpdaterItem ? 182.0f : 222.0f);
-    curY = DrawWrappedAscii(22.0f, curY, 276.0f, bodyMaxY, bodySx, bodySy, bodyStep, COL_TEXT_PRIMARY, desc.body);
+    if (!hasReleaseNotes)
+        curY = DrawWrappedAscii(22.0f, curY, 276.0f, bodyMaxY, bodySx, bodySy, bodyStep, COL_TEXT_PRIMARY, desc.body);
 
     if (isUpdaterItem) {
         char infoLine[128];
@@ -2442,7 +2444,20 @@ void DrawMenuDescriptionView(const PortBottomLayout &layout)
         else
             snprintf(infoLine, sizeof(infoLine), "Installed: v%s (CIA)", ver);
 
-        if (!hasWarning) {
+        if (hasReleaseNotes) {
+            const float notesMaxY = hasWarning ? 154.0f : 224.0f;
+            float metaY = DrawWrappedAscii(22.0f, curY, 276.0f, curY + 28.0f, 0.29f, 0.56f, 14.0f, COL_MENU_LIGHTBLUE,
+                                           infoLine);
+            if (metaY + 14.0f <= notesMaxY) {
+                DrawSolidRect(22, (int)metaY + 2, 298, (int)metaY + 3, COL_TRACK_DIVIDER);
+                metaY += 6.0f;
+                PrintAsciiFit(22.0f, metaY, 0.27f, 0.52f, FO_FONT_STYLE_SPACEAGE, FO_LEFT, true, 0, COL_GOLD,
+                              "RELEASE NOTES", 276.0f);
+                metaY += 13.0f;
+                DrawWrappedAscii(22.0f, metaY, 276.0f, notesMaxY, 0.27f, 0.52f, 12.5f, COL_TEXT_PRIMARY,
+                                 updateStatus.releaseNotes);
+            }
+        } else if (!hasWarning) {
             float metaY = curY + 4.0f;
             if (metaY < 186.0f) {
                 metaY = DrawWrappedAscii(22.0f, metaY, 276.0f, 206.0f, 0.29f, 0.56f, 14.0f, COL_MENU_LIGHTBLUE,

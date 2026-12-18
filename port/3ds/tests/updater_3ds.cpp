@@ -185,6 +185,44 @@ void TestReleaseJson()
 
     const char *bad = "{\"tag_name\":\"bad\",\"assets\":[]}";
     CHECK(!PortUpdateParseReleaseJson(bad, strlen(bad), &rel));
+
+    // Extract clean release notes from GitHub body while stripping QR/install/checksum boilerplate.
+    const char *withBody =
+        "{"
+        "\"tag_name\":\"v0.4.2\","
+        "\"draft\":false,"
+        "\"prerelease\":false,"
+        "\"body\":\"## Highlights Since `v0.4.1`\\n\\n"
+        "- **Master Shadows:** Disable all cast shadows.\\n"
+        "- **Controls:** Smoother [C-Stick](https://example.com) response \\u2014 zero jump.\\n\\n"
+        "### Install via FBI QR Code\\n\\n![QR](https://example.com/qr.png)\\n"
+        "<details><summary>Guides</summary>Hidden</details>\\n### SHA-256 Checksums\\nabc\","
+        "\"assets\":["
+        "  {\"name\":\"gtasa-3ds-v0.4.2.cia\",\"size\":4500000,"
+        "   \"browser_download_url\":\"https://github.com/haritos90/gta-sa-3ds/releases/download/v0.4.2/gtasa-3ds-v0.4.2.cia\"}"
+        "]"
+        "}";
+    CHECK(PortUpdateParseReleaseJson(withBody, strlen(withBody), &rel));
+    CHECK(strstr(rel.releaseNotes, "Highlights Since v0.4.1") != NULL);
+    CHECK(strstr(rel.releaseNotes, "- Master Shadows: Disable all cast shadows.") != NULL);
+    CHECK(strstr(rel.releaseNotes, "- Controls: Smoother C-Stick response - zero jump.") != NULL);
+    CHECK(strstr(rel.releaseNotes, "https://example.com") == NULL);
+    CHECK(strstr(rel.releaseNotes, "Install via FBI") == NULL);
+    CHECK(strstr(rel.releaseNotes, "SHA-256") == NULL);
+    CHECK(strstr(rel.releaseNotes, "<details") == NULL);
+
+    // Handle null body cleanly without failing release parsing.
+    const char *nullBody =
+        "{\"tag_name\":\"v0.4.3\",\"draft\":false,\"prerelease\":false,\"body\":null,\"assets\":[]}";
+    CHECK(PortUpdateParseReleaseJson(nullBody, strlen(nullBody), &rel));
+    CHECK(rel.releaseNotes[0] == '\0');
+
+    // Truncate very long notes cleanly within a small output buffer.
+    char tiny[48];
+    CHECK(PortUpdateFormatReleaseNotes("- First bullet line\n- Second much longer bullet line that overflows",
+                                       tiny, sizeof(tiny)));
+    CHECK(strlen(tiny) < sizeof(tiny));
+    CHECK(strstr(tiny, "...") != NULL);
 }
 
 void TestUrlAndHttp()

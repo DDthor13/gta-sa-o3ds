@@ -171,7 +171,18 @@ bool JsonParseString(JsonCursor *c, char *out, size_t outSize)
                     code = (code << 4) | HexValue(c->data[c->pos + i]);
                 }
                 c->pos += 4;
-                ch = (code >= 0x20 && code <= 0x7e) ? (char)code : '?';
+                if (code >= 0x20 && code <= 0x7e)
+                    ch = (char)code;
+                else if (code == 0x2013 || code == 0x2014)
+                    ch = '-';
+                else if (code == 0x2018 || code == 0x2019)
+                    ch = '\'';
+                else if (code == 0x201c || code == 0x201d)
+                    ch = '"';
+                else if (code == 0x00a0)
+                    ch = ' ';
+                else
+                    ch = '?';
                 break;
             }
             default:
@@ -609,6 +620,17 @@ bool PortUpdateParseReleaseJson(const char *json, size_t length, PortUpdateRelea
         } else if (strcmp(key, "assets") == 0) {
             if (!JsonParseAssets(&c, out))
                 return false;
+        } else if (strcmp(key, "body") == 0) {
+            JsonSkipSpace(&c);
+            if (c.pos + 4 <= c.length && strncmp(c.data + c.pos, "null", 4) == 0) {
+                c.pos += 4;
+                out->releaseNotes[0] = '\0';
+            } else {
+                char rawBody[4096];
+                if (!JsonParseString(&c, rawBody, sizeof(rawBody)))
+                    return false;
+                PortUpdateFormatReleaseNotes(rawBody, out->releaseNotes, sizeof(out->releaseNotes));
+            }
         } else {
             if (!JsonSkipValue(&c, 0))
                 return false;
@@ -636,6 +658,258 @@ bool PortUpdateParseReleaseJson(const char *json, size_t length, PortUpdateRelea
         snprintf(out->version, sizeof(out->version), "%u.%u.%u", parsed.major, parsed.minor, parsed.patch);
     }
     return true;
+}
+
+static bool StartsWithIgnoreCase(const char *text, const char *prefix)
+{
+    size_t len = strlen(prefix);
+    return strncasecmp(text, prefix, len) == 0;
+}
+
+static bool IsReleaseNotesStopLine(const char *line)
+{
+    if (!line || !line[0])
+        return false;
+    if (StartsWithIgnoreCase(line, "<details") || StartsWithIgnoreCase(line, "full diff:") ||
+        strncmp(line, "![", 2) == 0)
+        return true;
+    const char *p = line;
+    while (*p == '#')
+        p++;
+    while (*p == ' ' || *p == '\t')
+        p++;
+    if (p != line) {
+        if (StartsWithIgnoreCase(p, "install via fbi") || StartsWithIgnoreCase(p, "quick how-to") ||
+            StartsWithIgnoreCase(p, "requirements") || StartsWithIgnoreCase(p, "release assets") ||
+            StartsWithIgnoreCase(p, "assets") || StartsWithIgnoreCase(p, "sha-256") ||
+            StartsWithIgnoreCase(p, "checksums"))
+            return true;
+    }
+    return false;
+}
+
+static void CleanMarkdownLine(const char *src, size_t len, char *dst, size_t dstSize)
+{
+    if (!dst || dstSize == 0)
+        return;
+    size_t pos = 0;
+    while (pos < len && (src[pos] == ' ' || src[pos] == '\t'))
+        pos++;
+    while (len > pos && (src[len - 1] == ' ' || src[len - 1] == '\t' || src[len - 1] == '\r'))
+        len--;
+    if (pos >= len) {
+        dst[0] = '\0';
+        return;
+    }
+
+    // Skip standalone horizontal rules, HTML tags, and fenced code markers.
+    if (src[pos] == '<' || (len - pos >= 3 && strncmp(src + pos, "---", 3) == 0) ||
+        (len - pos >= 3 && strncmp(src + pos, "```", 3) == 0)) {
+        dst[0] = '\0';
+        return;
+    }
+
+    size_t out = 0;
+    if (src[pos] == '#') {
+        while (pos < len && src[pos] == '#')
+            pos++;
+        while (pos < len && (src[pos] == ' ' || src[pos] == '\t'))
+            pos++;
+    } else if ((src[pos] == '-' || src[pos] == '*') && pos + 1 < len && src[pos + 1] == ' ') {
+        if (out + 2 < dstSize) {
+            dst[out++] = '-';
+            dst[out++] = ' ';
+        }
+        pos += 2;
+        while (pos < len && (src[pos] == ' ' || src[pos] == '\t'))
+            pos++;
+    }
+
+    bool lastSpace = (out > 0 && dst[out - 1] == ' ');
+    while (pos < len && out + 1 < dstSize) {
+        unsigned char c = (unsigned char)src[pos];
+        if (c == '[' ) {
+            // Convert Markdown links [label](url) to plain label text.
+            size_t closeBracket = pos + 1;
+            while (closeBracket < len && src[closeBracket] != ']' && src[closeBracket] != '\n')
+                closeBracket++;
+            if (closeBracket < len && closeBracket + 1 < len && src[closeBracket] == ']' &&
+                src[closeBracket + 1] == '(') {
+                size_t closeParen = closeBracket + 2;
+                while (closeParen < len && src[closeParen] != ')' && src[closeParen] != '\n')
+                    closeParen++;
+                if (closeParen < len && src[closeParen] == ')') {
+                    for (size_t k = pos + 1; k < closeBracket && out + 1 < dstSize; k++) {
+                        unsigned char lc = (unsigned char)src[k];
+                        if (lc == '`' || lc == '*' || lc == '_')
+                            continue;
+                        if (lc >= 0x20 && lc <= 0x7e) {
+                            dst[out++] = (char)lc;
+                            lastSpace = (lc == ' ');
+                        }
+                    }
+                    pos = closeParen + 1;
+                    continue;
+                }
+            }
+        }
+        if ((c == '*' && pos + 1 < len && src[pos + 1] == '*') ||
+            (c == '_' && pos + 1 < len && src[pos + 1] == '_')) {
+            pos += 2;
+            continue;
+        }
+        if (c == '`' || c == '*') {
+            pos++;
+            continue;
+        }
+        if (c == '_' && (pos == 0 || src[pos - 1] == ' ' || pos + 1 >= len || src[pos + 1] == ' ' ||
+                         src[pos + 1] == ',' || src[pos + 1] == '.')) {
+            pos++;
+            continue;
+        }
+        if (c == 0xe2 && pos + 2 < len) {
+            unsigned char c1 = (unsigned char)src[pos + 1];
+            unsigned char c2 = (unsigned char)src[pos + 2];
+            if (c1 == 0x80 && (c2 == 0x93 || c2 == 0x94)) {
+                dst[out++] = '-';
+                lastSpace = false;
+                pos += 3;
+                continue;
+            }
+            if (c1 == 0x80 && (c2 == 0x98 || c2 == 0x99)) {
+                dst[out++] = '\'';
+                lastSpace = false;
+                pos += 3;
+                continue;
+            }
+            if (c1 == 0x80 && (c2 == 0x9c || c2 == 0x9d)) {
+                dst[out++] = '"';
+                lastSpace = false;
+                pos += 3;
+                continue;
+            }
+            if (c1 == 0x80 && c2 == 0xa6) {
+                for (int d = 0; d < 3 && out + 1 < dstSize; d++)
+                    dst[out++] = '.';
+                lastSpace = false;
+                pos += 3;
+                continue;
+            }
+            if (c1 == 0x86 && c2 == 0x92) {
+                if (out + 2 < dstSize) {
+                    dst[out++] = '-';
+                    dst[out++] = '>';
+                }
+                lastSpace = false;
+                pos += 3;
+                continue;
+            }
+            pos += 3;
+            continue;
+        }
+        if (c == 0xc2 && pos + 1 < len && (unsigned char)src[pos + 1] == 0xa0) {
+            if (!lastSpace && out > 0) {
+                dst[out++] = ' ';
+                lastSpace = true;
+            }
+            pos += 2;
+            continue;
+        }
+        if (c >= 0x80) {
+            pos++;
+            continue;
+        }
+        if (c == ' ' || c == '\t') {
+            if (!lastSpace && out > 0) {
+                dst[out++] = ' ';
+                lastSpace = true;
+            }
+            pos++;
+            continue;
+        }
+        if (c >= 0x20 && c <= 0x7e) {
+            dst[out++] = (char)c;
+            lastSpace = false;
+        }
+        pos++;
+    }
+    while (out > 0 && dst[out - 1] == ' ')
+        out--;
+    dst[out] = '\0';
+}
+
+bool PortUpdateFormatReleaseNotes(const char *rawBody, char *out, size_t outSize)
+{
+    if (!out || outSize == 0)
+        return false;
+    out[0] = '\0';
+    if (!rawBody || !rawBody[0])
+        return false;
+
+    size_t written = 0;
+    const char *p = rawBody;
+    while (*p) {
+        const char *nl = strchr(p, '\n');
+        size_t rawLen = nl ? (size_t)(nl - p) : strlen(p);
+        const char *trim = p;
+        size_t trimLen = rawLen;
+        while (trimLen > 0 && (*trim == ' ' || *trim == '\t')) {
+            trim++;
+            trimLen--;
+        }
+        while (trimLen > 0 && (trim[trimLen - 1] == ' ' || trim[trimLen - 1] == '\t' || trim[trimLen - 1] == '\r'))
+            trimLen--;
+
+        if (trimLen > 0) {
+            char probe[96];
+            size_t probeLen = trimLen < sizeof(probe) - 1 ? trimLen : sizeof(probe) - 1;
+            memcpy(probe, trim, probeLen);
+            probe[probeLen] = '\0';
+            if (IsReleaseNotesStopLine(probe))
+                break;
+
+            char cleaned[512];
+            CleanMarkdownLine(trim, trimLen, cleaned, sizeof(cleaned));
+            if (cleaned[0]) {
+                size_t cleanLen = strlen(cleaned);
+                size_t sep = written > 0 ? 1 : 0;
+                if (written + sep + cleanLen < outSize) {
+                    if (sep)
+                        out[written++] = '\n';
+                    memcpy(out + written, cleaned, cleanLen);
+                    written += cleanLen;
+                    out[written] = '\0';
+                } else {
+                    size_t avail = outSize > written + sep + 4 ? outSize - written - sep - 4 : 0;
+                    if (avail >= 16) {
+                        if (sep)
+                            out[written++] = '\n';
+                        size_t cut = avail;
+                        while (cut > 12 && cleaned[cut] != ' ')
+                            cut--;
+                        if (cut <= 12)
+                            cut = avail;
+                        memcpy(out + written, cleaned, cut);
+                        written += cut;
+                        while (written > 0 && out[written - 1] == ' ')
+                            written--;
+                        memcpy(out + written, "...", 3);
+                        written += 3;
+                        out[written] = '\0';
+                    } else if (written > 0 && written + 3 < outSize) {
+                        memcpy(out + written, "...", 3);
+                        written += 3;
+                        out[written] = '\0';
+                    }
+                    break;
+                }
+            }
+        }
+        if (!nl)
+            break;
+        p = nl + 1;
+    }
+    return out[0] != '\0';
 }
 
 bool PortUpdateParseUrl(const char *url, PortUpdateUrl *out)

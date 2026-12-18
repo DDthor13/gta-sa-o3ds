@@ -373,6 +373,7 @@ void RunCheck(bool silentOffline)
         snprintf(currentStatus.releaseTag, sizeof(currentStatus.releaseTag), "%s", rel.tag);
         currentStatus.state = PORT_UPDATE_UP_TO_DATE;
         snprintf(currentStatus.detail, sizeof(currentStatus.detail), "Already on latest version");
+        snprintf(currentStatus.releaseNotes, sizeof(currentStatus.releaseNotes), "%s", rel.releaseNotes);
         UnlockState();
         PortDiagEvent("updater up to date", rel.tag);
         return;
@@ -393,6 +394,7 @@ void RunCheck(bool silentOffline)
     currentStatus.bytesTotal = rel.assetSize;
     currentStatus.state = PORT_UPDATE_AVAILABLE;
     snprintf(currentStatus.detail, sizeof(currentStatus.detail), "Release v%s ready", rel.version);
+    snprintf(currentStatus.releaseNotes, sizeof(currentStatus.releaseNotes), "%s", rel.releaseNotes);
     UnlockState();
     PortDiagEvent("updater available", rel.tag);
 }
@@ -646,6 +648,10 @@ void LoadTestMock()
         currentStatus.bytesDone = 0;
         currentStatus.bytesTotal = 6186598;
         snprintf(currentStatus.detail, sizeof(currentStatus.detail), "Release v%s ready", v);
+        snprintf(currentStatus.releaseNotes, sizeof(currentStatus.releaseNotes),
+                 "- Master Shadows toggle in Advanced Effects.\n"
+                 "- Skip initial title banner after update restart.\n"
+                 "- Granular Circle Pad and C-Stick tuning.");
     } else if (strcasecmp(mode, "downloading") == 0) {
         const char *v = (count >= 2 && strcasecmp(ver, "open") != 0 && strcasecmp(ver, "branded") != 0) ? ver : "0.2.0";
         unsigned pct = (count >= 3 && strcasecmp(arg3, "open") != 0 && strcasecmp(arg3, "branded") != 0)

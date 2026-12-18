@@ -20,6 +20,7 @@ struct PortUpdateReleaseInfo {
     uint32_t assetSize;
     char checksumName[96];
     char checksumUrl[2048];
+    char releaseNotes[512];
     bool draft;
     bool prerelease;
 };
@@ -61,6 +62,7 @@ int PortUpdateCompareVersion(const PortUpdateVersion *left, const PortUpdateVers
 bool PortUpdateIsNewer(const char *currentText, const char *candidateText);
 
 bool PortUpdateParseReleaseJson(const char *json, size_t length, PortUpdateReleaseInfo *out);
+bool PortUpdateFormatReleaseNotes(const char *rawBody, char *out, size_t outSize);
 bool PortUpdateParseUrl(const char *url, PortUpdateUrl *out);
 bool PortUpdateParseHttpHeader(const char *header, size_t length, PortUpdateHttpHeader *out);
 
