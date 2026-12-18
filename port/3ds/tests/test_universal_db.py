@@ -195,6 +195,10 @@ class UniversalDbManifestTests(unittest.TestCase):
         self.assertGreaterEqual(
             workflow_text.count("**TAKES APPROXIMATELY 8.4–14 HOURS ON HARDWARE**"), 2
         )
+        qr_index = workflow_text.index("## Install via FBI QR Code")
+        spoiler_index = workflow_text.index("<summary><strong>Quick How-To Guides &amp; Install Instructions</strong></summary>")
+        self.assertLess(qr_index, spoiler_index)
+        self.assertEqual(workflow_text.count("</details>"), 2)
 
         for guide in (
             "01-downgrade-pc-1.0.md",
