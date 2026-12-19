@@ -144,6 +144,16 @@ enum Port3dsScriptCommand
     PORT3DS_SCRIPT_BIKE,
     // photo: trigger a camera photograph capture through the game shutter flag.
     PORT3DS_SCRIPT_PHOTO,
+    // firetest <corridor|cjburn|clear>: manage fire visibility smoke and flame fixtures.
+    PORT3DS_SCRIPT_FIRE_TEST,
+};
+
+// Subcommands accepted by the firetest script command.
+enum
+{
+    PORT3DS_FIRE_TEST_CLEAR = 0,
+    PORT3DS_FIRE_TEST_CORRIDOR = 1,
+    PORT3DS_FIRE_TEST_CJBURN = 2,
 };
 
 struct Port3dsScriptStep

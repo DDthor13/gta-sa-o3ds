@@ -383,7 +383,14 @@ void CFire::CreateFxSysForStrength(RwV3d *vecPosition, RwMatrix *parentMat)
         m_fxSysPtr = g_fxMan.CreateFxSystem("fire_large", vecPosition, parentMat, true);
 
     if (m_fxSysPtr)
+    {
+#ifdef PLATFORM_3DS
+        // Protect burning player flames from particle-pool eviction and fill starvation.
+        if (m_pEntityOnFire && m_pEntityOnFire == FindPlayerPed())
+            m_fxSysPtr->SetMustCreatePrts(true);
+#endif
         m_fxSysPtr->Play();
+    }
 }
 
 void CFire::Extinguish()

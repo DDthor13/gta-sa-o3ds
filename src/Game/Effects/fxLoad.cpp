@@ -13,6 +13,31 @@
 
 #include "fxUtils.h"
 
+#ifdef PLATFORM_3DS
+// Identify fire blueprints whose bright flame sub-emitters receive reserved fill budget.
+static bool IsFireFlameBlueprint(uint32 hashName)
+{
+    static bool hashesReady = false;
+    static uint32 fireHashes[8];
+    if (!hashesReady)
+    {
+        static const char *const fireNames[8] = {
+            "fire",     "fire_med", "fire_large",    "fire_car",
+            "fire_bike", "Flame",   "molotov_flame", "flamethrower",
+        };
+        for (int32 i = 0; i < 8; i++)
+            fireHashes[i] = CKeyGen::GetUppercaseKey(fireNames[i]);
+        hashesReady = true;
+    }
+    for (int32 i = 0; i < 8; i++)
+    {
+        if (hashName == fireHashes[i])
+            return true;
+    }
+    return false;
+}
+#endif
+
 // effects.fxp's version numbers: each `version >` or `>=` test below is the file version a line was added in (100 to
 // 109), and FxInfoManager_c::Load's `version >= 0.7` the version of the info blocks' own layout; they're the format's
 // numbers and stay as they are. The text buffers are sized for a line's label (32) and a name or path (128, 64 for a
@@ -83,6 +108,9 @@ bool8 FxSystemBP_c::Load(char *filename, s_native fileId, int32 version)
     m_fxPrimBPPtrs = (FxPrimBP_c **)g_fxMan.m_fxMemPool.GetMem(m_numFxPrimBPs * sizeof(FxPrimBP_c *), FX_MEM_ALIGN);
 
     FxName32_t textureInfo[FX_MAX_PRIMS][FX_NUM_PRIM_TEXTURES];
+#ifdef PLATFORM_3DS
+    const bool isFireBlueprint = IsFireFlameBlueprint(m_hashName);
+#endif
 
     for (int32 i = 0; i < m_numFxPrimBPs; i++)
     {
@@ -102,6 +130,14 @@ bool8 FxSystemBP_c::Load(char *filename, s_native fileId, int32 version)
                 ((FxEmitterBP_c *)m_fxPrimBPPtrs[i])->IsFxInfoPresent(FX_INFO_FLAT_DATA);
             ((FxEmitterBP_c *)m_fxPrimBPPtrs[i])->m_hasHeatHazeFxInfo =
                 ((FxEmitterBP_c *)m_fxPrimBPPtrs[i])->IsFxInfoPresent(FX_INFO_HEATHAZE_DATA);
+#ifdef PLATFORM_3DS
+            FxEmitterBP_c *emitterBP = (FxEmitterBP_c *)m_fxPrimBPPtrs[i];
+            // Tag bright flame sub-emitters while excluding smoke and heat-haze sub-emitters.
+            emitterBP->m_isFlamePriority =
+                isFireBlueprint && !emitterBP->m_hasHeatHazeFxInfo &&
+                (emitterBP->IsFxInfoPresent(FX_INFO_SELFLIT_DATA) ||
+                 (emitterBP->m_srcBlendId == 4 && emitterBP->m_dstBlendId == 1));
+#endif
         }
     }
 

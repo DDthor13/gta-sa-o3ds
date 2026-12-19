@@ -1,0 +1,24 @@
+# Test input script: fire flame visibility amid heavy smoke and stereo 3D.
+# Use: emulator-run.py --until-control --repeatable --input-script FILE
+0 name firevis
+10 time 23:00
+20 weather 1
+30 traffic 0
+35 top2d 0
+40 fxmeter 1
+50 warp 2490 -1668 0 13
+200 L
+350 -
+1500 snap -
+2500 snap base
+2600 firetest corridor
+4600 snap -
+5400 snap smoke
+5500 firetest cjburn
+6500 snap -
+7300 snap cjburn
+7400 stereo 1 100
+8400 snap -
+9200 snap cj3d
+9300 firetest clear
+9600 quit

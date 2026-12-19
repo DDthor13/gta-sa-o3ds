@@ -11,6 +11,17 @@ struct PortFxFillTotals
     float drawnScreens;
     unsigned sizeParticles[4];
     float sizeScreens[4];
+    unsigned flameParticles;
+    unsigned flameDrawnParticles;
+    float flameDrawnScreens;
+    unsigned flameClamped;
+};
+
+// Priority tiers partitioning the per-frame particle screen-fill budget.
+enum PortFxFillPriority {
+    PORT_FX_FILL_NORMAL = 0,
+    PORT_FX_FILL_FLAME = 1,
+    PORT_FX_FILL_PLAYER_FLAME = 2
 };
 
 // Categories for blended immediate-mode draw call accounting and toggling.
@@ -80,6 +91,11 @@ private:
 
 // Particle screen-fill totals
 float PortFxQuadScreens(float halfWidth, float halfHeight, float depth, float viewWindowX, float viewWindowY);
+// Compute viewport-clipped screen fraction of a camera-facing billboard quad.
+float PortFxClippedQuadScreens(float offsetRight, float offsetUp, float halfW, float halfH, float depth, float vwX,
+                               float vwY);
+// Compute soft size scale keeping close flame quads within cap.
+float PortFxFlameScaleForCap(float unclampedScreens, float depth, bool *clamped);
 // Compute clipped screen fraction of a rotated 2D billboard quad.
 float PortFxScreenQuadScreens(float screenX, float screenY, float halfWidth, float halfHeight, float screenWidth,
                               float screenHeight);
@@ -88,8 +104,8 @@ void PortFxFillSetBudget(int tenths);
 // Scale particle fill budget and per-particle cap while stereoscopic rendering is active.
 void PortFxFillSetStereoActive(bool active);
 void PortFxFillBeginFrame();
-bool PortFxFillExhausted();
-bool PortFxFillTake(float screens, bool applyCap = true);
+bool PortFxFillExhausted(int priority = PORT_FX_FILL_NORMAL);
+bool PortFxFillTake(float screens, bool applyCap = true, int priority = PORT_FX_FILL_NORMAL, bool flameClamped = false);
 // Track drawn heat-haze particle bounds in normalized screen coordinates for post-processing.
 void PortFxHeatHazeBegin();
 void PortFxHeatHazeRecordQuad(float minX, float minY, float maxX, float maxY);

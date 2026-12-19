@@ -3,6 +3,7 @@
 
 #include "render_stage_3ds.h"
 
+#include <math.h>
 #include <string.h>
 
 namespace {
@@ -39,6 +40,19 @@ float EffectiveBudgetScreens()
         return 0.0f;
     float budget = (float)fxBudget / 10.0f;
     return fxStereoActive ? budget * 0.60f : budget;
+}
+
+// Partition total frame fill budget across normal, flame, and player-flame tiers.
+float EffectiveBudgetCeiling(int priority)
+{
+    float budget = EffectiveBudgetScreens();
+    if (budget <= 0.0f)
+        return 0.0f;
+    if (priority >= PORT_FX_FILL_PLAYER_FLAME)
+        return budget;
+    if (priority == PORT_FX_FILL_FLAME)
+        return budget * 0.88f;
+    return budget * 0.55f;
 }
 
 // Immediate-mode draw class accounting windows, stack, and toggle mask.
@@ -285,6 +299,63 @@ float PortFxQuadScreens(float halfWidth, float halfHeight, float depth, float vi
     return horizontal * vertical;
 }
 
+// Project a camera-space billboard and clip its bounds against the viewport.
+float PortFxClippedQuadScreens(float offsetRight, float offsetUp, float halfW, float halfH, float depth, float vwX,
+                               float vwY)
+{
+    if (!(halfW > 0.0f) || !(halfH > 0.0f) || !(vwX > 0.0f) || !(vwY > 0.0f) || !(depth > 0.05f))
+        return 0.0f;
+
+    float invScaleX = 1.0f / (depth * vwX);
+    float invScaleY = 1.0f / (depth * vwY);
+    float cx = offsetRight * invScaleX;
+    float cy = offsetUp * invScaleY;
+    float hx = halfW * invScaleX;
+    float hy = halfH * invScaleY;
+    float x0 = cx - hx;
+    float x1 = cx + hx;
+    float y0 = cy - hy;
+    float y1 = cy + hy;
+    if (x1 <= -1.0f || x0 >= 1.0f || y1 <= -1.0f || y0 >= 1.0f)
+        return 0.0f;
+
+    if (x0 < -1.0f)
+        x0 = -1.0f;
+    if (x1 > 1.0f)
+        x1 = 1.0f;
+    if (y0 < -1.0f)
+        y0 = -1.0f;
+    if (y1 > 1.0f)
+        y1 = 1.0f;
+
+    float screens = (x1 - x0) * (y1 - y0) * 0.25f;
+    if (!(screens > 0.0f))
+        return 0.0f;
+    return screens < 1.0f ? screens : 1.0f;
+}
+
+// Shrink oversized close flame quads smoothly instead of dropping them entirely.
+float PortFxFlameScaleForCap(float unclampedScreens, float depth, bool *clamped)
+{
+    if (clamped)
+        *clamped = false;
+    if (!(depth > 0.05f))
+        return 0.0f;
+
+    float cap = EffectiveCapFraction();
+    if (cap <= 0.0f)
+        return 1.0f;
+
+    float limit = fxStereoActive ? 0.12f : 0.18f;
+    float flameCap = cap < limit ? cap : limit;
+    if (!(unclampedScreens > flameCap))
+        return 1.0f;
+
+    if (clamped)
+        *clamped = true;
+    return sqrtf(flameCap / unclampedScreens);
+}
+
 // Compute clipped screen fraction of a rotated 2D billboard quad.
 float PortFxScreenQuadScreens(float screenX, float screenY, float halfWidth, float halfHeight, float screenWidth,
                               float screenHeight)
@@ -344,17 +415,17 @@ void PortFxFillBeginFrame()
     fxFrameDrawn = 0.0f;
 }
 
-bool PortFxFillExhausted()
+bool PortFxFillExhausted(int priority)
 {
-    float budget = EffectiveBudgetScreens();
-    return budget > 0.0f && fxFrameDrawn >= budget;
+    float ceiling = EffectiveBudgetCeiling(priority);
+    return ceiling > 0.0f && fxFrameDrawn >= ceiling;
 }
 
-bool PortFxFillTake(float screens, bool applyCap)
+bool PortFxFillTake(float screens, bool applyCap, int priority, bool flameClamped)
 {
     int sizeClass = screens < 1.0f / 16.0f ? 0 : screens < 1.0f / 4.0f ? 1 : screens < 1.0f / 2.0f ? 2 : 3;
     float capFraction = EffectiveCapFraction();
-    bool drawn = !(applyCap && capFraction > 0.0f && screens > capFraction) && !PortFxFillExhausted();
+    bool drawn = !(applyCap && capFraction > 0.0f && screens > capFraction) && !PortFxFillExhausted(priority);
     for (int i = 0; i < 2; i++) {
         PortFxFillTotals &totals = fxTotals[i];
         totals.particles++;
@@ -366,6 +437,15 @@ bool PortFxFillTake(float screens, bool applyCap)
         if (drawn) {
             totals.drawnParticles++;
             totals.drawnScreens += screens;
+        }
+        if (priority >= PORT_FX_FILL_FLAME) {
+            totals.flameParticles++;
+            if (drawn) {
+                totals.flameDrawnParticles++;
+                totals.flameDrawnScreens += screens;
+                if (flameClamped)
+                    totals.flameClamped++;
+            }
         }
     }
     if (drawn)

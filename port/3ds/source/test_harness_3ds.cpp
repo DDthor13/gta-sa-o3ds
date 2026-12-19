@@ -48,6 +48,7 @@
 #include "Control/script.h"
 #include "Core/Camera.h"
 #include "Core/Clock.h"
+#include "Core/Fire.h"
 #include "Core/Game.h"
 #include "Core/General.h"
 #include "Core/ModelIds.h"
@@ -58,6 +59,8 @@
 #include "Core/Wanted.h"
 #include "Core/World.h"
 #include "Core/player.h"
+#include "Effects/fxManager.h"
+#include "Effects/fxSystem.h"
 #include "FrontEnd/Frontend.h"
 #include "FrontEnd/hud.h"
 #include "ModelInfo/VehicleModelInfo.h"
@@ -170,6 +173,16 @@ int testWantedLevel = -1;
 // Active police helicopters spawned by the scripted helis command.
 enum { TEST_MAX_HELIS = 4 };
 CHeli *testHelis[TEST_MAX_HELIS];
+// Active fire-visibility fixture smoke emitters, script fires, and player-burn state.
+enum
+{
+    TEST_FIRE_SMOKE_COUNT = 4,
+    TEST_FIRE_COUNT = 4,
+};
+FxSystem_c *testFireSmoke[TEST_FIRE_SMOKE_COUNT];
+Int32 testFireIds[TEST_FIRE_COUNT] = {-1, -1, -1, -1};
+bool testFireCorridorActive;
+bool testFireCjBurn;
 // Pending snap waiting for streaming to settle and remaining freeze frames.
 const Port3dsScriptStep *testSnap;
 int testSnapFreeze;
@@ -481,6 +494,12 @@ void TestInputLoad()
     testSweepVehicle = false;
     testWantedLevel = -1;
     memset(testHelis, 0, sizeof(testHelis));
+    for (int i = 0; i < TEST_FIRE_SMOKE_COUNT; i++)
+        testFireSmoke[i] = NULL;
+    for (int i = 0; i < TEST_FIRE_COUNT; i++)
+        testFireIds[i] = -1;
+    testFireCorridorActive = false;
+    testFireCjBurn = false;
     char text[8192];
     int length = PortReadTestInputScript(text, sizeof(text));
     if (length < 0)
@@ -1723,6 +1742,129 @@ void TestInputEnex(CPlayerPed *ped, const Port3dsScriptStep &step)
     PortDiagEvent("test input: enex", detail);
 }
 
+// Destroy spawned test smoke emitters and extinguish test and player fires.
+void TestInputFireTestClear(CPlayerPed *ped)
+{
+    int smokeCleared = 0;
+    for (int i = 0; i < TEST_FIRE_SMOKE_COUNT; i++) {
+        if (testFireSmoke[i]) {
+            g_fxMan.DestroyFxSystem(testFireSmoke[i]);
+            testFireSmoke[i] = NULL;
+            smokeCleared++;
+        }
+    }
+    int firesCleared = 0;
+    for (int i = 0; i < TEST_FIRE_COUNT; i++) {
+        if (testFireIds[i] != -1) {
+            int32 idx = CTheScripts::GetActualScriptThingIndex(testFireIds[i], SCRIPT_THING_FIRE);
+            if (idx >= 0 && idx < MAX_NUM_FIRES) {
+                gFireManager.RemoveScriptFire((Int16)idx);
+                firesCleared++;
+            }
+            testFireIds[i] = -1;
+        }
+    }
+    testFireCorridorActive = false;
+    testFireCjBurn = false;
+    if (ped && ped->m_pFire) {
+        ped->m_pFire->m_bCreatedByScript = false;
+        ped->m_pFire->Extinguish();
+    }
+    char detail[64];
+    snprintf(detail, sizeof(detail), "clear smoke=%d fires=%d", smokeCleared, firesCleared);
+    PortDiagEvent("test input: firetest", detail);
+}
+
+// Spawn dense smoke emitters and script fires directly ahead of the camera.
+void TestInputFireTestCorridor(CPlayerPed *ped)
+{
+    if (!ped)
+        return;
+    if (testFireCorridorActive)
+        TestInputFireTestClear(ped);
+
+    CVector pedPos = ped->GetPosition();
+    CVector camPos = TheCamera.GetPosition();
+    CVector fwd = TheCamera.GetForward();
+    fwd.z = 0.0f;
+    if (fwd.MagnitudeSqr() > 0.0001f) {
+        fwd.Normalise();
+    } else {
+        float heading = ped->GetHeading();
+        fwd = CVector(-sinf(heading), cosf(heading), 0.0f);
+    }
+    CVector right(fwd.y, -fwd.x, 0.0f);
+    float baseZ = pedPos.z - ped->GetDistanceFromCentreOfMassToBaseOfModel();
+
+    static const char *const smokeNames[TEST_FIRE_SMOKE_COUNT] = {"smoke30m", "smoke30lit", "smoke30m", "smoke30lit"};
+    static const float smokeForward[TEST_FIRE_SMOKE_COUNT] = {3.0f, 3.6f, 4.3f, 5.0f};
+    static const float smokeSide[TEST_FIRE_SMOKE_COUNT] = {-1.0f, 1.0f, -0.5f, 0.6f};
+    int smokeSpawned = 0;
+    for (int i = 0; i < TEST_FIRE_SMOKE_COUNT; i++) {
+        CVector pos = camPos + fwd * smokeForward[i] + right * smokeSide[i];
+        pos.z = baseZ + 0.35f;
+        RwV3d rwPos;
+        rwPos.x = pos.x;
+        rwPos.y = pos.y;
+        rwPos.z = pos.z;
+        FxSystem_c *sys = g_fxMan.CreateFxSystem((char *)smokeNames[i], &rwPos, NULL, true);
+        if (sys) {
+            sys->SetRateMult(1.0f);
+            sys->Play();
+            testFireSmoke[i] = sys;
+            smokeSpawned++;
+        }
+    }
+
+    static const float fireForward[TEST_FIRE_COUNT] = {2.5f, 3.5f, 4.5f, 5.5f};
+    static const float fireSide[TEST_FIRE_COUNT] = {-1.3f, 1.6f, -1.0f, 0.9f};
+    static const Int32 fireStrength[TEST_FIRE_COUNT] = {3, 2, 3, 2};
+    int firesSpawned = 0;
+    for (int i = 0; i < TEST_FIRE_COUNT; i++) {
+        CVector pos = camPos + fwd * fireForward[i] + right * fireSide[i];
+        // Keep corridor fires outside player ignition range before cjburn starts.
+        float dx = pos.x - pedPos.x;
+        float dy = pos.y - pedPos.y;
+        if (dx * dx + dy * dy < 1.5f * 1.5f) {
+            float push = fireSide[i] < 0.0f ? -0.8f : 0.8f;
+            pos += right * push;
+        }
+        bool ground = false;
+        float gz = CWorld::FindGroundZFor3DCoord(pos.x, pos.y, baseZ + 2.0f, &ground, NULL);
+        pos.z = (ground && fabsf(gz - baseZ) <= 3.0f) ? gz : baseZ;
+        Int32 id = gFireManager.StartScriptFire(pos, NULL, FIRE_DEFAULT_SIZE, true, 0, fireStrength[i]);
+        testFireIds[i] = id;
+        if (id != -1)
+            firesSpawned++;
+    }
+
+    testFireCorridorActive = true;
+    char detail[64];
+    snprintf(detail, sizeof(detail), "corridor smoke=%d fires=%d", smokeSpawned, firesSpawned);
+    PortDiagEvent("test input: firetest", detail);
+}
+
+// Keep corridor smoke and fires active while igniting the player ped.
+void TestInputFireTestCjBurn(CPlayerPed *ped)
+{
+    if (!ped)
+        return;
+    if (!testFireCorridorActive)
+        TestInputFireTestCorridor(ped);
+    testFireCjBurn = true;
+    ped->m_nPhysicalFlags.bNotDamagedByFlames = false;
+    if (ped->m_nHealth < 80.0f)
+        ped->m_nHealth = 80.0f;
+    CFire *fire = ped->m_pFire;
+    if (!fire || !fire->m_bActive)
+        fire = gFireManager.StartFire(ped, NULL, FIRE_DEFAULT_SIZE, true, 10000, 0);
+    if (fire)
+        fire->m_nTimeToBurn = CTimer::GetTimeInMilliseconds() + 5000;
+    char detail[64];
+    snprintf(detail, sizeof(detail), "cjburn active=%d health=%.0f", fire ? 1 : 0, (double)ped->m_nHealth);
+    PortDiagEvent("test input: firetest", detail);
+}
+
 // Run pending script commands and release holds once streaming finishes.
 void TestInputCommandUpdate()
 {
@@ -1754,6 +1896,17 @@ void TestInputCommandUpdate()
         if (wanted && wanted->GetWantedLevel() < testWantedLevel)
             ped->SetWantedLevelNoDrop(testWantedLevel);
         TestInputSyncHelis();
+    }
+    // Keep burning CJ alive and visibly alight while the cjburn fixture is active.
+    if (testFireCjBurn && ped) {
+        if (ped->m_nHealth < 80.0f)
+            ped->m_nHealth = 80.0f;
+        if (ped->m_pFire && ped->m_pFire->m_bActive) {
+            ped->m_pFire->m_nTimeToBurn = CTimer::GetTimeInMilliseconds() + 5000;
+        } else {
+            ped->m_nPhysicalFlags.bNotDamagedByFlames = false;
+            gFireManager.StartFire(ped, NULL, FIRE_DEFAULT_SIZE, true, 10000, 0);
+        }
     }
     if (testInputCommand >= 0 && testInput.steps[testInputCommand].command == PORT3DS_SCRIPT_FPS_LIMIT) {
         int fps = testInput.steps[testInputCommand].args[0];
@@ -1789,6 +1942,9 @@ void TestInputCommandUpdate()
             break;
         case PORT3DS_SCRIPT_END_MISSION:
             failedTag = "test input: endmission failed";
+            break;
+        case PORT3DS_SCRIPT_FIRE_TEST:
+            failedTag = "test input: firetest failed";
             break;
         default:
             break;
@@ -2072,6 +2228,14 @@ void TestInputCommandUpdate()
             PortDiagEvent("test input: photo",
                           FrontEndMenuManager.m_PrefsSavePhotosToGallery ? "gallery=on" : "gallery=off");
             break;
+        case PORT3DS_SCRIPT_FIRE_TEST:
+            if (step.args[0] == PORT3DS_FIRE_TEST_CORRIDOR)
+                TestInputFireTestCorridor(ped);
+            else if (step.args[0] == PORT3DS_FIRE_TEST_CJBURN)
+                TestInputFireTestCjBurn(ped);
+            else
+                TestInputFireTestClear(ped);
+            break;
         case PORT3DS_SCRIPT_OPAQUE_SORT: {
             bool enabled = step.args[0] != 0;
             snprintf(detail, sizeof(detail), "opaque_sort %d", enabled ? 1 : 0);
@@ -2087,6 +2251,8 @@ void TestInputCommandUpdate()
         case PORT3DS_SCRIPT_QUIT:
             // Request shutdown through RsGlobal.quit just like a Home button exit.
             TestInputLocalLightClear();
+            if (testFireCorridorActive || testFireCjBurn)
+                TestInputFireTestClear(ped);
             TestInputEnexReset();
             testIm2DLines = false;
             TestInputPostFxReset();

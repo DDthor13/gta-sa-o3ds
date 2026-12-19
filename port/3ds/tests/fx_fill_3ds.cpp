@@ -143,7 +143,7 @@ static void CheckClasses()
     ResetClasses();
 }
 
-// Verify default 2.8 screenful budget, exhaustion queries, and cap bypass.
+// Verify default 2.8 screenful budget, tiered limits, exhaustion queries, and cap bypass.
 static void CheckDefaultBudget()
 {
     PortFxFillBeginFrame();
@@ -153,20 +153,23 @@ static void CheckDefaultBudget()
     CHECK(!PortFxFillExhausted());
 
     PortFxFillBeginFrame();
-    CHECK(!PortFxFillExhausted());
-    CHECK(PortFxFillTake(1.0f, false));
-    CHECK(PortFxFillTake(1.0f, false));
-    CHECK(!PortFxFillExhausted());
-    CHECK(PortFxFillTake(0.8f, false));
-    CHECK(PortFxFillExhausted());
-    CHECK(!PortFxFillTake(0.1f, false));
+    CHECK(!PortFxFillExhausted(PORT_FX_FILL_PLAYER_FLAME));
+    CHECK(PortFxFillTake(1.0f, false, PORT_FX_FILL_PLAYER_FLAME));
+    CHECK(PortFxFillTake(1.0f, false, PORT_FX_FILL_PLAYER_FLAME));
+    CHECK(PortFxFillExhausted(PORT_FX_FILL_NORMAL));
+    CHECK(!PortFxFillExhausted(PORT_FX_FILL_FLAME));
+    CHECK(!PortFxFillExhausted(PORT_FX_FILL_PLAYER_FLAME));
+    CHECK(PortFxFillTake(0.8f, false, PORT_FX_FILL_PLAYER_FLAME));
+    CHECK(PortFxFillExhausted(PORT_FX_FILL_PLAYER_FLAME));
+    CHECK(!PortFxFillTake(0.1f, false, PORT_FX_FILL_PLAYER_FLAME));
     CHECK(!PortFxFillTake(0.1f));
 
     PortFxFillBeginFrame();
     CHECK(PortFxFillTake(0.25f));
-    CHECK(PortFxFillTake(2.55f, false));
+    CHECK(PortFxFillTake(1.29f, false));
     CHECK(PortFxFillExhausted());
     CHECK(!PortFxFillTake(0.01f, false));
+    CHECK(!PortFxFillExhausted(PORT_FX_FILL_FLAME));
 }
 
 // Verify stereoscopic scaling tightens both per-particle cap and total budget.
@@ -184,11 +187,12 @@ static void CheckStereoScaling()
 
     // Default 2.8 screens scales by 0.60x to 1.68 screens in stereo mode.
     PortFxFillBeginFrame();
-    CHECK(PortFxFillTake(1.0f, false));
-    CHECK(!PortFxFillExhausted());
-    CHECK(PortFxFillTake(0.68f, false));
+    CHECK(PortFxFillTake(0.925f, false));
     CHECK(PortFxFillExhausted());
-    CHECK(!PortFxFillTake(0.05f, false));
+    CHECK(!PortFxFillExhausted(PORT_FX_FILL_PLAYER_FLAME));
+    CHECK(PortFxFillTake(0.756f, false, PORT_FX_FILL_PLAYER_FLAME));
+    CHECK(PortFxFillExhausted(PORT_FX_FILL_PLAYER_FLAME));
+    CHECK(!PortFxFillTake(0.05f, false, PORT_FX_FILL_PLAYER_FLAME));
 
     // Restoring mono mode re-enables exact 25 percent cap and 2.8 screen budget.
     PortFxFillSetStereoActive(false);
@@ -196,8 +200,8 @@ static void CheckStereoScaling()
     CHECK(!PortFxFillExhausted());
     CHECK(PortFxFillTake(0.25f));
     CHECK(!PortFxFillTake(0.26f));
-    CHECK(PortFxFillTake(2.55f, false));
-    CHECK(PortFxFillExhausted());
+    CHECK(PortFxFillTake(2.55f, false, PORT_FX_FILL_PLAYER_FLAME));
+    CHECK(PortFxFillExhausted(PORT_FX_FILL_PLAYER_FLAME));
 }
 
 // Verify heat-haze mask quad visibility and clamped normalized screen bounds tracking.
@@ -309,15 +313,19 @@ static void CheckBudget()
     PortFxFillSetBudget(5);
     PortFxFillBeginFrame();
     CHECK(!PortFxFillExhausted());
-    CHECK(PortFxFillTake(0.3f));
+    CHECK(PortFxFillTake(0.15f));
     CHECK(!PortFxFillExhausted());
-    CHECK(PortFxFillTake(0.3f));
+    CHECK(PortFxFillTake(0.15f));
     CHECK(PortFxFillExhausted());
-    CHECK(!PortFxFillTake(0.3f));
+    CHECK(!PortFxFillTake(0.15f));
     CHECK(!PortFxFillTake(0.01f));
+    CHECK(!PortFxFillExhausted(PORT_FX_FILL_PLAYER_FLAME));
+    CHECK(PortFxFillTake(0.20f, false, PORT_FX_FILL_PLAYER_FLAME));
+    CHECK(PortFxFillExhausted(PORT_FX_FILL_PLAYER_FLAME));
+    CHECK(!PortFxFillTake(0.01f, false, PORT_FX_FILL_PLAYER_FLAME));
     PortFxFillBeginFrame();
     CHECK(!PortFxFillExhausted());
-    CHECK(PortFxFillTake(0.3f));
+    CHECK(PortFxFillTake(0.15f));
 
     PortFxFillSetCap(0);
     PortFxFillSetBudget(0);
@@ -326,6 +334,159 @@ static void CheckBudget()
     CHECK(PortFxFillTake(0.25f));
     CHECK(PortFxFillTake(1.0f));
     CHECK(PortFxFillTake(0.01f));
+}
+
+// Verify normal, flame, and player-flame budget reservations in mono and stereo modes.
+static void CheckTieredBudgetReservation()
+{
+    // Mono mode: total 2.80 screens partitioned at 1.54, 2.464, and 2.80.
+    PortFxFillSetCap(25);
+    PortFxFillSetBudget(28);
+    PortFxFillSetStereoActive(false);
+    PortFxFillBeginFrame();
+    for (int i = 0; i < 6; i++)
+        CHECK(PortFxFillTake(0.25f, true, PORT_FX_FILL_NORMAL));
+    CHECK(!PortFxFillExhausted(PORT_FX_FILL_NORMAL));
+    CHECK(PortFxFillTake(0.04f, true, PORT_FX_FILL_NORMAL));
+    CHECK(PortFxFillExhausted(PORT_FX_FILL_NORMAL));
+    CHECK(!PortFxFillTake(0.01f, true, PORT_FX_FILL_NORMAL));
+
+    CHECK(!PortFxFillExhausted(PORT_FX_FILL_FLAME));
+    for (int i = 0; i < 5; i++)
+        CHECK(PortFxFillTake(0.18f, false, PORT_FX_FILL_FLAME));
+    CHECK(!PortFxFillExhausted(PORT_FX_FILL_FLAME));
+    CHECK(PortFxFillTake(0.024f, false, PORT_FX_FILL_FLAME));
+    CHECK(PortFxFillExhausted(PORT_FX_FILL_FLAME));
+    CHECK(!PortFxFillTake(0.01f, false, PORT_FX_FILL_FLAME));
+
+    CHECK(!PortFxFillExhausted(PORT_FX_FILL_PLAYER_FLAME));
+    CHECK(PortFxFillTake(0.18f, false, PORT_FX_FILL_PLAYER_FLAME));
+    CHECK(!PortFxFillExhausted(PORT_FX_FILL_PLAYER_FLAME));
+    CHECK(PortFxFillTake(0.156f, false, PORT_FX_FILL_PLAYER_FLAME));
+    CHECK(PortFxFillExhausted(PORT_FX_FILL_PLAYER_FLAME));
+    CHECK(!PortFxFillTake(0.01f, false, PORT_FX_FILL_PLAYER_FLAME));
+
+    // Stereo mode: total 1.68 screens partitioned at 0.924, 1.4784, and 1.68.
+    PortFxFillSetStereoActive(true);
+    PortFxFillBeginFrame();
+    for (int i = 0; i < 5; i++)
+        CHECK(PortFxFillTake(0.18f, true, PORT_FX_FILL_NORMAL));
+    CHECK(!PortFxFillExhausted(PORT_FX_FILL_NORMAL));
+    CHECK(PortFxFillTake(0.025f, true, PORT_FX_FILL_NORMAL));
+    CHECK(PortFxFillExhausted(PORT_FX_FILL_NORMAL));
+    CHECK(!PortFxFillTake(0.01f, true, PORT_FX_FILL_NORMAL));
+
+    CHECK(!PortFxFillExhausted(PORT_FX_FILL_FLAME));
+    for (int i = 0; i < 4; i++)
+        CHECK(PortFxFillTake(0.12f, false, PORT_FX_FILL_FLAME));
+    CHECK(!PortFxFillExhausted(PORT_FX_FILL_FLAME));
+    CHECK(PortFxFillTake(0.0744f, false, PORT_FX_FILL_FLAME));
+    CHECK(PortFxFillExhausted(PORT_FX_FILL_FLAME));
+    CHECK(!PortFxFillTake(0.01f, false, PORT_FX_FILL_FLAME));
+
+    CHECK(!PortFxFillExhausted(PORT_FX_FILL_PLAYER_FLAME));
+    CHECK(PortFxFillTake(0.12f, false, PORT_FX_FILL_PLAYER_FLAME));
+    CHECK(!PortFxFillExhausted(PORT_FX_FILL_PLAYER_FLAME));
+    CHECK(PortFxFillTake(0.0816f, false, PORT_FX_FILL_PLAYER_FLAME));
+    CHECK(PortFxFillExhausted(PORT_FX_FILL_PLAYER_FLAME));
+    CHECK(!PortFxFillTake(0.01f, false, PORT_FX_FILL_PLAYER_FLAME));
+    PortFxFillSetStereoActive(false);
+}
+
+// Verify viewport clipping for centered, edge-clipped, offscreen, and near-plane quads.
+static void CheckClippedQuadScreens()
+{
+    CHECK(Near(PortFxClippedQuadScreens(0.0f, 0.0f, 1.0f, 1.0f, 10.0f, 0.5f, 0.3f), 0.06667f));
+    CHECK(PortFxClippedQuadScreens(0.0f, 0.0f, 10.0f, 10.0f, 1.0f, 0.5f, 0.3f) == 1.0f);
+    // Half-offscreen quad along the right edge yields half of its full coverage.
+    CHECK(Near(PortFxClippedQuadScreens(5.0f, 0.0f, 2.5f, 2.5f, 10.0f, 0.5f, 0.5f), 0.125f));
+    // Corner-clipped quad spanning right and bottom edges yields one quarter coverage.
+    CHECK(Near(PortFxClippedQuadScreens(5.0f, -5.0f, 2.5f, 2.5f, 10.0f, 0.5f, 0.5f), 0.0625f));
+    // Quads completely outside the viewport bounds return zero screen coverage.
+    CHECK(PortFxClippedQuadScreens(10.0f, 0.0f, 2.5f, 2.5f, 10.0f, 0.5f, 0.5f) == 0.0f);
+    CHECK(PortFxClippedQuadScreens(-10.0f, 0.0f, 2.5f, 2.5f, 10.0f, 0.5f, 0.5f) == 0.0f);
+    CHECK(PortFxClippedQuadScreens(0.0f, 10.0f, 2.5f, 2.5f, 10.0f, 0.5f, 0.5f) == 0.0f);
+    CHECK(PortFxClippedQuadScreens(0.0f, -10.0f, 2.5f, 2.5f, 10.0f, 0.5f, 0.5f) == 0.0f);
+    // Behind-camera, near-threshold, and invalid dimension inputs return zero.
+    CHECK(PortFxClippedQuadScreens(0.0f, 0.0f, 1.0f, 1.0f, 0.05f, 0.5f, 0.5f) == 0.0f);
+    CHECK(PortFxClippedQuadScreens(0.0f, 0.0f, 1.0f, 1.0f, -1.0f, 0.5f, 0.5f) == 0.0f);
+    CHECK(PortFxClippedQuadScreens(0.0f, 0.0f, 0.0f, 1.0f, 5.0f, 0.5f, 0.5f) == 0.0f);
+    CHECK(PortFxClippedQuadScreens(0.0f, 0.0f, 1.0f, 1.0f, 5.0f, 0.0f, 0.5f) == 0.0f);
+}
+
+// Verify soft size clamping for close flames across mono, stereo, and disabled-cap modes.
+static void CheckFlameSoftClamp()
+{
+    bool clamped = true;
+    PortFxFillSetCap(25);
+    PortFxFillSetStereoActive(false);
+
+    CHECK(PortFxFlameScaleForCap(0.50f, 0.05f, &clamped) == 0.0f && !clamped);
+    CHECK(PortFxFlameScaleForCap(0.50f, -0.5f, &clamped) == 0.0f && !clamped);
+    CHECK(PortFxFlameScaleForCap(0.10f, 2.0f, &clamped) == 1.0f && !clamped);
+    CHECK(PortFxFlameScaleForCap(0.18f, 2.0f, &clamped) == 1.0f && !clamped);
+    CHECK(Near(PortFxFlameScaleForCap(0.72f, 1.0f, &clamped), 0.5f) && clamped);
+    float nonSquare = PortFxFlameScaleForCap(0.54f, 1.0f, &clamped);
+    CHECK(clamped && Near(nonSquare * nonSquare * 0.54f, 0.18f));
+    CHECK(Near(PortFxFlameScaleForCap(0.72f, 1.0f, NULL), 0.5f));
+
+    // Stereo tightens the per-flame cap to 0.12 screens.
+    PortFxFillSetStereoActive(true);
+    CHECK(PortFxFlameScaleForCap(0.12f, 2.0f, &clamped) == 1.0f && !clamped);
+    CHECK(Near(PortFxFlameScaleForCap(0.48f, 1.0f, &clamped), 0.5f) && clamped);
+
+    // Lower explicit fxCap tightens flameCap below 0.18 in mono mode.
+    PortFxFillSetStereoActive(false);
+    PortFxFillSetCap(10);
+    CHECK(Near(PortFxFlameScaleForCap(0.40f, 1.0f, &clamped), 0.5f) && clamped);
+
+    // Disabling fxCap leaves flame scale at 1.0 while still dropping near-plane quads.
+    PortFxFillSetCap(0);
+    CHECK(PortFxFlameScaleForCap(1.0f, 1.0f, &clamped) == 1.0f && !clamped);
+    CHECK(PortFxFlameScaleForCap(1.0f, 0.05f, &clamped) == 0.0f && !clamped);
+
+    PortFxFillSetCap(25);
+}
+
+// Verify flame submission, drawn, screen coverage, and soft-clamped window totals.
+static void CheckFlameTotals()
+{
+    ResetFill();
+    PortFxFillSetCap(25);
+    PortFxFillSetBudget(28);
+    PortFxFillSetStereoActive(false);
+    PortFxFillWindow(NULL, false);
+    PortFxFillWindow(NULL, true);
+
+    PortFxFillBeginFrame();
+    CHECK(PortFxFillTake(0.20f, true, PORT_FX_FILL_NORMAL));
+    CHECK(PortFxFillTake(0.10f, false, PORT_FX_FILL_FLAME, false));
+    CHECK(PortFxFillTake(0.18f, false, PORT_FX_FILL_FLAME, true));
+    CHECK(PortFxFillTake(0.16f, false, PORT_FX_FILL_PLAYER_FLAME, true));
+    CHECK(PortFxFillTake(1.83f, false, PORT_FX_FILL_FLAME, false));
+    // Flame tier is now exhausted; rejected flame increments flameParticles only.
+    CHECK(!PortFxFillTake(0.10f, false, PORT_FX_FILL_FLAME, true));
+    CHECK(PortFxFillTake(0.15f, false, PORT_FX_FILL_PLAYER_FLAME, false));
+
+    PortFxFillTotals totals;
+    PortFxFillWindow(&totals, false);
+    CHECK(totals.frames == 1);
+    CHECK(totals.particles == 7 && totals.drawnParticles == 6);
+    CHECK(totals.flameParticles == 6);
+    CHECK(totals.flameDrawnParticles == 5);
+    CHECK(Near(totals.flameDrawnScreens, 2.42f));
+    CHECK(totals.flameClamped == 2);
+
+    PortFxFillWindow(&totals, false);
+    CHECK(totals.flameParticles == 0 && totals.flameDrawnParticles == 0);
+    CHECK(totals.flameDrawnScreens == 0.0f && totals.flameClamped == 0);
+
+    PortFxFillTotals snapTotals;
+    PortFxFillWindow(&snapTotals, true);
+    CHECK(snapTotals.flameParticles == 6 && snapTotals.flameDrawnParticles == 5);
+    CHECK(Near(snapTotals.flameDrawnScreens, 2.42f) && snapTotals.flameClamped == 2);
+    PortFxFillWindow(&snapTotals, true);
+    CHECK(snapTotals.flameParticles == 0 && snapTotals.flameDrawnParticles == 0);
 }
 
 int main()
@@ -341,6 +502,10 @@ int main()
     CheckCap();
     CheckWindows();
     CheckBudget();
+    CheckTieredBudgetReservation();
+    CheckClippedQuadScreens();
+    CheckFlameSoftClamp();
+    CheckFlameTotals();
     if (failures)
         return 1;
     printf("fx fill ok\n");

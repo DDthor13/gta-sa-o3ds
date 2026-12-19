@@ -62,6 +62,7 @@ class FxEmitterBP_c : public FxPrimBP_c
     bool8 m_coarseBoundsReady;
     bool8 m_canCoarseCull;
     bool8 m_isSelfLit;
+    bool8 m_isFlamePriority;
     void ComputeCoarseBounds();
 #endif
 public:

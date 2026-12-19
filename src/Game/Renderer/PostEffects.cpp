@@ -1377,8 +1377,8 @@ void CPostEffects::HeatHazeFX(float fIntensity, bool bAlphaMaskMode)
     float heatMinY = 0.0f;
     float heatMaxX = 1.0f;
     float heatMaxY = 1.0f;
-    // Skip the mask pass when the frame particle fill budget is already exhausted.
-    if (bAlphaMaskMode && !m_bHeatHazeMaskModeTest && PortFxFillExhausted())
+    // Skip the mask pass only when total frame particle fill is exhausted.
+    if (bAlphaMaskMode && !m_bHeatHazeMaskModeTest && PortFxFillExhausted(PORT_FX_FILL_PLAYER_FLAME))
     {
         g_fxMan.m_foundHeatHazeInfo = false;
         return;
