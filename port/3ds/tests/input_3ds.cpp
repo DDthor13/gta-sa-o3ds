@@ -606,16 +606,34 @@ static void CheckCStickMapInputAndSpecialStick()
     Port3dsMapStick(156, 0, fine, &fineFull, &dummyY);
     CHECK(linFull == 2000 && smoothFull == 2000 && fineFull == 2000);
 
-    // Circle Pad config applies radial deadzone, curve, and sensitivity through Port3dsMapInput.
+    // Circle Pad config softens mid-throw below 100% while preserving full steering authority.
     const Port3dsStickConfig cpadCfg = {50, 12, PORT_3DS_STICK_CURVE_SMOOTH};
+    const Port3dsStickConfig cpadCfg25 = {25, 12, PORT_3DS_STICK_CURVE_FINE};
     Port3dsInputState cpadIn = {0, 18, 0, 87, 0};
     Port3dsMapInput(cpadIn, &curved, NULL, &def, &cpadCfg, PORT_3DS_STICK_CURVE_FINE);
     CHECK(curved.leftX == 0 && curved.leftY == 0);
     CHECK(curved.rightX > 0 && curved.rightX < linMid);
 
+    cpadIn.circleX = 87;
+    Port3dsMapInput(cpadIn, &curved, NULL, &def, &cpadCfg, PORT_3DS_STICK_CURVE_SMOOTH);
+    CHECK(curved.leftX > 0 && curved.leftX < smoothMid && curved.leftY == 0);
+
     cpadIn.circleX = 156;
     Port3dsMapInput(cpadIn, &curved, NULL, &def, &cpadCfg, PORT_3DS_STICK_CURVE_SMOOTH);
-    CHECK(curved.leftX == 1000 && curved.leftY == 0);
+    CHECK(curved.leftX == 2000 && curved.leftY == 0);
+
+    Port3dsMapInput(cpadIn, &curved, NULL, &def, &cpadCfg25, PORT_3DS_STICK_CURVE_SMOOTH);
+    CHECK(curved.leftX == 2000 && curved.leftY == 0);
+
+    // Low-sensitivity Circle Pad clamping uses Circle Pad bounds and reaches full authority.
+    const Port3dsStickConfig cpadLowRaw = {5, 12, PORT_3DS_STICK_CURVE_LINEAR};
+    const Port3dsStickConfig cpadLowClamped = {PORT_3DS_CPAD_SENS_MIN, 12, PORT_3DS_STICK_CURVE_LINEAR};
+    int32_t cpRawX = 0, cpClampedX = 0;
+    Port3dsMapStick(87, 0, cpadLowRaw, &cpRawX, &dummyY);
+    Port3dsMapStick(87, 0, cpadLowClamped, &cpClampedX, &dummyY);
+    CHECK(cpRawX == cpClampedX && cpRawX > 0 && cpRawX < linMid);
+    Port3dsMapStick(156, 0, cpadLowRaw, &cpRawX, &dummyY);
+    CHECK(cpRawX == 2000);
 
     // Continuous look scaling preserves micro-deflections without a 100/128 threshold jump.
     CHECK(Port3dsScaleLookAxis(0, 78) == 0);
@@ -728,6 +746,47 @@ static void CheckCStickCameraSensitivity()
     CHECK(FloatNear(Port3dsScaleCameraSpeedCap(0.05f, 1.0f), 0.05f));
     CHECK(FloatNear(Port3dsScaleCameraSpeedCap(0.05f, 1.5f), 0.075f));
     CHECK(FloatNear(Port3dsScaleCameraSpeedCap(0.05f, 2.0f), 0.10f));
+
+    // Expand vertical fDiffAlphaCap at 200% so fTargetAlpha cannot outrun Alpha.
+    const float pedTimeStep = 1.6666667f;
+    const float baseAlphaDiffCap = pedTimeStep * 0.1f;
+    CHECK(FloatNear(Port3dsScaleCameraSpeedCap(baseAlphaDiffCap, 0.5f), baseAlphaDiffCap));
+    CHECK(FloatNear(Port3dsScaleCameraSpeedCap(baseAlphaDiffCap, 1.0f), baseAlphaDiffCap));
+    CHECK(FloatNear(Port3dsScaleCameraSpeedCap(baseAlphaDiffCap, 2.0f), baseAlphaDiffCap * 2.0f));
+
+    // Keep expanded cap during post-release EMA decay so vertical look decelerates smoothly.
+    const float baseSpeedCap = 0.1f;
+    const float scale200 = Port3dsCStickCameraScaleForPercent(200);
+    const float expandedCap = Port3dsScaleCameraSpeedCap(baseSpeedCap, scale200);
+    const float emaKeep = 0.76f;
+    float alphaSpeed = 0.19f;
+    // Frame 1 after stick release: previous speed exceeds base cap, so EMA decays without snapping.
+    float prevSpeed = alphaSpeed;
+    bool decelerating = scale200 > 1.0f && (prevSpeed > baseSpeedCap || prevSpeed < -baseSpeedCap);
+    CHECK(decelerating);
+    float activeCap = decelerating ? expandedCap : baseSpeedCap;
+    alphaSpeed = emaKeep * prevSpeed;
+    if (alphaSpeed > activeCap)
+        alphaSpeed = activeCap;
+    CHECK(FloatNear(alphaSpeed, 0.1444f));
+    CHECK(alphaSpeed > baseSpeedCap && alphaSpeed < prevSpeed);
+
+    // Frame 2 after stick release: still above base cap, continues smooth EMA decay.
+    prevSpeed = alphaSpeed;
+    decelerating = scale200 > 1.0f && (prevSpeed > baseSpeedCap || prevSpeed < -baseSpeedCap);
+    CHECK(decelerating);
+    activeCap = decelerating ? expandedCap : baseSpeedCap;
+    alphaSpeed = emaKeep * prevSpeed;
+    if (alphaSpeed > activeCap)
+        alphaSpeed = activeCap;
+    CHECK(FloatNear(alphaSpeed, 0.109744f));
+
+    // Frame 3 decays below base cap; subsequent frames return to the unexpanded cap.
+    prevSpeed = alphaSpeed;
+    alphaSpeed = emaKeep * prevSpeed;
+    CHECK(alphaSpeed < baseSpeedCap);
+    decelerating = scale200 > 1.0f && (alphaSpeed > baseSpeedCap || alphaSpeed < -baseSpeedCap);
+    CHECK(!decelerating);
 
     Port3dsSetCStickCameraSensitivity(PORT_3DS_CSTICK_SENS_DEFAULT);
 }

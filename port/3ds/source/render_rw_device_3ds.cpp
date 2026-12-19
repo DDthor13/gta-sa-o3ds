@@ -1831,7 +1831,14 @@ RwBool CameraBegin(void *, void *cameraIn, RwInt32)
             sx = stereoLeftX;
             sy = stereoLeftY;
         }
+        // Pause stereo slice recording so target rebinding never replays onto right eye.
+        bool saved3dActive = stereo3dSlices.active;
+        bool saved2dActive = stereo2dSlices.active;
+        stereo3dSlices.active = false;
+        stereo2dSlices.active = false;
         BindStereoTargetPrefix(target, sx, sy, true);
+        stereo3dSlices.active = saved3dActive;
+        stereo2dSlices.active = saved2dActive;
         InvalidateStereoDrawState();
         topBound = true;
         UpdateIm2DProjection(mainContext);

@@ -329,13 +329,12 @@ PortCheatKbEvent PortCheatKbTouchUp(const PortCheatKbLayout &layout, PortCheatKb
         return PORT_CHEAT_KB_EVENT_NONE;
     state->touchDown = false;
     const int hit = PortCheatKbHitTest(layout, x, y);
-    const int target = (hit >= 0) ? hit : state->pressedIndex;
     state->pressedIndex = -1;
     state->editCounter++;
-    if (hit < 0 || target < 0)
+    if (hit < 0)
         return PORT_CHEAT_KB_EVENT_NONE;
-    state->focusIndex = target;
-    return PortCheatKbActivateKey(layout, state, target);
+    state->focusIndex = hit;
+    return PortCheatKbActivateKey(layout, state, hit);
 }
 
 void PortCheatKbTouchCancel(PortCheatKbState *state)

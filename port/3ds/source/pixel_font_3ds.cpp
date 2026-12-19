@@ -202,6 +202,7 @@ bool PortPixelFontBakeFromFont1(const uint8_t *srcAlpha, int srcWidth, int srcHe
         tier.capTop = (uint8_t)spec.fallbackCapTop;
         tier.capHeight = (uint8_t)spec.fallbackCapHeight;
         tier.horizScale = spec.horizScale;
+        tier.baseScaleX = spec.scaleX / (float)spec.horizScale;
         const int hScale = (int)spec.horizScale;
         const int monoPx = (int)floorf((float)(unpropWidth ? unpropWidth : 24u) * spec.scaleX + 0.5f);
         tier.monoAdvance = (uint8_t)ClampInt(monoPx, 4 * hScale, 48);
@@ -384,10 +385,8 @@ void PortPixelFontSetRenderState()
 {
     if (!g_pixelFontTexture)
         return;
+    // Rely on per-raster nearestOnly clamping to avoid leaking global filter state.
     RwRenderStateSet(rwRENDERSTATETEXTURERASTER, (void *)RwTextureGetRaster(g_pixelFontTexture));
-    RwRenderStateSet(rwRENDERSTATETEXTUREFILTER, (void *)rwFILTERNEAREST);
-    RwRenderStateSet(rwRENDERSTATETEXTUREADDRESSU, (void *)rwTEXTUREADDRESSCLAMP);
-    RwRenderStateSet(rwRENDERSTATETEXTUREADDRESSV, (void *)rwTEXTUREADDRESSCLAMP);
     RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void *)TRUE);
 }
 #endif

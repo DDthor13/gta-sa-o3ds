@@ -14,12 +14,14 @@
 #include "updater_3ds.h"
 
 #include "Animation/CutsceneMgr.h"
+#include "Audio/AECutsceneTrackManager.h"
 #include "Audio/AEUserRadioTrackManager.h"
 #include "Audio/AEVehicleAudioEntity.h"
 #include "Audio/AudioEngine.h"
 #include "Audio/PC/GameAudioEvents.h"
 #include "Audio/RadioStations.h"
 #include "Control/darkel.h"
+#include "Control/replay.h"
 #include "Control/script.h"
 #include "Core/Camera.h"
 #include "Core/Clock.h"
@@ -282,6 +284,21 @@ uint32_t HashGxtText(const char *text)
     return h;
 }
 
+bool IsPlayerRadioTunable()
+{
+    CPlayerPed *ped = FindPlayerPed();
+    CVehicle *veh = ped ? FindPlayerVehicle() : NULL;
+    if (!veh)
+        return false;
+    tVehicleAudioSettings *settings = CAEVehicleAudioEntity::StaticGetPlayerVehicleAudioSettingsForRadio();
+    if (!settings || settings->RadioType != AE_RADIO)
+        return false;
+    // Allow live radio tuning only during active gameplay with unlocked controls.
+    return !CPad::GetPad(0)->DisablePlayerControls && AudioEngine.IsVehicleRadioActive() &&
+           AudioEngine.GetCutsceneTrackStatus() == CUTSCENE_TRACK_STOPPED &&
+           CReplay::Mode != REPLAY_MODE_PLAYBACK;
+}
+
 void SyncLiveInteractionFlags()
 {
     g_uiState.waypointActive = FrontEndMenuManager.m_field2c != 0;
@@ -303,20 +320,12 @@ void SyncLiveInteractionFlags()
     g_uiState.carriedWeaponMask = carriedMask;
     g_uiState.activeWeaponSlot = activeSlot;
 
-    bool tunable = false;
+    const bool tunable = IsPlayerRadioTunable();
     int activeStation = RS_OFF;
-    CVehicle *veh = ped ? FindPlayerVehicle() : NULL;
-    if (veh) {
-        tVehicleAudioSettings *settings = CAEVehicleAudioEntity::StaticGetPlayerVehicleAudioSettingsForRadio();
-        tunable = settings && settings->RadioType == AE_RADIO;
-        if (tunable) {
-            if (!AudioEngine.IsRadioRetuneInProgress())
-                g_radioPendingTarget = false;
-            activeStation =
-                (int)(g_radioPendingTarget ? g_radioTargetStation : AudioEngine.GetCurrentRadioStationID());
-        } else {
+    if (tunable) {
+        if (!AudioEngine.IsRadioRetuneInProgress())
             g_radioPendingTarget = false;
-        }
+        activeStation = (int)(g_radioPendingTarget ? g_radioTargetStation : AudioEngine.GetCurrentRadioStationID());
     } else {
         g_radioPendingTarget = false;
     }
@@ -414,6 +423,7 @@ PortBottomRenderFingerprint BuildRenderFingerprint(PortBottomUiView view, CPlaye
         uint32_t textHash = HashGxtText(updateStatus.currentVersion);
         textHash ^= HashGxtText(updateStatus.latestVersion) * 16777619u;
         textHash ^= HashGxtText(updateStatus.detail) * 2166136261u;
+        textHash = (textHash ^ HashGxtText(updateStatus.releaseNotes)) * 16777619u;
         fp.updateTextHash = textHash;
         return fp;
     }
@@ -781,10 +791,7 @@ void HandleClearWaypoint()
 
 void HandleRadioCycle()
 {
-    if (!FindPlayerPed() || !FindPlayerVehicle())
-        return;
-    tVehicleAudioSettings *settings = CAEVehicleAudioEntity::StaticGetPlayerVehicleAudioSettingsForRadio();
-    if (!settings || settings->RadioType != AE_RADIO)
+    if (!IsPlayerRadioTunable())
         return;
 
     if (!AudioEngine.IsRadioRetuneInProgress() && !g_radioPendingTarget)
@@ -806,10 +813,7 @@ void HandleRadioCycle()
 
 void HandleRadioSelect(int stationId)
 {
-    if (!FindPlayerPed() || !FindPlayerVehicle())
-        return;
-    tVehicleAudioSettings *settings = CAEVehicleAudioEntity::StaticGetPlayerVehicleAudioSettingsForRadio();
-    if (!settings || settings->RadioType != AE_RADIO)
+    if (!IsPlayerRadioTunable())
         return;
     if (!PortBottomIsValidRadioPickerStation(stationId, userTracksStuff.HasTracks()))
         return;
@@ -1108,9 +1112,9 @@ void DrawRadioSlot(const PortBottomLayout &layout)
     }
 
     tVehicleAudioSettings *settings = CAEVehicleAudioEntity::StaticGetPlayerVehicleAudioSettingsForRadio();
-    bool tunable = settings && settings->RadioType == AE_RADIO;
-    if (tunable) {
-        if (IsHitPressed(PORT_BOTTOM_HIT_RADIO_CARD, layout.radioRect))
+    bool hasRadio = settings && settings->RadioType == AE_RADIO;
+    if (hasRadio) {
+        if (g_uiState.radioTunable && IsHitPressed(PORT_BOTTOM_HIT_RADIO_CARD, layout.radioRect))
             DrawPressedFill(layout.radioRect);
         if (!AudioEngine.IsRadioRetuneInProgress())
             g_radioPendingTarget = false;
@@ -2537,7 +2541,7 @@ void DrawMenuDescriptionView(const PortBottomLayout &layout)
     }
 }
 
-// Draw a raised, chamfered keycap modeled on kgb's bevelled touch keyboard.
+// Draw a raised, chamfered keycap with top highlight and lower extrusion.
 void DrawCheatRaisedKeycap(const PortBottomRect &face, const CRGBA &fill, const CRGBA &bevelLight,
                            const CRGBA &bevelShade, bool pressed, bool focused)
 {
@@ -2598,31 +2602,39 @@ void DrawCheatsKeyboardView()
 
     // Top recessed input and feedback strip.
     const PortBottomRect &bar = layout.inputBar;
+    const bool invalidStatus = statusVisible && state.status == PORT_CHEAT_KB_STATUS_INVALID;
     CRGBA wellBg = COL_KB_WELL_BG;
     CRGBA wellBorder = readyToSubmit ? COL_GOLD : COL_MENU_STEEL;
-    if (state.inputLen == 0 && statusVisible) {
+    if (invalidStatus) {
+        wellBg = COL_KB_ERR_BG;
+        wellBorder = COL_KB_ERR_EDGE;
+    } else if (state.inputLen == 0 && statusVisible) {
         if (state.status == PORT_CHEAT_KB_STATUS_ACTIVATED) {
             wellBg = COL_KB_OK_BG;
             wellBorder = COL_KB_OK_EDGE;
         } else if (state.status == PORT_CHEAT_KB_STATUS_DEACTIVATED) {
             wellBg = COL_WARN_BG;
             wellBorder = COL_GOLD;
-        } else if (state.status == PORT_CHEAT_KB_STATUS_INVALID) {
-            wellBg = COL_KB_ERR_BG;
-            wellBorder = COL_KB_ERR_EDGE;
         }
     }
     DrawBorderedRect(bar.x0, bar.y0, bar.x1, bar.y1, wellBg, wellBorder);
 
-    char countBuf[16];
-    snprintf(countBuf, sizeof(countBuf), "%d/%d", state.inputLen, PORT_CHEAT_KB_MAX_INPUT);
-    PrintPickerAscii(bar.x1 - 7, bar.y0 + 11, PORT_PICKER_FONT_TILE_COMPACT_SX, PORT_PICKER_FONT_TILE_COMPACT_SY,
-                     FO_RIGHT, COL_TEXT_MUTED, countBuf, 44);
+    if (state.inputLen > 0 && invalidStatus) {
+        PrintPickerAscii(bar.x1 - 7, bar.y0 + 11, PORT_PICKER_FONT_TILE_COMPACT_SX, PORT_PICKER_FONT_TILE_COMPACT_SY,
+                         FO_RIGHT, COL_KB_ERR_TXT, "INVALID CHEAT", 92);
+    } else {
+        char countBuf[16];
+        snprintf(countBuf, sizeof(countBuf), "%d/%d", state.inputLen, PORT_CHEAT_KB_MAX_INPUT);
+        PrintPickerAscii(bar.x1 - 7, bar.y0 + 11, PORT_PICKER_FONT_TILE_COMPACT_SX, PORT_PICKER_FONT_TILE_COMPACT_SY,
+                         FO_RIGHT, COL_TEXT_MUTED, countBuf, 44);
+    }
 
     if (state.inputLen > 0) {
         float textSx = 0.36f;
         float textSy = 0.72f;
-        const float maxCodeW = (float)(bar.x1 - bar.x0 - 58);
+        const int rightReserve = invalidStatus ? 110 : 58;
+        const int caretLimit = invalidStatus ? 98 : 46;
+        const float maxCodeW = (float)(bar.x1 - bar.x0 - rightReserve);
         char codeGxt[64];
         AsciiToGxtChar(state.input, codeGxt);
         ConfigureFont(textSx, textSy, FO_FONT_STYLE_STANDARD, FO_LEFT, true, 0, COL_TEXT_PRIMARY);
@@ -2637,7 +2649,7 @@ void DrawCheatsKeyboardView()
             if (measured > maxCodeW)
                 measured = maxCodeW;
             const int cx = bar.x0 + 10 + (int)(measured + 0.5f);
-            if (cx + 2 < bar.x1 - 46)
+            if (cx + 2 < bar.x1 - caretLimit)
                 DrawSolidRect(cx, bar.y0 + 9, cx + 2, bar.y0 + 23, COL_GOLD);
         }
     } else if (statusVisible) {
@@ -2657,7 +2669,7 @@ void DrawCheatsKeyboardView()
                          FO_LEFT, COL_TEXT_MUTED, "ENTER CHEAT CODE", bar.x1 - bar.x0 - 56);
     }
 
-    // Five raised keycap rows matching kgb's 40 px finger-sized touch pitch.
+    // Render five bevelled keycap rows using a 40 px touch pitch.
     for (int i = 0; i < layout.keyCount; i++) {
         const PortCheatKbKey &key = layout.keys[i];
         const bool pressed = state.touchDown && state.pressedIndex == i;
@@ -2766,6 +2778,8 @@ void PortBottomUiSyncState(bool uiReady, bool inMenu, bool inGameplayScene, int 
 void PortBottomUiOnMenuTransition(bool menuOpen)
 {
     EnsureInitialized();
+    if (menuOpen)
+        PortBottomTouchCancel(g_uiState);
     g_uiState.gameplayStarted = true;
     g_uiState.inMenu = menuOpen;
     g_uiState.inGameplayScene = menuOpen ? false : ComputeLiveGameplayFlag(false);
@@ -2909,7 +2923,7 @@ bool PortBottomUiGetMapStreamWindow(float *outOriginX, float *outOriginY, float 
 void PortBottomUiTouchDown(int x, int y)
 {
     EnsureInitialized();
-    if (PortCheatsIsScreenActive()) {
+    if (!g_uiState.diagActive && PortCheatsIsScreenActive()) {
         PortCheatsHandleTouchDown(x, y);
         return;
     }
@@ -2923,7 +2937,7 @@ void PortBottomUiTouchDown(int x, int y)
 void PortBottomUiTouchMove(int x, int y)
 {
     EnsureInitialized();
-    if (PortCheatsIsScreenActive()) {
+    if (!g_uiState.diagActive && PortCheatsIsScreenActive()) {
         PortCheatsHandleTouchMove(x, y);
         return;
     }
@@ -2936,7 +2950,7 @@ void PortBottomUiTouchMove(int x, int y)
 void PortBottomUiTouchUp(int x, int y)
 {
     EnsureInitialized();
-    if (PortCheatsIsScreenActive()) {
+    if (!g_uiState.diagActive && PortCheatsIsScreenActive()) {
         PortCheatsHandleTouchUp(x, y);
         return;
     }
@@ -2950,7 +2964,7 @@ void PortBottomUiTouchUp(int x, int y)
 void PortBottomUiTouchCancel()
 {
     EnsureInitialized();
-    if (PortCheatsIsScreenActive()) {
+    if (!g_uiState.diagActive && PortCheatsIsScreenActive()) {
         PortCheatsHandleTouchCancel();
         return;
     }

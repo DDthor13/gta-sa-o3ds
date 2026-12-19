@@ -229,6 +229,30 @@ float CFont::GetCharacterSizeFromScript(uint8 Character)
     else
         Character = RemapCharacterWithoutGraphic(Character);
 
+#ifdef PLATFORM_3DS
+    {
+        const intro_text_line &line = CTheScripts::IntroTextLines[CTheScripts::NumberOfIntroTextLinesThisFrame];
+        const float hudMultX = HUD_MULT_X;
+        const float renderScaleX = scale * hudMultX;
+        const float renderScaleY = line.ScriptTextYScale * HUD_MULT_Y * 0.5f;
+        float physScaleX = 1.0f;
+        float visualScaleX = 1.0f;
+        FontSnapMetrics3ds(&physScaleX, &visualScaleX, NULL);
+        bool wide800 = physScaleX > visualScaleX * 1.5f;
+        int pixelTier = PortPixelFontReady()
+                            ? PortPixelFontSelectTier(new_font == FO_FONT_STYLE_STANDARD && !extrafont, 0.0f,
+                                                      renderScaleX, renderScaleY, visualScaleX, wide800)
+                            : -1;
+        if (pixelTier >= 0 && PortPixelFontCanRenderSlot(pixelTier, Character) && hudMultX > 0.0f)
+        {
+            float horizRatio = PortPixelFontHorizRatio(pixelTier, renderScaleX, renderScaleY, visualScaleX);
+            return PortPixelFontAdvanceLogical(pixelTier, Character, proportional != 0, edge, visualScaleX,
+                                               horizRatio) /
+                   hudMultX;
+        }
+    }
+#endif
+
     // the width in a local: summed straight from the table, the original's last block is scheduled otherwise
     if (proportional)
     {
@@ -264,9 +288,12 @@ float CFont::GetCharacterSize(uint8 Character)
                         ? PortPixelFontSelectTier(Details.Style == FO_FONT_STYLE_STANDARD && !Details.ExtraFont,
                                                   Details.Slope, Details.ScaleX, Details.ScaleY, visualScaleX, wide800)
                         : -1;
-    if (pixelTier >= 0 && Character < PORT_PIXEL_FONT_GLYPH_COUNT)
+    if (pixelTier >= 0 && PortPixelFontCanRenderSlot(pixelTier, Character))
+    {
+        float horizRatio = PortPixelFontHorizRatio(pixelTier, Details.ScaleX, Details.ScaleY, visualScaleX);
         return PortPixelFontAdvanceLogical(pixelTier, Character, Details.Proportional != 0, Details.EdgeAmount,
-                                           visualScaleX);
+                                           visualScaleX, horizRatio);
+    }
 #endif
 
     if (Details.Proportional)
@@ -431,17 +458,20 @@ void CFont::PrintChar(float x, float y, uint8 Character)
             int pixelTier = PortPixelFontSelectTier(RenderState.Style == FO_FONT_STYLE_STANDARD && !RenderState.ExtraFont,
                                                     RenderState.Slope, RenderState.ScaleX, RenderState.ScaleY,
                                                     visualScaleX, wide800);
-            if (pixelTier >= 0 && Character < PORT_PIXEL_FONT_GLYPH_COUNT)
+            if (pixelTier >= 0 && PortPixelFontCanRenderSlot(pixelTier, Character))
             {
+                float horizRatio =
+                    PortPixelFontHorizRatio(pixelTier, RenderState.ScaleX, RenderState.ScaleY, visualScaleX);
                 PortPixelFontQuadCoords quad;
                 if (PortPixelFontComputeQuad(pixelTier, Character, x, y, RenderState.ScaleY,
-                                             RenderState.Proportional != 0, physScaleX, visualScaleX, originX, &quad))
+                                             RenderState.Proportional != 0, physScaleX, visualScaleX, originX, &quad,
+                                             horizRatio))
                 {
                     CRect rect(quad.x0, quad.y0, quad.x1, quad.y1);
                     CSprite2d::AddToBuffer(rect, RenderState.Colour, quad.u0, quad.v0, quad.u1, quad.v0, quad.u0,
                                            quad.v1, quad.u1, quad.v1);
+                    return;
                 }
-                return;
             }
         }
 #endif
@@ -616,7 +646,7 @@ void CFont::RenderFontBuffer()
             y = RenderState.Slope * (RenderState.SlopeRefX - x) + RenderState.SlopeRefY;
 
 #ifdef PLATFORM_3DS
-        int charPixelTier = (!PS2Symbol && statePixelTier >= 0 && ThisChar < PORT_PIXEL_FONT_GLYPH_COUNT)
+        int charPixelTier = (!PS2Symbol && statePixelTier >= 0 && PortPixelFontCanRenderSlot(statePixelTier, ThisChar))
                                 ? statePixelTier
                                 : -1;
         bool wantPixelFont = charPixelTier >= 0;
@@ -654,8 +684,10 @@ void CFont::RenderFontBuffer()
 #ifdef PLATFORM_3DS
             if (charPixelTier >= 0)
             {
+                float horizRatio =
+                    PortPixelFontHorizRatio(charPixelTier, RenderState.ScaleX, RenderState.ScaleY, visualScaleX);
                 x += PortPixelFontAdvanceLogical(charPixelTier, ThisChar, RenderState.Proportional != 0,
-                                                 RenderState.EdgeAmount, visualScaleX);
+                                                 RenderState.EdgeAmount, visualScaleX, horizRatio);
                 if (ThisChar == 0)
                     x += RenderState.PixelsToAdd;
             }

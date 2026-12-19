@@ -25,6 +25,7 @@
 #include "Audio/PC/GameAudioEvents.h"
 #include "Audio/RadioStations.h"
 #include "Control/cheat.h"
+#include "Control/replay.h"
 #include "Core/Camera.h"
 #include "Core/Debug.h"
 #include "Core/FileMgr.h"
@@ -1025,7 +1026,9 @@ bool PortFrontendHandleOption(CMenuManager *menu, uint8 action, int8 leftRight)
         }
         return true;
     case MENUOPT_CHEATS_OPEN:
-        if (!menu->m_MainMenu && !CCutsceneMgr::IsCutsceneRunning() && FindPlayerPed() != NULL)
+        if (!menu->m_MainMenu && !CCutsceneMgr::IsCutsceneRunning() && !CCutsceneMgr::IsCutsceneProcessing() &&
+            CReplay::Mode != REPLAY_MODE_PLAYBACK &&
+            CWorld::Players[0].PlayerState == CPlayerInfo::PLAYERSTATE_PLAYING && FindPlayerPed() != NULL)
         {
             EnsureCheatKbInitialized();
             aScreens[SCR_3DS_CHEATS].m_nParentScreen = SCR_PAUSEMENU;
@@ -2161,7 +2164,10 @@ void PortCheatsHandleTouchCancel()
 void CMenuManager::SyncPauseMenuCheatsEntry()
 {
     sMenuScreen &pause = aScreens[SCR_PAUSEMENU];
-    const bool allowCheats = !m_MainMenu && !CCutsceneMgr::IsCutsceneRunning() && FindPlayerPed() != NULL;
+    const bool allowCheats = !m_MainMenu && !CCutsceneMgr::IsCutsceneRunning() &&
+                             !CCutsceneMgr::IsCutsceneProcessing() && CReplay::Mode != REPLAY_MODE_PLAYBACK &&
+                             CWorld::Players[0].PlayerState == CPlayerInfo::PLAYERSTATE_PLAYING &&
+                             FindPlayerPed() != NULL;
     const bool currentlyShown = pause.m_aEntries[6].m_nAction == MENUOPT_CHEATS_OPEN;
     if (allowCheats != currentlyShown)
     {

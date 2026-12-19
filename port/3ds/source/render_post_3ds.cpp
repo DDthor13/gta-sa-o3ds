@@ -269,7 +269,8 @@ bool PortRenderGrabTopScreen(RwUInt8 *rgbxOut, int width, int height)
             parts.flushed = transientUsed;
             PortGpuFrameFlush();
             EnsureGxQueueRoom(3);
-            C3D_FrameSplit(GX_CMDLIST_FLUSH);
+            if (PortGpuWords(mainContext.writer) > 0 || (__C3D_Context.flags & BIT(1)) != 0)
+                C3D_FrameSplit(GX_CMDLIST_FLUSH);
             u32 inDim = GX_BUFFER_DIM(topTargetWidth, topTargetHeight);
             // Match C3D_FrameBufTransfer: GX_DisplayTransfer takes source dimensions in both inDim and outDim.
             GX_DisplayTransfer((u32 *)topTarget->frameBuf.colorBuf, inDim, (u32 *)linear, inDim,
@@ -292,8 +293,8 @@ bool PortRenderGrabTopScreen(RwUInt8 *rgbxOut, int width, int height)
         }
         PortDiagEvent("screen grab", "linearAlloc failed; using framebuffer fallback");
     }
-    if (!frameActive)
-        DrainGxQueueNow();
+    // Drain queued GX transfers before reading the framebuffer directly.
+    DrainGxQueueNow();
     u16 fbW = 0, fbH = 0;
     u8 *fb = gfxGetFramebuffer(GFX_TOP, GFX_LEFT, &fbW, &fbH);
     if (!fb || fbW != DISPLAY_HEIGHT || (fbH != DISPLAY_WIDTH && fbH != DISPLAY_WIDTH * 2) ||

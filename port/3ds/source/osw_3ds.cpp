@@ -1086,6 +1086,8 @@ int main(int argc, char **argv)
             MessageLoop();
             if (RsGlobal.quit)
                 break;
+            // Reap finished updater worker threads and release APT sleep locks.
+            PortUpdatePoll();
             if (resumedFromSuspend) {
                 resumedFromSuspend = false;
                 frameStartNs = PortNanoseconds();
@@ -1236,7 +1238,7 @@ int main(int argc, char **argv)
         PortBottomUiSyncState(false, false, false,
                               PortTestHarnessBottomScreenMode(GetBottomScreenMode()),
                               PortTestHarnessTopHudMode(GetTopHudMode()));
-        if (!FrontEndMenuManager.m_WantsToRestartGame)
+        if (RsGlobal.quit || !FrontEndMenuManager.m_WantsToRestartGame)
             break;
         CCheat::ResetCheats();
         CPad::StopPadsShaking();

@@ -1209,7 +1209,9 @@ void Idle(void *param)
     DoFade();
 
     Render2dStuffAfterFade();
+#ifndef PLATFORM_3DS
     CCredits::Render();
+#endif
     PORT_RENDER_END(hud);
 #ifdef PLATFORM_3DS
     PortBottomUiRender();

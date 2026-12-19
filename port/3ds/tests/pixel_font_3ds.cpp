@@ -91,6 +91,7 @@ static void CheckTierSelection()
 
 static void CheckRuntimeBakeAndAtlasPacking()
 {
+    CHECK(PORT_PIXEL_FONT_GLYPH_COUNT == 156);
     const int srcW = 512;
     const int srcH = 512;
     uint8_t *srcAlpha = (uint8_t *)malloc((size_t)srcW * (size_t)srcH);
@@ -244,11 +245,99 @@ static void CheckExactPixelQuadsAcrossModes()
     CHECK(!PortPixelFontComputeQuad(1, 0, 40.0f, 100.0f, 0.62f, true, 1.0f, 1.0f, 0.0f, &q));
 }
 
+static void CheckEuropeanScalingAndFallback()
+{
+    const uint8_t slotA = (uint8_t)('A' - ' ');
+
+    // Standard English aspect ratios stay at exact 1:1 horizontal scale.
+    CHECK(Near(PortPixelFontHorizRatio(0, 0.25f, 0.48f, 1.0f), 1.0f));
+    CHECK(Near(PortPixelFontHorizRatio(1, 0.32f, 0.62f, 1.0f), 1.0f));
+    CHECK(Near(PortPixelFontHorizRatio(1, 0.40f, 0.589f, 0.8f), 1.0f));
+    CHECK(Near(PortPixelFontHorizRatio(1, 0.3625f, 0.643f, 1.0f), 1.0f));
+    CHECK(Near(PortPixelFontHorizRatio(4, 0.40f, 0.589f, 0.8f), 1.0f));
+
+    // European 0.8x SetScaleLang shrinks horizontal advance and quad width without altering height.
+    const float euroRatioT0 = PortPixelFontHorizRatio(0, 0.25f * 0.8f, 0.48f, 1.0f);
+    const float euroRatioT3 = PortPixelFontHorizRatio(3, 0.25f * 0.8f, 0.48f, 1.0f);
+    CHECK(Near(euroRatioT0, 0.8f));
+    CHECK(Near(euroRatioT3, 0.8f));
+
+    const float euroFooterRatio = PortPixelFontHorizRatio(1, 0.40f * 0.8f, 0.589f, 0.8f);
+    CHECK(euroFooterRatio > 0.75f && euroFooterRatio < 0.88f);
+    const float euroSubRatio = PortPixelFontHorizRatio(1, 0.3625f * 0.8f, 0.643f, 1.0f);
+    CHECK(euroSubRatio > 0.78f && euroSubRatio < 0.90f);
+
+    const float advEn = PortPixelFontAdvanceLogical(0, slotA, true, 1, 1.0f, 1.0f);
+    const float advEu = PortPixelFontAdvanceLogical(0, slotA, true, 1, 1.0f, euroRatioT0);
+    CHECK(Near(advEu, advEn * 0.8f));
+
+    PortPixelFontQuadCoords qEn, qEu;
+    CHECK(PortPixelFontComputeQuad(0, slotA, 40.0f, 100.0f, 0.48f, true, 1.0f, 1.0f, 0.0f, &qEn, 1.0f));
+    CHECK(PortPixelFontComputeQuad(0, slotA, 40.0f, 100.0f, 0.48f, true, 1.0f, 1.0f, 0.0f, &qEu, euroRatioT0));
+    CHECK(Near(qEu.x1 - qEu.x0, (qEn.x1 - qEn.x0) * 0.8f));
+    CHECK(Near(qEu.y1 - qEu.y0, qEn.y1 - qEn.y0));
+
+    // Pack all 155 full-width non-space slots across all 6 tiers without overflowing the 512x512 atlas.
+    const int srcW = 512;
+    const int srcH = 512;
+    uint8_t *fullSrc = (uint8_t *)calloc((size_t)srcW * (size_t)srcH, 1);
+    uint8_t *fullAtlas = (uint8_t *)malloc((size_t)PORT_PIXEL_FONT_ATLAS_WIDTH * (size_t)PORT_PIXEL_FONT_ATLAS_HEIGHT);
+    uint8_t fullWidths[PORT_PIXEL_FONT_GLYPH_COUNT];
+    PortPixelFontTier fullTiers[PORT_PIXEL_FONT_TIER_COUNT];
+    CHECK(fullSrc != NULL && fullAtlas != NULL);
+
+    const uint8_t unbakedSlot = 100u;
+    for (int slot = 0; slot < PORT_PIXEL_FONT_GLYPH_COUNT; slot++) {
+        fullWidths[slot] = (slot == 0) ? 12u : 30u;
+        if (slot == 0 || slot == 63 || slot == (int)unbakedSlot)
+            continue;
+        int row = slot >> 4;
+        int col = slot & 15;
+        int x0 = col * 32;
+        int y0 = row * 40;
+        for (int py = 2; py < 38; py++) {
+            for (int px = 1; px < 31; px++) {
+                fullSrc[(size_t)(y0 + py) * (size_t)srcW + (size_t)(x0 + px)] = 255u;
+            }
+        }
+    }
+
+    CHECK(PortPixelFontBakeFromFont1(fullSrc, srcW, srcH, fullWidths, PORT_PIXEL_FONT_GLYPH_COUNT, 28u, fullAtlas,
+                                     (size_t)PORT_PIXEL_FONT_ATLAS_WIDTH * (size_t)PORT_PIXEL_FONT_ATLAS_HEIGHT,
+                                     fullTiers));
+    PortPixelFontSetTestTiers(fullTiers, true);
+
+    for (int t = 0; t < PORT_PIXEL_FONT_TIER_COUNT; t++) {
+        const PortPixelFontTier *tier = PortPixelFontGetTier(t);
+        CHECK(tier != NULL);
+        for (int slot = 1; slot < PORT_PIXEL_FONT_GLYPH_COUNT; slot++) {
+            if (slot == 63 || slot == (int)unbakedSlot)
+                continue;
+            const PortPixelFontGlyph &g = tier->glyphs[slot];
+            CHECK(g.width > 0 && g.height > 0);
+            CHECK((int)g.atlasX + (int)g.width < PORT_PIXEL_FONT_ATLAS_WIDTH);
+            CHECK((int)g.atlasY + (int)g.height < PORT_PIXEL_FONT_ATLAS_HEIGHT);
+        }
+    }
+
+    // Space slots stay eligible, while unbaked non-space and out-of-range slots fall back to fonts.txd.
+    CHECK(PortPixelFontCanRenderSlot(1, 0));
+    CHECK(PortPixelFontCanRenderSlot(1, 63));
+    CHECK(PortPixelFontCanRenderSlot(1, slotA));
+    CHECK(!PortPixelFontCanRenderSlot(1, unbakedSlot));
+    CHECK(!PortPixelFontCanRenderSlot(1, PORT_PIXEL_FONT_GLYPH_COUNT));
+    CHECK(!PortPixelFontComputeQuad(1, unbakedSlot, 40.0f, 100.0f, 0.62f, true, 1.0f, 1.0f, 0.0f, &qEu));
+
+    free(fullAtlas);
+    free(fullSrc);
+}
+
 int main()
 {
     CheckTierSelection();
     CheckRuntimeBakeAndAtlasPacking();
     CheckExactPixelQuadsAcrossModes();
+    CheckEuropeanScalingAndFallback();
     if (failures)
         return 1;
     printf("pixel font ok\n");

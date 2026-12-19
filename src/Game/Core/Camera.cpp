@@ -117,6 +117,34 @@ static inline bool PortConsumeCameraGyro(float fovDeg, float *outBeta, float *ou
         return false;
     return PortGyroConsumeAimDelta(fovDeg, false, false, outBeta, outAlpha);
 }
+
+// Check whether the C-Stick supplied sniper look instead of Circle Pad fallback.
+static inline bool Port3dsSniperRightStickDominates(const CPad *pPad, const CPed *pPed, bool vertical)
+{
+    const Int16 right = vertical ? pPad->NewState.RightStickY : pPad->NewState.RightStickX;
+    const Int16 left = vertical ? pPad->NewState.LeftStickY : pPad->NewState.LeftStickX;
+    if (!CCamera::m_bUseMouse3rdPerson && (!CPad::bSniperAllowMovement || (pPed && pPed->m_pAttachToEntity)))
+    {
+        if (CPad::bSniperAimWithRightStick)
+            return CMaths::Abs(right) >= CMaths::Abs(left);
+        return CMaths::Abs(right) > CMaths::Abs(left);
+    }
+    return CPad::bSniperAimWithRightStick != 0;
+}
+
+// Check whether the C-Stick supplied aim look instead of Circle Pad fallback.
+static inline bool Port3dsAimRightStickDominates(const CPad *pPad, const CPed *pPed, bool vertical)
+{
+    if (!CCamera::m_bUseMouse3rdPerson && pPed &&
+        (pPed->m_pAttachToEntity ||
+         (pPed->m_nPedFlags.bInVehicle && pPed->m_pMyVehicle && pPed->m_pMyVehicle->pDriver != pPed)))
+    {
+        const Int16 right = vertical ? pPad->NewState.RightStickY : pPad->NewState.RightStickX;
+        const Int16 left = vertical ? pPad->NewState.LeftStickY : pPad->NewState.LeftStickX;
+        return CMaths::Abs(right) >= CMaths::Abs(left);
+    }
+    return true;
+}
 #endif
 
 // Android's Camera.cpp declares these two here (106-107), ahead of gHandShaker
@@ -2785,9 +2813,13 @@ void CCam::Process_M16_1stPerson(const CVector &ThisCamsTarget, float TargetOrie
                 StickAlphaOffset = fSensitivityY * ((FOV * 0.0125f) * 0.0714285746f) * fSignY;
             }
 #ifdef PLATFORM_3DS
+            const CPad *pLookPad = CPad::GetPad(0);
+            const CPed *pLookPed = (const CPed *)CamTargetEntity;
             const float cstickSens = Port3dsCStickCameraScale();
-            StickBetaOffset *= cstickSens;
-            StickAlphaOffset *= cstickSens;
+            if (Port3dsSniperRightStickDominates(pLookPad, pLookPed, false))
+                StickBetaOffset *= cstickSens;
+            if (Port3dsSniperRightStickDominates(pLookPad, pLookPed, true))
+                StickAlphaOffset *= cstickSens;
 #endif
 
             static float M16_1STPERSON_STICK_RATE_UP = 0.8f;
@@ -3170,9 +3202,13 @@ void CCam::Process_Rocket(const CVector &ThisCamsTarget, float TargetOrientation
             StickAlphaOffset = (fStickY * fStickY * CAM_LOOK_STICK_Y_SQ_SCALE) * ((FOV / CAM_LOOK_RATE_FOV) * 0.0714285746f) *
                                CTimer::GetTimeStep() * fSignY;
 #ifdef PLATFORM_3DS
+            const CPad *pLookPad = CPad::GetPad(0);
+            const CPed *pLookPed = (const CPed *)CamTargetEntity;
             const float cstickSens = Port3dsCStickCameraScale();
-            StickBetaOffset *= cstickSens;
-            StickAlphaOffset *= cstickSens;
+            if (Port3dsSniperRightStickDominates(pLookPad, pLookPed, false))
+                StickBetaOffset *= cstickSens;
+            if (Port3dsSniperRightStickDominates(pLookPad, pLookPed, true))
+                StickAlphaOffset *= cstickSens;
 #endif
         }
 
@@ -11397,9 +11433,12 @@ void CCam::Process_AimWeapon(const CVector &ThisCamsTarget, float TargetOrientat
         StickBetaOffset = ((5.0f / 70.0f) * (FOV * 0.0125f)) * CMaths::Abs(fStickX) * fStickX * AIMWEAPON_STICK_SENS * AIMWEAPON_STICK_SENS;
         StickAlphaOffset = ((FOV * 0.0125f) * (3.0f / 70.0f)) * CMaths::Abs(fStickY) * fStickY * AIMWEAPON_STICK_SENS * AIMWEAPON_STICK_SENS;
 #ifdef PLATFORM_3DS
+        const CPad *pLookPad = CPad::GetPad(0);
         const float cstickSens = Port3dsCStickCameraScale();
-        StickBetaOffset *= cstickSens;
-        StickAlphaOffset *= cstickSens;
+        if (Port3dsAimRightStickDominates(pLookPad, pPed, false))
+            StickBetaOffset *= cstickSens;
+        if (Port3dsAimRightStickDominates(pLookPad, pPed, true))
+            StickAlphaOffset *= cstickSens;
 #endif
 
         if (CMaths::Abs(fStickX) < 2.0f && CMaths::Abs(fStickY) < 2.0f)
@@ -11414,8 +11453,10 @@ void CCam::Process_AimWeapon(const CVector &ThisCamsTarget, float TargetOrientat
 #ifdef PLATFORM_3DS
         float gyroBeta = 0.0f;
         float gyroAlpha = 0.0f;
-        if (pPed->GetWeaponLockOnTarget() == NULL)
-            PortConsumeCameraGyro(FOV, &gyroBeta, &gyroAlpha);
+        bool bConsumedGyro = false;
+        // Consume gyroscope deltas only once free-aim direction acquisition has completed.
+        if (pPed->GetWeaponLockOnTarget() == NULL && ACQUIRED_FREEAIM_DIRECTION)
+            bConsumedGyro = PortConsumeCameraGyro(FOV, &gyroBeta, &gyroAlpha);
 #endif
 
         if (pPed->m_nPedFlags.bInVehicle && pPed->m_pMyVehicle && pPed->m_pMyVehicle->pDriver != pPed)
@@ -11557,9 +11598,6 @@ void CCam::Process_AimWeapon(const CVector &ThisCamsTarget, float TargetOrientat
             else
             {
                 Alpha += StickAlphaOffset;
-#ifdef PLATFORM_3DS
-                Alpha += gyroAlpha;
-#endif
             }
         }
         else
@@ -11568,6 +11606,8 @@ void CCam::Process_AimWeapon(const CVector &ThisCamsTarget, float TargetOrientat
             Beta += StickBetaOffset;
             Alpha += StickAlphaOffset;
 #ifdef PLATFORM_3DS
+            if (!bConsumedGyro && pPed->GetWeaponLockOnTarget() == NULL)
+                PortConsumeCameraGyro(FOV, &gyroBeta, &gyroAlpha);
             Beta += gyroBeta;
             Alpha += gyroAlpha;
 #endif
@@ -12006,10 +12046,14 @@ void CCam::Process_FollowPed_SA(const CVector &ThisCamsTarget, float TargetOrien
     // RV (#3296): libGTASA inlines CMaths::Max(CMaths::Min(...)) for this cap (3579, Android's one-line
     // form), but PC caps with these tests: that form gives other bytes (522d40 differs) (mth, 2026-11-21)
     fTargetDiff = (1.0f - fDiffMult) * (fTargetAlpha - Alpha);
+#ifdef PLATFORM_3DS
+    const float fAlphaDiffCapBase = fDiffCap;
+#else
     if (fTargetDiff > fDiffCap)
         fTargetDiff = fDiffCap;
     else if (fTargetDiff < -fDiffCap)
         fTargetDiff = -fDiffCap;
+#endif
 
     float StickBetaOffset = -pPad->AimWeaponLeftRight(pPed);
     float StickAlphaOffset = pPad->AimWeaponUpDown(pPed);
@@ -12052,12 +12096,15 @@ void CCam::Process_FollowPed_SA(const CVector &ThisCamsTarget, float TargetOrien
 #ifdef PLATFORM_3DS
     // Scale C-Stick turn velocity while leaving walk-stick firing turn speed unchanged.
     const float cstickSens = Port3dsCStickCameraScale();
-    const bool bHasCStickBeta = !bUsedWalkStick && StickBetaOffset != 0.0f;
-    const bool bHasCStickAlpha = StickAlphaOffset != 0.0f;
-    if (bHasCStickBeta)
+    const bool bRawCStickBeta =
+        !bUsedWalkStick && StickBetaOffset != 0.0f && Port3dsAimRightStickDominates(pPad, pPed, false);
+    const bool bRawCStickAlpha = StickAlphaOffset != 0.0f && Port3dsAimRightStickDominates(pPad, pPed, true);
+    if (bRawCStickBeta)
         StickBetaOffset *= cstickSens;
-    if (bHasCStickAlpha)
+    if (bRawCStickAlpha)
         StickAlphaOffset *= cstickSens;
+    const float fScaledStickBeta = StickBetaOffset;
+    const float fScaledStickAlpha = StickAlphaOffset;
 #endif
 
     if (pPed->GetPedIntelligence()->GetTaskClimb())
@@ -12071,10 +12118,26 @@ void CCam::Process_FollowPed_SA(const CVector &ThisCamsTarget, float TargetOrien
             ->GetCameraStickModifier(pPed, fCamDistance, Alpha, Beta, StickAlphaOffset, StickBetaOffset);
     }
 
+#ifdef PLATFORM_3DS
+    // Capture C-Stick flags after task modifiers so overridden sticks never expand caps.
+    const bool bHasCStickBeta = bRawCStickBeta && StickBetaOffset == fScaledStickBeta;
+    const bool bHasCStickAlpha = bRawCStickAlpha && StickAlphaOffset == fScaledStickAlpha;
+    const bool bAlphaFollowDecel = cstickSens > 1.0f && CMaths::Abs(AlphaSpeed) > PEDCAM_SET[nType].fDiffBetaCap;
+    const float fAlphaDiffCap = (bHasCStickAlpha || bAlphaFollowDecel)
+                                    ? Port3dsScaleCameraSpeedCap(fAlphaDiffCapBase, cstickSens)
+                                    : fAlphaDiffCapBase;
+    if (fTargetDiff > fAlphaDiffCap)
+        fTargetDiff = fAlphaDiffCap;
+    else if (fTargetDiff < -fAlphaDiffCap)
+        fTargetDiff = -fAlphaDiffCap;
+#endif
+
     fDiffMult = CMaths::Pow(PEDCAM_SET[nType].fDiffBetaRate, CTimer::GetTimeStep());
     fDiffCap = PEDCAM_SET[nType].fDiffBetaCap;
 #ifdef PLATFORM_3DS
-    const float fBetaCap = bHasCStickBeta ? Port3dsScaleCameraSpeedCap(fDiffCap, cstickSens) : fDiffCap;
+    const bool bBetaDecelerating = cstickSens > 1.0f && CMaths::Abs(BetaSpeed) > fDiffCap;
+    const float fBetaCap =
+        (bHasCStickBeta || bBetaDecelerating) ? Port3dsScaleCameraSpeedCap(fDiffCap, cstickSens) : fDiffCap;
 #endif
 
     fCamControlBetaSpeed += StickBetaOffset;
@@ -12120,10 +12183,15 @@ void CCam::Process_FollowPed_SA(const CVector &ThisCamsTarget, float TargetOrien
 
     ClipBeta();
 
+#ifdef PLATFORM_3DS
+    const float fPrevAlphaSpeed = AlphaSpeed;
+#endif
     AlphaSpeed = (1.0f - fDiffMult) * AlphaSpeed + StickAlphaOffset * fDiffMult;
 
 #ifdef PLATFORM_3DS
-    const float fAlphaCap = bHasCStickAlpha ? Port3dsScaleCameraSpeedCap(fDiffCap, cstickSens) : fDiffCap;
+    const bool bAlphaDecelerating = cstickSens > 1.0f && CMaths::Abs(fPrevAlphaSpeed) > fDiffCap;
+    const float fAlphaCap =
+        (bHasCStickAlpha || bAlphaDecelerating) ? Port3dsScaleCameraSpeedCap(fDiffCap, cstickSens) : fDiffCap;
     if (AlphaSpeed > fAlphaCap)
         AlphaSpeed = fAlphaCap;
     else if (AlphaSpeed < -fAlphaCap)
@@ -12598,18 +12666,19 @@ void CCam::Process_FollowCar_SA(const CVector &ThisCamsTarget, float TargetOrien
     fDiffCap = CTimer::GetTimeStep() * CARCAM_SET[nType].fDiffAlphaCap;
 #ifdef PLATFORM_3DS
     const float cstickSens = Port3dsCStickCameraScale();
-    if (pPad->AimWeaponUpDown(NULL) != 0)
-        fDiffCap = Port3dsScaleCameraSpeedCap(fDiffCap, cstickSens);
+    const float fAlphaDiffCapBase = fDiffCap;
 #endif
     fDiffMult = CMaths::Pow(CARCAM_SET[nType].fDiffAlphaRate, CTimer::GetTimeStep());
 
     // RV (#3296): libGTASA inlines CMaths::Max(CMaths::Min(...)) for this cap (4409, Android's one-line
     // form), but PC caps with these tests: that form gives other bytes (5245b0 differs) (mth, 2026-11-21)
     fTargetDiff = (1.0f - fDiffMult) * (fTargetAlpha - Alpha);
+#ifndef PLATFORM_3DS
     if (fTargetDiff > fDiffCap)
         fTargetDiff = fDiffCap;
     else if (fTargetDiff < -fDiffCap)
         fTargetDiff = -fDiffCap;
+#endif
 
     float StickBetaOffset = -pPad->AimWeaponLeftRight(NULL);
     float StickAlphaOffset = pPad->AimWeaponUpDown(NULL);
@@ -12738,6 +12807,22 @@ void CCam::Process_FollowCar_SA(const CVector &ThisCamsTarget, float TargetOrien
         }
     }
 
+#ifdef PLATFORM_3DS
+    // Defer vertical follow-cap expansion until special-vehicle and look-behind zeroing complete.
+    {
+        const bool bAllowAlphaExpand = !bFixAlphaAngle && DirectionIsLooking == LOOKING_FORWARD;
+        const bool bAlphaFollowDecel =
+            bAllowAlphaExpand && cstickSens > 1.0f && CMaths::Abs(AlphaSpeed) > CARCAM_SET[nType].fDiffBetaCap;
+        const float fAlphaDiffCap = (bHasCStickAlpha || bAlphaFollowDecel)
+                                        ? Port3dsScaleCameraSpeedCap(fAlphaDiffCapBase, cstickSens)
+                                        : fAlphaDiffCapBase;
+        if (fTargetDiff > fAlphaDiffCap)
+            fTargetDiff = fAlphaDiffCap;
+        else if (fTargetDiff < -fAlphaDiffCap)
+            fTargetDiff = -fAlphaDiffCap;
+    }
+#endif
+
     if (bFixAlphaAngle)
     {
         static float gStickAlphaFix = 0.05f;
@@ -12758,7 +12843,9 @@ void CCam::Process_FollowCar_SA(const CVector &ThisCamsTarget, float TargetOrien
     fDiffMult = CMaths::Pow(CARCAM_SET[nType].fDiffBetaRate, CTimer::GetTimeStep());
     fDiffCap = CARCAM_SET[nType].fDiffBetaCap;
 #ifdef PLATFORM_3DS
-    const float fBetaCap = bHasCStickBeta ? Port3dsScaleCameraSpeedCap(fDiffCap, cstickSens) : fDiffCap;
+    const bool bBetaDecelerating = cstickSens > 1.0f && CMaths::Abs(BetaSpeed) > fDiffCap;
+    const float fBetaCap =
+        (bHasCStickBeta || bBetaDecelerating) ? Port3dsScaleCameraSpeedCap(fDiffCap, cstickSens) : fDiffCap;
 #endif
 
     fCamControlBetaSpeed += StickBetaOffset;
@@ -12811,11 +12898,17 @@ void CCam::Process_FollowCar_SA(const CVector &ThisCamsTarget, float TargetOrien
         }
     }
 
+#ifdef PLATFORM_3DS
+    const float fPrevAlphaSpeed = AlphaSpeed;
+#endif
     float fAlphaSpeedAtReference = (1.0f - fReferenceMult) * StickAlphaOffset + fReferenceMult * AlphaSpeed;
     AlphaSpeed = (1.0f - fDiffMult) * StickAlphaOffset + fDiffMult * AlphaSpeed;
 
 #ifdef PLATFORM_3DS
-    float fAlphaCap = bHasCStickAlpha ? Port3dsScaleCameraSpeedCap(fDiffCap, cstickSens) : fDiffCap;
+    const bool bAlphaDecelerating = !bFixAlphaAngle && DirectionIsLooking == LOOKING_FORWARD && cstickSens > 1.0f &&
+                                    CMaths::Abs(fPrevAlphaSpeed) > fDiffCap;
+    float fAlphaCap =
+        (bHasCStickAlpha || bAlphaDecelerating) ? Port3dsScaleCameraSpeedCap(fDiffCap, cstickSens) : fDiffCap;
     if (StickAlphaOffset > 0.0f)
         fAlphaCap *= 0.5f;
 

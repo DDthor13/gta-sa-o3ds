@@ -60,6 +60,46 @@ const unsigned SELECT_CHORD_PARTNERS = PORT3DS_BUTTON_L | PORT3DS_BUTTON_R | POR
 
 int g_cstickCameraSensPct = PORT_3DS_CSTICK_SENS_DEFAULT;
 
+void MapStickAxes(int16_t rawX, int16_t rawY, const Port3dsStickConfig &cfg, bool isCirclePad,
+                  bool preserveFullAuthority, int32_t *outX, int32_t *outY)
+{
+    float nx = ClampFloat((float)rawX / (float)STICK_MAX, -1.0f, 1.0f);
+    float ny = ClampFloat((float)rawY / (float)STICK_MAX, -1.0f, 1.0f);
+    float r = sqrtf(nx * nx + ny * ny);
+    float dz = (float)Port3dsClampCStickDeadzone(cfg.deadzonePct) / 100.0f;
+
+    if (r <= dz) {
+        if (outX)
+            *outX = 0;
+        if (outY)
+            *outY = 0;
+        return;
+    }
+
+    // Rescale smoothly from zero at the deadzone edge to avoid a jump.
+    float t = ClampFloat((r - dz) / (1.0f - dz), 0.0f, 1.0f);
+    int curve = Port3dsClampStickCurve(cfg.curveMode);
+    if (curve == PORT_3DS_STICK_CURVE_SMOOTH)
+        t = t * sqrtf(t);
+    else if (curve == PORT_3DS_STICK_CURVE_FINE)
+        t = t * t;
+
+    int clampedPct = isCirclePad ? Port3dsClampCirclePadSensitivity(cfg.sensitivityPct)
+                                 : Port3dsClampCStickSensitivity(cfg.sensitivityPct);
+    float sens = (float)clampedPct / 100.0f;
+    // Shape low-sensitivity Circle Pad deflection with a power curve preserving full authority.
+    float scaled = (preserveFullAuthority && sens < 1.0f) ? powf(t, 1.0f / sens) : ClampFloat(t * sens, 0.0f, 1.0f);
+    float dirX = nx / r;
+    // Invert Y so positive hardware deflection maps to negative pad up.
+    float dirY = -ny / r;
+    float magnitude = scaled * (float)AXIS_MAX;
+
+    if (outX)
+        *outX = RoundAxis(dirX * magnitude);
+    if (outY)
+        *outY = RoundAxis(dirY * magnitude);
+}
+
 }  // namespace
 
 int Port3dsClampCStickSensitivity(int pct)
@@ -124,38 +164,7 @@ float Port3dsScaleCameraSpeedCap(float baseCap, float scale)
 
 void Port3dsMapStick(int16_t rawX, int16_t rawY, const Port3dsStickConfig &cfg, int32_t *outX, int32_t *outY)
 {
-    float nx = ClampFloat((float)rawX / (float)STICK_MAX, -1.0f, 1.0f);
-    float ny = ClampFloat((float)rawY / (float)STICK_MAX, -1.0f, 1.0f);
-    float r = sqrtf(nx * nx + ny * ny);
-    float dz = (float)Port3dsClampCStickDeadzone(cfg.deadzonePct) / 100.0f;
-
-    if (r <= dz) {
-        if (outX)
-            *outX = 0;
-        if (outY)
-            *outY = 0;
-        return;
-    }
-
-    // Rescale smoothly from zero at the deadzone edge to avoid a jump.
-    float t = ClampFloat((r - dz) / (1.0f - dz), 0.0f, 1.0f);
-    int curve = Port3dsClampStickCurve(cfg.curveMode);
-    if (curve == PORT_3DS_STICK_CURVE_SMOOTH)
-        t = t * sqrtf(t);
-    else if (curve == PORT_3DS_STICK_CURVE_FINE)
-        t = t * t;
-
-    float sens = (float)Port3dsClampCStickSensitivity(cfg.sensitivityPct) / 100.0f;
-    float scaled = ClampFloat(t * sens, 0.0f, 1.0f);
-    float dirX = nx / r;
-    // Invert Y so positive hardware deflection maps to negative pad up.
-    float dirY = -ny / r;
-    float magnitude = scaled * (float)AXIS_MAX;
-
-    if (outX)
-        *outX = RoundAxis(dirX * magnitude);
-    if (outY)
-        *outY = RoundAxis(dirY * magnitude);
+    MapStickAxes(rawX, rawY, cfg, true, true, outX, outY);
 }
 
 void Port3dsMapCStick(int16_t rawX, int16_t rawY, const Port3dsCStickConfig &cfg, int32_t *outX, int32_t *outY)
@@ -164,7 +173,7 @@ void Port3dsMapCStick(int16_t rawX, int16_t rawY, const Port3dsCStickConfig &cfg
     fullCfg.sensitivityPct = cfg.sensitivityPct;
     fullCfg.deadzonePct = cfg.deadzonePct;
     fullCfg.curveMode = PORT_3DS_STICK_CURVE_LINEAR;
-    Port3dsMapStick(rawX, rawY, fullCfg, outX, outY);
+    MapStickAxes(rawX, rawY, fullCfg, false, false, outX, outY);
 }
 
 void Port3dsMapInput(const Port3dsInputState &input, Port3dsMappedState *output, Port3dsChordState *chord,
@@ -176,7 +185,7 @@ void Port3dsMapInput(const Port3dsInputState &input, Port3dsMappedState *output,
         int32_t leftY = 0;
         int16_t rawX = (int16_t)ClampInt(input.circleX, -STICK_MAX, STICK_MAX);
         int16_t rawY = (int16_t)ClampInt(input.circleY, -STICK_MAX, STICK_MAX);
-        Port3dsMapStick(rawX, rawY, *circlePad, &leftX, &leftY);
+        MapStickAxes(rawX, rawY, *circlePad, true, true, &leftX, &leftY);
         output->leftX = (int)leftX;
         output->leftY = (int)leftY;
     } else {
@@ -193,7 +202,7 @@ void Port3dsMapInput(const Port3dsInputState &input, Port3dsMappedState *output,
         rightCfg.sensitivityPct = cstick->sensitivityPct;
         rightCfg.deadzonePct = cstick->deadzonePct;
         rightCfg.curveMode = cstickCurveMode;
-        Port3dsMapStick(rawX, rawY, rightCfg, &rightX, &rightY);
+        MapStickAxes(rawX, rawY, rightCfg, false, false, &rightX, &rightY);
         output->rightX = (int)rightX;
         output->rightY = (int)rightY;
     } else {

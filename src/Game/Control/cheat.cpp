@@ -42,6 +42,9 @@
 #include "../Task/TaskJumpFall.h"
 #include "../Task/TaskTypes.h"
 #include "pickups.h"
+#ifdef PLATFORM_3DS
+#include "replay.h"
+#endif
 #include "script.h"
 #include <string.h>
 #include "../Core/ModelIds.h"
@@ -683,7 +686,9 @@ void CCheat::AddToCheatString(char NewChar)
 #ifdef PLATFORM_3DS
 CCheat::eCheatSubmitResult CCheat::SubmitCheatCode(const char *code)
 {
-    if (!code || !code[0] || CCutsceneMgr::IsCutsceneRunning() || !FindPlayerPed())
+    if (!code || !code[0] || CCutsceneMgr::IsCutsceneRunning() || CCutsceneMgr::IsCutsceneProcessing() ||
+        CReplay::Mode == REPLAY_MODE_PLAYBACK ||
+        CWorld::Players[0].PlayerState != CPlayerInfo::PLAYERSTATE_PLAYING || !FindPlayerPed())
         return CHEAT_SUBMIT_INVALID;
 
     char clean[CHEAT_STRING_LEN];

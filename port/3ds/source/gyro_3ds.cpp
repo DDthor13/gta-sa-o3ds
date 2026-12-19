@@ -5,6 +5,8 @@
 
 #ifdef __3DS__
 #include <3ds.h>
+#include <stdio.h>
+#include "diag_hooks_3ds.h"
 #endif
 
 namespace {
@@ -35,6 +37,9 @@ PortGyroConfig g_config = {PORT_GYRO_OFF, PORT_GYRO_SENS_DEFAULT, PORT_GYRO_DEFA
 PortGyroState g_state = {false, false, false, false, 0, 0.0f, 0.0f, 0.0f, kDefaultUpX, kDefaultUpY, kDefaultUpZ, 0.0f,
                          0.0f};
 bool g_exiting = false;
+#ifdef __3DS__
+bool g_loggedFirstSample = false;
+#endif
 
 #ifndef __3DS__
 PortGyroHostBackend *g_hostBackend = NULL;
@@ -344,6 +349,13 @@ void PortGyroSample(float dtSec)
         hwAccelX = accel.x;
         hwAccelY = accel.y;
         hwAccelZ = accel.z;
+    }
+    if (!g_loggedFirstSample && (rate.x != 0 || rate.z != 0 || rate.y != 0)) {
+        g_loggedFirstSample = true;
+        char detail[112];
+        snprintf(detail, sizeof(detail), "rate=(%d,%d,%d) accel=(%d,%d,%d) coeff=%.2f", (int)rate.x, (int)rate.z,
+                 (int)rate.y, hwAccelX, hwAccelY, hwAccelZ, g_config.rawToDpsCoeff);
+        PortDiagEvent("gyro sample", detail);
     }
 #else
     if (g_hostBackend) {

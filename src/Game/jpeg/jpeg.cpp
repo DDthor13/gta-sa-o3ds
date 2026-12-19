@@ -13,6 +13,9 @@
 // the original's file works out Camera.h and handlingMgr.h's constants at startup (850560-850600, #383)
 #include "../Core/Camera.h"
 #include "../Vehicles/handlingMgr.h"
+#ifdef PLATFORM_3DS
+#include <windows.h>
+#endif
 
 // defined last to first of the original's .bss (bd0160-c02b84): the precompiled header lays out the last defined first
 unsigned int g_tmp_buffer_offset;
@@ -20,6 +23,9 @@ unsigned int g_tmp_buffer_size;
 char **g_tmp_buffer;
 static unsigned char jpegBuffer[JPEG_BUFFER_SIZE];
 static s_native gFileId;
+#ifdef PLATFORM_3DS
+static bool g_jpegWriteFailed;
+#endif
 static int32 gBufferId;
 static __declspec(align(16)) uint8 gJPegScanline[JPEG_SCANLINE_BUFFER_SIZE];
 
@@ -104,13 +110,25 @@ void HDSkipInputData(j_decompress_ptr cinfo, long int numBytes)
 
 void InitDestination(j_compress_ptr cinfo)
 {
+#ifdef PLATFORM_3DS
+    g_jpegWriteFailed = false;
+#endif
     cinfo->dest->next_output_byte = jpegBuffer;
     cinfo->dest->free_in_buffer = sizeof(jpegBuffer);
 }
 
 boolean HDEmptyOutputBuffer(j_compress_ptr cinfo)
 {
+#ifdef PLATFORM_3DS
+    if (!g_jpegWriteFailed)
+    {
+        int32 written = CFileMgr::Write(gFileId, (char *)jpegBuffer, sizeof(jpegBuffer));
+        if (written != (int32)sizeof(jpegBuffer) || CFileMgr::GetErrorReadWrite(gFileId))
+            g_jpegWriteFailed = true;
+    }
+#else
     CFileMgr::Write(gFileId, (char *)jpegBuffer, sizeof(jpegBuffer));
+#endif
 
     cinfo->dest->next_output_byte = jpegBuffer;
     cinfo->dest->free_in_buffer = sizeof(jpegBuffer);
@@ -121,8 +139,17 @@ void HDTermDestination(j_compress_ptr cinfo)
 {
     int32 size = (int32)(cinfo->dest->next_output_byte - jpegBuffer);
 
+#ifdef PLATFORM_3DS
+    if (size > 0 && !g_jpegWriteFailed)
+    {
+        int32 written = CFileMgr::Write(gFileId, (char *)jpegBuffer, size);
+        if (written != size || CFileMgr::GetErrorReadWrite(gFileId))
+            g_jpegWriteFailed = true;
+    }
+#else
     if (size > 0)
         CFileMgr::Write(gFileId, (char *)jpegBuffer, size);
+#endif
 }
 
 void JPegCompressScreen(RwCamera *pCamera, jpeg_destination_mgr &dest_mgr)
@@ -286,6 +313,80 @@ bool8 JPegDecompressToVramFromBuffer(RwRaster *pRaster, char **buffer)
 
 void JPegCompressScreenToFile(RwCamera *pCamera, const char *pFilename)
 {
+#ifdef PLATFORM_3DS
+    if (!pFilename || !pFilename[0])
+        return;
+
+    // Capture the framebuffer before opening any file so failed grabs leave nothing.
+    RwImage *pImage = RsGrabScreen(pCamera);
+    if (!pImage)
+        return;
+
+    char tmpPath[FILEMGR_DIR_NAME_SIZE + 8];
+    int tmpLen = snprintf(tmpPath, sizeof(tmpPath), "%s.tmp", pFilename);
+    if (tmpLen <= 0 || tmpLen >= (int)sizeof(tmpPath))
+    {
+        RwImageDestroy(pImage);
+        return;
+    }
+
+    gFileId = CFileMgr::OpenFile(tmpPath, "wb");
+    if (gFileId <= 0)
+    {
+        RwImageDestroy(pImage);
+        return;
+    }
+
+    g_jpegWriteFailed = false;
+    jpeg_destination_mgr dest_mgr;
+    dest_mgr.init_destination = InitDestination;
+    dest_mgr.empty_output_buffer = HDEmptyOutputBuffer;
+    dest_mgr.term_destination = HDTermDestination;
+
+    jpeg_compress_struct cinfo;
+    jpeg_error_mgr jerr;
+    cinfo.err = jpeg_std_error(&jerr);
+    jpeg_create_compress(&cinfo);
+
+    cinfo.in_color_space = JCS_RGB;
+    jpeg_set_defaults(&cinfo);
+    cinfo.image_width = pImage->width;
+    cinfo.image_height = pImage->height;
+    cinfo.input_components = JPEG_BYTES_PER_PIXEL;
+    cinfo.dct_method = JDCT_FLOAT;
+    cinfo.dest = &dest_mgr;
+
+    jpeg_start_compress(&cinfo, TRUE);
+
+    int32 scanline = 0;
+    uint8 *pBuffer = pImage->cpPixels;
+    while (!g_jpegWriteFailed && cinfo.next_scanline < cinfo.image_height)
+    {
+        uint8 *pScanBuffer = pBuffer + scanline * pImage->width * JPEG_BYTES_PER_PIXEL;
+        if (jpeg_write_scanlines(&cinfo, &pScanBuffer, 1) != 1)
+        {
+            g_jpegWriteFailed = true;
+            break;
+        }
+        scanline++;
+    }
+
+    bool completed = !g_jpegWriteFailed && cinfo.next_scanline == cinfo.image_height;
+    if (completed)
+        jpeg_finish_compress(&cinfo);
+    jpeg_destroy_compress(&cinfo);
+    RwImageDestroy(pImage);
+
+    int32 closeRes = CFileMgr::CloseFile(gFileId);
+    gFileId = 0;
+
+    // Publish the finished photo atomically and remove temporary data on any error.
+    if (!completed || g_jpegWriteFailed || closeRes != 0 ||
+        !MoveFileExA(tmpPath, pFilename, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+    {
+        DeleteFileA(tmpPath);
+    }
+#else
     jpeg_destination_mgr dest_mgr;
 
     gFileId = CFileMgr::OpenFile(pFilename, "wb");
@@ -299,6 +400,7 @@ void JPegCompressScreenToFile(RwCamera *pCamera, const char *pFilename)
     JPegCompressScreen(pCamera, dest_mgr);
 
     CFileMgr::CloseFile(gFileId);
+#endif
 }
 
 #if defined(PLATFORM_3DS) && defined(GTASA_PORT_IJG_JPEGLIB)
