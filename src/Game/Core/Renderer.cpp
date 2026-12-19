@@ -81,9 +81,9 @@ struct EntityInfo
 #define LOD_FADE_LENGTH 20.0f
 #ifdef PLATFORM_3DS
 #include "stream_counters_3ds.h"
-// Extend forward streaming distance along player travel velocity, capped in metres.
+#include "stream_tuning_3ds.h"
+// Extend forward streaming distance along player travel velocity, capped by horizontal speed.
 #define STREAM_LEAD_SECONDS 1.5f
-#define STREAM_LEAD_MAX 60.0f
 static float gStreamLead;
 // In draw reach, model not loaded
 static bool gNeededNow;
@@ -289,10 +289,20 @@ void CRenderer::ConstructRenderList()
     ms_lowLodDistScale = 1.0f;
     ms_bInTheSky = false;
 #ifdef PLATFORM_3DS
-    // Speed is metres per 1/50 s
-    gStreamLead = PortStreamLegacy() ? 0.0f
-                                     : CMaths::Min(FindPlayerSpeed().Magnitude() * 50.0f * STREAM_LEAD_SECONDS,
-                                                   STREAM_LEAD_MAX);
+    // Convert 50 Hz travel velocity to metres per second and apply speed-scaled cap.
+    if (PortStreamLegacy())
+        gStreamLead = 0.0f;
+    else
+    {
+        CVector vel(0.0f, 0.0f, 0.0f);
+        if (CWorld::Players[CWorld::PlayerInFocus].pRemoteVehicle)
+            vel = CWorld::Players[CWorld::PlayerInFocus].pRemoteVehicle->GetMoveSpeed();
+        else if (FindPlayerPed())
+            vel = FindPlayerSpeed();
+        float speedMps = vel.Magnitude() * 50.0f;
+        float horizSpeedMps = vel.Magnitude2D() * 50.0f;
+        gStreamLead = CMaths::Min(speedMps * STREAM_LEAD_SECONDS, PortStreamLeadMax(horizSpeedMps));
+    }
 #endif
 
     // Fix from SilentPatch (MIT, by Silent): with a remote-controlled vehicle (Supply Lines' plane, the RC cars) the

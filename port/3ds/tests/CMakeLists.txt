@@ -531,3 +531,9 @@ add_executable(audio_reverb_3ds_test audio_reverb_3ds.cpp ../source/audio_reverb
 set_property(TARGET audio_reverb_3ds_test PROPERTY CXX_STANDARD 98)
 target_include_directories(audio_reverb_3ds_test PRIVATE ../include)
 add_test(NAME audio_reverb_3ds COMMAND audio_reverb_3ds_test)
+
+# Verify streaming budget pacing, lookahead, hint bucket, and texture-pool hysteresis helpers
+add_executable(stream_tuning_3ds_test stream_tuning_3ds.cpp)
+set_property(TARGET stream_tuning_3ds_test PROPERTY CXX_STANDARD 98)
+target_include_directories(stream_tuning_3ds_test PRIVATE ../include)
+add_test(NAME stream_tuning_3ds COMMAND stream_tuning_3ds_test)

@@ -8,6 +8,7 @@
 #include "memory_3ds.h"
 #include "repeatable_3ds.h"
 #include "startup_3ds.h"
+#include "stream_tuning_3ds.h"
 #include "threads_3ds.h"
 #include "IOP/cdstream/CdStream.h"
 
@@ -69,6 +70,7 @@ bool readerRunning;
 bool readerStopping;
 bool readerPaused = false;
 bool readerBusy = false;
+volatile int highPressure = 0;
 LightLock lock;
 CondVar queued;
 CondVar done;
@@ -230,7 +232,9 @@ void ReaderMain(void *)
 #ifdef __3DS__
                         if (total < bytes && PortAudioStreamReading()) {
                             // Yield briefly between chunks so audio refills win the SD channel.
-                            for (int waits = 0; waits < AUDIO_YIELD_MAX_WAITS && PortAudioStreamReading(); waits++)
+                            bool pressured = __atomic_load_n(&highPressure, __ATOMIC_RELAXED) != 0;
+                            int maxWaits = PortStreamAudioYieldMaxWaits(AUDIO_YIELD_MAX_WAITS, pressured);
+                            for (int waits = 0; waits < maxWaits && PortAudioStreamReading(); waits++)
                                 svcSleepThread(AUDIO_YIELD_STEP_NS);
                         }
 #endif
@@ -316,6 +320,7 @@ void CdStreamInit(int count)
     readerStopping = false;
     readerPaused = false;
     readerBusy = false;
+    __atomic_store_n(&highPressure, 0, __ATOMIC_RELAXED);
     LightLock_Init(&lock);
     CondVar_Init(&queued);
     CondVar_Init(&done);
@@ -616,4 +621,9 @@ bool PortCdStreamIsOpen(int slot)
     bool open = imageFiles[slot] != NULL;
     LightLock_Unlock(&filesLock);
     return open;
+}
+
+void PortCdStreamSetHighPressure(bool high)
+{
+    __atomic_store_n(&highPressure, high ? 1 : 0, __ATOMIC_RELAXED);
 }

@@ -140,6 +140,7 @@ void EmptyStreamingFunction3() // real name unknown: an empty function nothing c
 #include "memory_3ds.h"
 #include "stream_counters_3ds.h"
 #include "stream_purge_3ds.h"
+#include "stream_tuning_3ds.h"
 #include "repeatable_3ds.h"
 #include "texrefill_3ds.h"
 
@@ -149,6 +150,10 @@ static PortStreamPurgeState gPurgeState;
 static unsigned int gHeapGuardFrames;
 static bool gHeapCapturePaused;
 static bool gPreferNonTxdEvict;
+static bool gPreferTxdEvict;
+static bool gOnlyFreeTxdEvict;
+static float gPlayerHorizSpeedMps;
+static uint32 gPrevStreamFrameUs;
 
 static bool ChargesStreamingCounter(int32 index);
 
@@ -626,6 +631,11 @@ void CStreaming::Shutdown()
     PortStreamPurgeReset(&gPurgeState);
     gHeapGuardFrames = 0u;
     gHeapCapturePaused = false;
+    gPreferTxdEvict = false;
+    gOnlyFreeTxdEvict = false;
+    gPlayerHorizSpeedMps = 0.0f;
+    gPrevStreamFrameUs = 0u;
+    PortCdStreamSetHighPressure(false);
     if (ms_pStreamingBuffer[0])
         PortMemoryStreamingBufferFree(2 * ms_streamingBufferSize * CDSTREAM_SECTOR_SIZE);
 #endif
@@ -678,6 +688,9 @@ void CStreaming::ReInit()
     }
 #ifdef PLATFORM_3DS
     gHeapGuardFrames = 0u;
+    gPlayerHorizSpeedMps = 0.0f;
+    gPrevStreamFrameUs = 0u;
+    PortCdStreamSetHighPressure(false);
     if (gHeapCapturePaused)
     {
         gHeapCapturePaused = false;
@@ -876,10 +889,23 @@ static bool gHintOrder;
 // Per-frame read picks feed the order statistic
 static bool gPerFrameRead;
 
-// Selection key: hint in 8 m steps
+struct PortHintReadScope {
+    PortHintReadScope()
+    {
+        gHintOrder = true;
+        gPerFrameRead = true;
+    }
+    ~PortHintReadScope()
+    {
+        gHintOrder = false;
+        gPerFrameRead = false;
+    }
+};
+
+// Selection key: hint in 8 m steps, widened to 32 m at aircraft speeds.
 static int32 HintKey(int32 index)
 {
-    return gRequestHintOf[index] >> 3;
+    return gRequestHintOf[index] >> PortStreamHintShift(gPlayerHorizSpeedMps);
 }
 
 void CStreaming::RequestModelWithHint(int32 index, int32 flags, int32 hint)
@@ -1057,8 +1083,45 @@ void CStreaming::Update()
     float height = TheCamera.CalculateGroundHeight(0);
     height = TheCamera.GetPosition().z - height;
 
+#ifdef PLATFORM_3DS
+    // Convert active 50 Hz player velocity to horizontal metres per second.
+    float vxMps = 0.0f;
+    float vyMps = 0.0f;
+    if (CWorld::Players[CWorld::PlayerInFocus].pRemoteVehicle)
+    {
+        const CVector &vel = CWorld::Players[CWorld::PlayerInFocus].pRemoteVehicle->GetMoveSpeed();
+        vxMps = vel.x * 50.0f;
+        vyMps = vel.y * 50.0f;
+    }
+    else if (FindPlayerPed())
+    {
+        const CVector &vel = FindPlayerSpeed();
+        vxMps = vel.x * 50.0f;
+        vyMps = vel.y * 50.0f;
+    }
+    gPlayerHorizSpeedMps = CMaths::Sqrt(vxMps * vxMps + vyMps * vyMps);
+#endif
+
     if (!ms_disableStreaming && !CRenderer::IsLoadingPriority())
     {
+#ifdef PLATFORM_3DS
+        CVector ringAnchor = TheCamera.GetPosition();
+        if (CGame::currArea == AREA_MAIN_MAP && !PortStreamLegacy())
+        {
+            float dx = 0.0f;
+            float dy = 0.0f;
+            PortStreamRingOffsetXY(vxMps, vyMps, &dx, &dy);
+            ringAnchor.x += dx;
+            ringAnchor.y += dy;
+        }
+        if (height < STREAMING_HIGH_CAMERA_HEIGHT)
+        {
+            if (CRenderer::ms_bRenderOutsideTunnels)
+                AddModelsToRequestList(ringAnchor, 0);
+        }
+        else if (CGame::currArea == AREA_MAIN_MAP)
+            AddLodsToRequestList(ringAnchor, 0);
+#else
         if (height < STREAMING_HIGH_CAMERA_HEIGHT)
         {
             if (CRenderer::ms_bRenderOutsideTunnels)
@@ -1066,6 +1129,7 @@ void CStreaming::Update()
         }
         else if (CGame::currArea == AREA_MAIN_MAP)
             AddLodsToRequestList(TheCamera.GetPosition(), 0);
+#endif
     }
 
     // PC: `(CTimer::m_FrameCounter & 127) == 106`, every 128th frame (#5709). Written out, not CTimer::IsNewStep:
@@ -1101,10 +1165,14 @@ void CStreaming::Update()
         MakeLinearSpaceFor(shortfall, probeBytes);
     }
     GuardHeapHeadroom();
+    PortCdStreamSetHighPressure(ms_numModelsRequested > PORT_STREAM_HIGH_PRESSURE_REQUESTS);
 #endif
     LoadRequestedModels();
-#if defined(PLATFORM_3DS) && defined(GTASA_3DS_COUNTERS)
+#ifdef PLATFORM_3DS
+    PortCdStreamSetHighPressure(ms_numModelsRequested > PORT_STREAM_HIGH_PRESSURE_REQUESTS);
+#ifdef GTASA_3DS_COUNTERS
     ReportQueue(ms_pStartRequestedList, ms_pEndRequestedList, ms_numModelsRequested);
+#endif
 #endif
 
     const CVector playerPosn = FindPlayerCoors();
@@ -1433,6 +1501,10 @@ void CStreaming::AddLodsToRequestList(const CVector &posn, uint32 reqFlag)
     MaxX = radius + posn.x;
     MinY = posn.y - radius;
     MaxY = radius + posn.y;
+#ifdef PLATFORM_3DS
+    gRingCentreX = posn.x;
+    gRingCentreY = posn.y;
+#endif
 
     int32 visAreaSector;
 
@@ -1617,14 +1689,34 @@ static bool ChargesStreamingCounter(int32 index)
 }
 
 // Evict LRU assets to reserve texture-pool space before loading a dictionary:
-// - Queued releases count as free; unresolvable exhaustion falls back to white textures.
+// - Prefer unreferenced TXDs first, then opportunistically clear spare zero-ref TXDs for hysteresis.
 static void MakeTexturePoolSpaceFor(size_t bytes)
 {
-    while (PortMemoryTexturePoolFree() < bytes + GTASA_3DS_TEXTURE_POOL_RESERVE)
+    const size_t minNeed = bytes + GTASA_3DS_TEXTURE_POOL_RESERVE;
+    if (PortMemoryTexturePoolFree() >= minNeed)
+        return;
+
+    gPreferTxdEvict = true;
+    gOnlyFreeTxdEvict = false;
+    while (PortMemoryTexturePoolFree() < minNeed)
     {
         if (!CStreaming::RemoveLeastUsedModel(STRFLAG_LOADSCENE))
+        {
+            gPreferTxdEvict = false;
+            gOnlyFreeTxdEvict = false;
             return;
+        }
     }
+
+    const size_t hysteresisTarget = PortStreamTexPoolHysteresisTarget(bytes, GTASA_3DS_TEXTURE_POOL_RESERVE);
+    gOnlyFreeTxdEvict = true;
+    for (int extra = 0; extra < 16 && PortMemoryTexturePoolFree() < hysteresisTarget; extra++)
+    {
+        if (!CStreaming::RemoveLeastUsedModel(STRFLAG_LOADSCENE))
+            break;
+    }
+    gPreferTxdEvict = false;
+    gOnlyFreeTxdEvict = false;
 }
 
 static bool EvictLeastUsedModelForMemory(void *)
@@ -2529,7 +2621,10 @@ int32 CStreaming::GetNextFileOnCd(int32 cdPosn, bool bUsePriority)
         nextOnCdIndex = firstOnCdIndex;
 #ifdef PLATFORM_3DS
     if (gPerFrameRead && nextOnCdIndex != -1)
-        PortStreamPick(HintKey(nextOnCdIndex) << 3, minKey << 3);
+    {
+        int shift = PortStreamHintShift(gPlayerHorizSpeedMps);
+        PortStreamPick(HintKey(nextOnCdIndex) << shift, minKey << shift);
+    }
 #endif
 
     if (nextOnCdIndex == -1 && ms_numPriorityRequests != 0)
@@ -2847,16 +2942,33 @@ bool CStreaming::ContinueTxdParts(int32 ch, int32 slot)
 void CStreaming::LoadRequestedModelsBounded(int32 &currentChannel)
 {
     uint32 start = PortStreamUs();
-    // Compute conversion budget from time remaining until the pacing deadline minus trailing work.
-    if ((int32)(PortStreamPaceUs() - gConvertEndUs) > 0)
-        gRestUs = PortStreamPaceUs() - gConvertEndUs;
+    uint32 framePeriodUs = 33333u;
+    if (gPrevStreamFrameUs == 0u)
+    {
+        gRestUs = 0u;
+        gConvertEndUs = 0u;
+    }
+    else
+    {
+        uint32 deltaUs = start - gPrevStreamFrameUs;
+        if (deltaUs < 16000u)
+            deltaUs = 16000u;
+        else if (deltaUs > 100000u)
+            deltaUs = 100000u;
+        framePeriodUs = deltaUs;
+    }
+    gPrevStreamFrameUs = start ? start : 1u;
+    // Compute conversion budget from time remaining until the pacing deadline minus smoothed trailing work.
+    uint32 paceUs = PortStreamPaceUs();
+    if (gConvertEndUs != 0u && (int32)(paceUs - gConvertEndUs) > 0 && (uint32)(paceUs - gConvertEndUs) < 200000u)
+        gRestUs = PortStreamSmoothRestUs(gRestUs, paceUs - gConvertEndUs);
     uint32 deadlineUs = PortStreamSlotDeadlineUs();
     int32 leftUs = deadlineUs ? (int32)(deadlineUs - start) : 0;
-    int32 spareUs = leftUs - (int32)gRestUs - (int32)STREAM_BUDGET_MARGIN_US;
-    uint32 budgetUs = spareUs > (int32)STREAM_BUDGET_MIN_US ? (uint32)spareUs : STREAM_BUDGET_MIN_US;
-    if (budgetUs > STREAM_BUDGET_MAX_US)
-        budgetUs = STREAM_BUDGET_MAX_US;
-    PortStreamBudget(budgetUs, budgetUs == STREAM_BUDGET_MIN_US);
+    uint32 effectiveMinUs = PortStreamEffectiveMinBudgetUs(framePeriodUs, ms_numModelsRequested, STREAM_BUDGET_MIN_US,
+                                                           STREAM_BUDGET_MAX_US);
+    uint32 budgetUs = PortStreamBudgetUs(leftUs, gRestUs, framePeriodUs, ms_numModelsRequested,
+                                         STREAM_BUDGET_MARGIN_US, STREAM_BUDGET_MIN_US, STREAM_BUDGET_MAX_US);
+    PortStreamBudget(budgetUs, budgetUs == effectiveMinUs);
     gConvertDeadlineUs = (start + budgetUs) | 1;
     gConvertCount = 0;
     // A channel reset leaves no parts to finish
@@ -2882,11 +2994,69 @@ void CStreaming::LoadRequestedModelsBounded(int32 &currentChannel)
         ch = 1 - ch;
     gFirstConverted = ms_channel[ch].status != STATUS_IDLE ? ch : 1 - ch;
     int32 resume = -1;
-    if (ms_channel[ch].status != STATUS_IDLE && ProcessLoadingChannel(ch) && ms_channel[ch].status == STATUS_LOADING)
-        resume = ch;
-    if (resume == -1 && ms_channel[ch].status == STATUS_IDLE && ms_channel[1 - ch].status == STATUS_LOADING &&
-        ConvertTimeLeft() && ProcessLoadingChannel(1 - ch) && ms_channel[1 - ch].status == STATUS_LOADING)
-        resume = 1 - ch;
+    bool chFinished = (ms_channel[ch].status == STATUS_IDLE);
+    if (ms_channel[ch].status != STATUS_IDLE && ProcessLoadingChannel(ch))
+    {
+        if (ms_channel[ch].status == STATUS_LOADING)
+            resume = ch;
+        else if (ms_channel[ch].status == STATUS_IDLE)
+        {
+            chFinished = true;
+            // Refill the idle channel immediately so Core 1 reads while Core 0 continues converting.
+            if (!PortRepeatable() && !ms_bLoadingBigModel)
+            {
+                PortHintReadScope hintRead;
+                RequestModelStream(ch);
+            }
+        }
+    }
+    // Allow ready models on the peer channel to convert even while a multi-frame dictionary pauses ch.
+    if (!ms_bLoadingBigModel && ms_channel[1 - ch].status == STATUS_LOADING && ConvertTimeLeft() &&
+        ((resume == -1 && chFinished) ||
+         (!PortRepeatable() && resume == ch && gPartsIndex != -1 && CdStreamGetStatus(1 - ch) == 0)))
+    {
+        if (ProcessLoadingChannel(1 - ch))
+        {
+            if (ms_channel[1 - ch].status == STATUS_LOADING)
+            {
+                if (resume == -1)
+                    resume = 1 - ch;
+            }
+            else if (ms_channel[1 - ch].status == STATUS_IDLE && !PortRepeatable() && !ms_bLoadingBigModel)
+            {
+                PortHintReadScope hintRead;
+                RequestModelStream(1 - ch);
+            }
+        }
+    }
+    // Perform at most one non-blocking second pass if a fast refilled read already completed.
+    if (!PortRepeatable() && !ms_bLoadingBigModel && ConvertTimeLeft())
+    {
+        int32 secondCh = -1;
+        bool chReady = (ch != resume && ms_channel[ch].status == STATUS_LOADING && CdStreamGetStatus(ch) == 0);
+        bool otherReady =
+            (1 - ch != resume && ms_channel[1 - ch].status == STATUS_LOADING && CdStreamGetStatus(1 - ch) == 0);
+        if (chReady && otherReady)
+            secondCh =
+                (PortStreamReadOrder() && (int32)(gReadSerialOf[1 - ch] - gReadSerialOf[ch]) < 0) ? 1 - ch : ch;
+        else if (chReady)
+            secondCh = ch;
+        else if (otherReady)
+            secondCh = 1 - ch;
+        if (secondCh != -1 && ProcessLoadingChannel(secondCh))
+        {
+            if (ms_channel[secondCh].status == STATUS_LOADING)
+            {
+                if (resume == -1)
+                    resume = secondCh;
+            }
+            else if (ms_channel[secondCh].status == STATUS_IDLE && !ms_bLoadingBigModel)
+            {
+                PortHintReadScope hintRead;
+                RequestModelStream(secondCh);
+            }
+        }
+    }
     if (ConvertTimeLeft())
     {
         size_t refillPoolBytes = PortTexCacheRefillPoolTarget();
@@ -2913,19 +3083,19 @@ void CStreaming::LoadRequestedModelsBounded(int32 &currentChannel)
     PortTexCacheRefillStep(gConvertDeadlineUs);
     gConvertDeadlineUs = 0;
     gFirstConverted = -1;
-    gConvertEndUs = PortStreamUs();
+    uint32 endUs = PortStreamUs();
+    gConvertEndUs = endUs ? endUs : 1u;
 
-    gHintOrder = true;
-    gPerFrameRead = true;
-    if (!ms_bLoadingBigModel)
     {
-        if (ms_channel[1 - ch].status == STATUS_IDLE)
-            RequestModelStream(1 - ch);
-        if (ms_channel[ch].status == STATUS_IDLE && !ms_bLoadingBigModel)
-            RequestModelStream(ch);
+        PortHintReadScope hintRead;
+        if (!ms_bLoadingBigModel)
+        {
+            if (ms_channel[1 - ch].status == STATUS_IDLE)
+                RequestModelStream(1 - ch);
+            if (ms_channel[ch].status == STATUS_IDLE && !ms_bLoadingBigModel)
+                RequestModelStream(ch);
+        }
     }
-    gHintOrder = false;
-    gPerFrameRead = false;
 
     if (resume != -1)
         currentChannel = resume;
@@ -4012,6 +4182,7 @@ bool CStreaming::RemoveLeastUsedModel(uint32 ignoreFlags)
     int32 index;
 #ifdef PLATFORM_3DS
     int32 fallbackTxd = -1;
+    int32 fallbackModel = -1;
 #endif
 
     pToDelete = ms_pEndLoadedList->GetPrev();
@@ -4027,6 +4198,15 @@ bool CStreaming::RemoveLeastUsedModel(uint32 ignoreFlags)
         {
             if (CModelInfo::GetModelInfo(index)->GetNumRefs() == 0)
             {
+#ifdef PLATFORM_3DS
+                if (gPreferTxdEvict)
+                {
+                    if (!gOnlyFreeTxdEvict && fallbackModel == -1)
+                        fallbackModel = index;
+                    pToDelete = pToDelete->GetPrev();
+                    continue;
+                }
+#endif
                 RemoveModel(index);
                 return true;
             }
@@ -4054,6 +4234,15 @@ bool CStreaming::RemoveLeastUsedModel(uint32 ignoreFlags)
             index -= RESOURCE_ID_IFP;
             if (CAnimManager::GetNumRefsToAnimBlock(index) == 0 && !AreAnimsUsedByRequestedModels(index))
             {
+#ifdef PLATFORM_3DS
+                if (gPreferTxdEvict)
+                {
+                    if (!gOnlyFreeTxdEvict && fallbackModel == -1)
+                        fallbackModel = index + RESOURCE_ID_IFP;
+                    pToDelete = pToDelete->GetPrev();
+                    continue;
+                }
+#endif
                 RemoveAnimations(index);
                 return true;
             }
@@ -4063,6 +4252,15 @@ bool CStreaming::RemoveLeastUsedModel(uint32 ignoreFlags)
             index -= RESOURCE_ID_SCM;
             if (CTheScripts::StreamedScripts.GetNumUsersOfStreamedScript(index) == 0)
             {
+#ifdef PLATFORM_3DS
+                if (gPreferTxdEvict)
+                {
+                    if (!gOnlyFreeTxdEvict && fallbackModel == -1)
+                        fallbackModel = index + RESOURCE_ID_SCM;
+                    pToDelete = pToDelete->GetPrev();
+                    continue;
+                }
+#endif
                 RemoveScript(index);
                 return true;
             }
@@ -4073,6 +4271,13 @@ bool CStreaming::RemoveLeastUsedModel(uint32 ignoreFlags)
     if (fallbackTxd != -1)
     {
         RemoveTxd(fallbackTxd);
+        return true;
+    }
+    if (gOnlyFreeTxdEvict)
+        return false;
+    if (fallbackModel != -1)
+    {
+        RemoveModel(fallbackModel);
         return true;
     }
 #endif
