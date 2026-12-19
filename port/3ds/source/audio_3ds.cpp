@@ -21,6 +21,7 @@ static const u32 opendsp_cdc_size = sizeof(opendsp_cdc);
 #include <sched.h>
 #endif
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -796,9 +797,22 @@ public:
         }
         if (set == EAXPROPERTYID_EAX40_FXSlot0 && id == EAXREVERB_ROOM_ID && length >= 4) {
             int32_t room = *(const int32_t *)data;
+            uint32_t committedEnv = 0u;
+            bool changed = false;
             LightLock_Lock(&reverbLock);
+            uint32_t prevEnv = pendingReverb.environment;
+            int32_t prevRoom = pendingReverb.roomMb;
             bool ok = PortAudioReverbPendingSetRoom(&pendingReverb, room);
+            if (ok) {
+                committedEnv = pendingReverb.environment;
+                changed = (committedEnv != prevEnv || room != prevRoom);
+            }
             LightLock_Unlock(&reverbLock);
+            if (ok && changed) {
+                char detail[48];
+                snprintf(detail, sizeof(detail), "env=%u room=%d", (unsigned)committedEnv, (int)room);
+                PortDiagEvent("audio reverb", detail);
+            }
             return ok ? DS_OK : E_INVALIDARG;
         }
         if (set == EAXPROPERTYID_EAX40_Source && id == EAXSOURCE_ROOM_ID && length >= 4) {

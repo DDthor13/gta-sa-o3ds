@@ -249,7 +249,7 @@ void TestNanInfAndClippingSafety()
     free(rev);
 }
 
-double MeasureGunshotPeakDb(uint32_t env, int32_t roomMb, double *outLateRms)
+double MeasureBurstTailDb(uint32_t env, int32_t roomMb, double *outEarlyDb)
 {
     PortAudioReverb3ds *rev = (PortAudioReverb3ds *)calloc(1, sizeof(PortAudioReverb3ds));
     CHECK(rev != NULL);
@@ -258,58 +258,89 @@ double MeasureGunshotPeakDb(uint32_t env, int32_t roomMb, double *outLateRms)
 
     float send[512];
     float out[1024];
-    const float impulseAmp = 16000.0f;
-    // Settle wet gain to the configured room depth before firing the gunshot impulse.
+    const float burstAmp = 16000.0f;
+    // Settle wet gain to the configured room depth before firing a 150 ms sound burst.
     memset(send, 0, sizeof(send));
     memset(out, 0, sizeof(out));
     PortAudioReverbProcessBlock(rev, send, out, 512u);
 
-    for (int i = 0; i < 64; i++)
-        send[i] = impulseAmp;
-
-    double peak = 0.0;
-    double lateRms = 0.0;
-    for (int b = 0; b < 24; b++) {
+    double drySumSq = 0.0;
+    double earlyPeak = 0.0;
+    uint32_t rng = 0x51A7F00Du;
+    // Feed 10 blocks (~156 ms) of 600 Hz horn tone plus broadband transient burst.
+    for (int b = 0; b < 10; b++) {
+        for (int i = 0; i < 512; i++) {
+            rng = rng * 1664525u + 1013904223u;
+            float n = (float)(int16_t)(rng >> 16) / 32768.0f;
+            float t = sinf(2.0f * 3.14159265f * 600.0f * (float)(b * 512 + i) / (float)PORT_AUDIO_REVERB_SAMPLE_RATE);
+            float s = (0.5f * t + 0.5f * n) * burstAmp;
+            send[i] = s;
+            drySumSq += (double)s * (double)s;
+        }
         memset(out, 0, sizeof(out));
         PortAudioReverbProcessBlock(rev, send, out, 512u);
         for (int i = 0; i < 1024; i++) {
             double a = fabs((double)out[i]);
-            if (a > peak)
-                peak = a;
+            if (a > earlyPeak)
+                earlyPeak = a;
         }
-        if (b == 20)
-            lateRms = ComputeBlockRms(out, 512u);
-        memset(send, 0, sizeof(send));
+    }
+    const double dryRms = sqrt(drySumSq / (10.0 * 512.0));
+
+    // Measure pure reverb tail RMS 100..300 ms after the dry burst stops completely.
+    memset(send, 0, sizeof(send));
+    double tailSumSq = 0.0;
+    int tailSamples = 0;
+    for (int b = 0; b < 22; b++) {
+        memset(out, 0, sizeof(out));
+        PortAudioReverbProcessBlock(rev, send, out, 512u);
+        if (b >= 6 && b < 20) {
+            for (int i = 0; i < 1024; i++) {
+                double s = (double)out[i];
+                tailSumSq += s * s;
+                tailSamples++;
+            }
+        }
     }
 
     free(rev);
-    if (outLateRms)
-        *outLateRms = lateRms;
-    return peak > 0.0 ? 20.0 * log10(peak / (double)impulseAmp) : -200.0;
+    if (outEarlyDb)
+        *outEarlyDb = earlyPeak > 0.0 ? 20.0 * log10(earlyPeak / (double)burstAmp) : -200.0;
+    const double tailRms = tailSamples > 0 ? sqrt(tailSumSq / (double)tailSamples) : 0.0;
+    return (tailRms > 0.0 && dryRms > 0.0) ? 20.0 * log10(tailRms / dryRms) : -200.0;
 }
 
 void TestRealZoneTransientAudibility()
 {
-    // Verify real GTA SA zone depths produce clearly audible environmental echoes.
-    double hangarLateRms = 0.0;
-    double hangarDb = MeasureGunshotPeakDb(10u, -3000, &hangarLateRms);
-    CHECK(hangarDb >= -25.5 && hangarDb <= -17.0);
-    CHECK(hangarLateRms > 1.0);
+    // Verify real GTA SA zone depths produce clearly audible late echo tails on speakers.
+    double hangarEarly = -200.0;
+    double hangarTail = MeasureBurstTailDb(10u, -3000, &hangarEarly);
+    CHECK(hangarEarly >= -16.0 && hangarEarly <= -7.0);
+    CHECK(hangarTail >= -20.5 && hangarTail <= -11.5);
 
-    double stoneDb = MeasureGunshotPeakDb(5u, -3000, NULL);
-    CHECK(stoneDb >= -25.5 && stoneDb <= -17.0);
+    double stone2000Early = -200.0;
+    double stone2000Tail = MeasureBurstTailDb(5u, -2000, &stone2000Early);
+    CHECK(stone2000Early >= -14.0 && stone2000Early <= -5.0);
+    CHECK(stone2000Tail >= -21.0 && stone2000Tail <= -11.0);
 
-    double roomDb = MeasureGunshotPeakDb(2u, -2000, NULL);
-    CHECK(roomDb >= -23.0 && roomDb <= -15.0);
+    double stone3000Tail = MeasureBurstTailDb(5u, -3000, NULL);
+    CHECK(stone3000Tail >= -24.0 && stone3000Tail <= -13.5);
 
-    double arenaDb = MeasureGunshotPeakDb(9u, -2000, NULL);
-    CHECK(arenaDb >= -23.0 && arenaDb <= -15.0);
+    double arenaTail = MeasureBurstTailDb(9u, -2000, NULL);
+    CHECK(arenaTail >= -19.5 && arenaTail <= -10.5);
 
-    double livingDb = MeasureGunshotPeakDb(4u, -1200, NULL);
-    CHECK(livingDb >= -23.0 && livingDb <= -15.0);
+    double roomEarly = -200.0;
+    MeasureBurstTailDb(2u, -2000, &roomEarly);
+    CHECK(roomEarly >= -17.0 && roomEarly <= -8.0);
 
-    double waterDb = MeasureGunshotPeakDb(22u, -1200, NULL);
-    CHECK(waterDb >= -13.5 && waterDb <= -8.5);
+    double livingEarly = -200.0;
+    MeasureBurstTailDb(4u, -1200, &livingEarly);
+    CHECK(livingEarly >= -20.0 && livingEarly <= -10.0);
+
+    double waterEarly = -200.0;
+    double waterTail = MeasureBurstTailDb(22u, -1200, &waterEarly);
+    CHECK(waterEarly >= -13.0 && waterEarly <= -5.0);
+    CHECK(waterTail >= -23.0 && waterTail <= -11.0);
 }
 
 void TestSustainedFullScaleWhiteNoiseSafety()
