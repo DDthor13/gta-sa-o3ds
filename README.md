@@ -100,6 +100,14 @@ _Only `textures.cache` is required inside `texcache/` (any `.7z` archive can be 
 
 </details>
 
+### Custom radio (User Track Player)
+
+Custom music plays through the in-game **User Track Player** radio station:
+
+1. Copy `.ogg` (Ogg Vorbis), `.mp3`, or `.wav` files (at least 7 seconds long) into `sdmc:/3ds/gtasa/user/User Tracks/` on the SD card.
+2. Launch the game. Automatic scanning is enabled by default (`Options → Audio Setup → User Track Options → Automatic Media Scan`) and rescans on startup only when files in `User Tracks/` are added, removed, or modified. A manual scan is also available via `Scan User Tracks`.
+3. In a vehicle, tune to **User Track Player** using `D-Pad Up` / `Down` (or the bottom-screen radio picker). Press `SELECT + D-Pad Down` to skip to the next track, and configure `Radio`, `Random`, or `Sequential` playback under `User Track Options`.
+
 ## Default controls
 
 Controls use a fixed PlayStation 2-style layout and are read-only in the Controls menu (`Vehicle Mouse Look` is unbound).
