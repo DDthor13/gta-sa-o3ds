@@ -4179,11 +4179,13 @@ void CPed::PreRenderAfterTest()
 void CPed::Render()
 {
     UInt32 alphaTestRef = 1;
+#ifndef PLATFORM_3DS
     if (IsPlayer())
     {
         RwRenderStateGet(rwRENDERSTATEALPHATESTFUNCTIONREF, &alphaTestRef);
         RwRenderStateSet(rwRENDERSTATEALPHATESTFUNCTIONREF, (void *)1);
     }
+#endif
 
     if (m_nPedFlags.bDontRender)
         return;
@@ -4213,6 +4215,15 @@ void CPed::Render()
             }
         }
     }
+
+#ifdef PLATFORM_3DS
+    // Delay alpha-test override until after early returns so the restore always runs.
+    if (IsPlayer())
+    {
+        RwRenderStateGet(rwRENDERSTATEALPHATESTFUNCTIONREF, &alphaTestRef);
+        RwRenderStateSet(rwRENDERSTATEALPHATESTFUNCTIONREF, (void *)1);
+    }
+#endif
 
     if (CPostEffects::IsVisionFXActive())
     {

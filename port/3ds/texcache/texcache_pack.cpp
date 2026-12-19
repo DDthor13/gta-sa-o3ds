@@ -402,13 +402,17 @@ bool LooseUsesMipmaps(const char *normalizedPath)
     return normalizedPath && strncmp(normalizedPath, "models/grass/", 13) == 0;
 }
 
-// Retain cached mipmap levels for 3D textures while clamping 2D.
-unsigned CachedMipLevels(unsigned levels, unsigned sourceLevels, const char *name, bool fromImg, bool fromMipLoose)
+// Retain cached mipmaps while clamping 2D tiles and single-level alpha textures.
+unsigned CachedMipLevels(unsigned levels, unsigned sourceLevels, const char *name, bool fromImg, bool fromMipLoose,
+                         bool storedAlpha)
 {
     if (levels <= 1)
         return 1;
-    if (fromImg)
-        return IsRadarTextureName(name) ? 1 : levels;
+    if (fromImg) {
+        if (IsRadarTextureName(name) || (storedAlpha && sourceLevels <= 1))
+            return 1;
+        return levels;
+    }
     if (fromMipLoose)
         return levels;
     return sourceLevels > 1 ? levels : 1;

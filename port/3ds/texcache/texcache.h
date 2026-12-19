@@ -329,7 +329,8 @@ bool IsExcludedSource(const char *normalizedPath);
 // Determine mipmap retention policy for cached IMG and loose textures.
 bool IsRadarTextureName(const char *name);
 bool LooseUsesMipmaps(const char *normalizedPath);
-unsigned CachedMipLevels(unsigned levels, unsigned sourceLevels, const char *name, bool fromImg, bool fromMipLoose);
+unsigned CachedMipLevels(unsigned levels, unsigned sourceLevels, const char *name, bool fromImg, bool fromMipLoose,
+                         bool storedAlpha);
 
 }  // namespace TexCache
 

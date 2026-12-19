@@ -2507,7 +2507,8 @@ void ApplyPass(RenderContext &c, bool lit, bool hasLocals)
         if (!c.passTextureValid || texture != c.passTexture || filterAddr != c.passTextureFilterAddr) {
             RwTextureFilterMode filter = RwTextureGetFilterMode(pass.envTexture);
             bool linear = filter == rwFILTERLINEAR || filter == rwFILTERMIPLINEAR || filter == rwFILTERLINEARMIPLINEAR;
-            bool mipLinear = filter == rwFILTERLINEARMIPNEAREST || filter == rwFILTERLINEARMIPLINEAR;
+            bool mipLinear =
+                data->levels > 1 && (filter == rwFILTERLINEARMIPNEAREST || filter == rwFILTERLINEARMIPLINEAR);
             GPU_TEXTURE_FILTER_PARAM filt = linear ? GPU_LINEAR : GPU_NEAREST;
             GPU_TEXTURE_FILTER_PARAM mipFilt = mipLinear ? GPU_LINEAR : GPU_NEAREST;
             u32 param = ComputeTexParam(data->baseParam, filt, filt, mipFilt,
@@ -3354,7 +3355,8 @@ void ResolveTexture(const DrawTexture &source, ResolvedTexture &resolved)
         resolved.alphaOnly = data->alphaOnly;
         bool linear = source.filter == rwFILTERLINEAR || source.filter == rwFILTERMIPLINEAR ||
                       source.filter == rwFILTERLINEARMIPLINEAR;
-        bool mipLinear = source.filter == rwFILTERLINEARMIPNEAREST || source.filter == rwFILTERLINEARMIPLINEAR;
+        bool mipLinear =
+            data->levels > 1 && (source.filter == rwFILTERLINEARMIPNEAREST || source.filter == rwFILTERLINEARMIPLINEAR);
         GPU_TEXTURE_FILTER_PARAM filt = linear ? GPU_LINEAR : GPU_NEAREST;
         GPU_TEXTURE_FILTER_PARAM mipFilt = mipLinear ? GPU_LINEAR : GPU_NEAREST;
         GPU_TEXTURE_WRAP_PARAM wrapS = data->cameraCopy ? WrapMode(source.addressV) : WrapMode(source.addressU);

@@ -849,14 +849,16 @@ int PortTexCacheReadTexture(RwStream *stream, unsigned int length, const void *h
     uint32_t payloadOffset = fromActiveImg ? (uint32_t)stream->Type.memory.position : 0;
     uint32_t streamSize = fromActiveImg ? (uint32_t)stream->Type.memory.nSize : 0;
     bool fromMipLoose = !fromImg && stream == looseStream && looseMipmaps;
-    unsigned levels = TexCache::CachedMipLevels(native.levels, native.sourceLevels, native.name, fromImg, fromMipLoose);
+    const bool storedAlpha = native.gpuFormat == TexCache::GPU_FORMAT_ETC1A4;
+    unsigned levels =
+        TexCache::CachedMipLevels(native.levels, native.sourceLevels, native.name, fromImg, fromMipLoose, storedAlpha);
     uint32_t used = TexCache::ChainBytes(TexCache::Level0Bytes(native.gpuFormat, native.width, native.height), levels);
     uint32_t rest = length - TexCache::NATIVE_HEADER_BYTES - used;
     void *storage = NULL;
     size_t storageBytes = 0;
     RwRaster *raster = Port3dsCreateEtcRaster(native.name, native.width, native.height, (int)levels,
-                                              (native.flags & TexCache::NATIVE_DECLARED_ALPHA) != 0,
-                                              native.gpuFormat == TexCache::GPU_FORMAT_ETC1A4, &storage, &storageBytes);
+                                              (native.flags & TexCache::NATIVE_DECLARED_ALPHA) != 0, storedAlpha,
+                                              &storage, &storageBytes);
     if (!raster)
         return FailTexture(native.name, "raster creation failed");
     if (storage) {
@@ -900,7 +902,7 @@ int PortTexCacheReadTexture(RwStream *stream, unsigned int length, const void *h
             entry.levels = (uint8_t)levels;
             entry.flags =
                 (uint8_t)(((native.flags & TexCache::NATIVE_DECLARED_ALPHA) ? PORT_TEXREFILL_FLAG_ALPHA : 0) |
-                          (native.gpuFormat == TexCache::GPU_FORMAT_ETC1A4 ? PORT_TEXREFILL_FLAG_ETC1A4 : 0));
+                          (storedAlpha ? PORT_TEXREFILL_FLAG_ETC1A4 : 0));
             int32_t slot = EnsureRefillQueue().Enqueue(entry);
             if (slot >= 0)
                 PortRenderSetRasterRefillSlot(raster, slot);
@@ -911,8 +913,14 @@ int PortTexCacheReadTexture(RwStream *stream, unsigned int length, const void *h
     RwTextureSetName(result, native.name);
     RwTextureSetMaskName(result, native.mask);
     RwTextureFilterMode filter = (RwTextureFilterMode)(native.filterAddressing & 0xff);
-    if (levels > 1 && (filter == rwFILTERNEAREST || filter == rwFILTERLINEAR))
-        filter = rwFILTERLINEARMIPLINEAR;
+    if (levels > 1) {
+        if (filter == rwFILTERNEAREST || filter == rwFILTERLINEAR)
+            filter = rwFILTERLINEARMIPLINEAR;
+    } else if (filter == rwFILTERMIPNEAREST || filter == rwFILTERLINEARMIPNEAREST) {
+        filter = rwFILTERNEAREST;
+    } else if (filter == rwFILTERMIPLINEAR || filter == rwFILTERLINEARMIPLINEAR) {
+        filter = rwFILTERLINEAR;
+    }
     RwTextureSetFilterMode(result, filter);
     RwTextureSetAddressingU(result, (RwTextureAddressMode)((native.filterAddressing >> 8) & 0xf));
     RwTextureSetAddressingV(result, (RwTextureAddressMode)((native.filterAddressing >> 12) & 0xf));

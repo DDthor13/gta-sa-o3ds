@@ -1330,7 +1330,7 @@ bool CreateGpuTexture(RwRaster *raster, RasterData *data, RwUInt32 levels, bool 
     PortMemoryTextureAlloc(bytes, false);
     C3D_TexSetWrap(&data->texture, GPU_REPEAT, GPU_REPEAT);
     C3D_TexSetFilter(&data->texture, GPU_LINEAR, GPU_LINEAR);
-    C3D_TexSetFilterMipmap(&data->texture, GPU_LINEAR);
+    C3D_TexSetFilterMipmap(&data->texture, maxLevel > 0 ? GPU_LINEAR : GPU_NEAREST);
     // Apply negative LOD bias to keep oblique mipmapped textures crisp
     if (maxLevel > 0)
         C3D_TexSetLodBias(&data->texture, -0.5f);
@@ -1779,7 +1779,7 @@ bool Port3dsRefillEtcRaster(RwRaster *raster, int width, int height, int levels,
     PortMemoryTextureSubstituted(-1);
     C3D_TexSetWrap(&data->texture, GPU_REPEAT, GPU_REPEAT);
     C3D_TexSetFilter(&data->texture, GPU_LINEAR, GPU_LINEAR);
-    C3D_TexSetFilterMipmap(&data->texture, GPU_LINEAR);
+    C3D_TexSetFilterMipmap(&data->texture, maxLevel > 0 ? GPU_LINEAR : GPU_NEAREST);
     if (maxLevel > 0)
         C3D_TexSetLodBias(&data->texture, -0.5f);
     SyncRasterTexCache(data);
