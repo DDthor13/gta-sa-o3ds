@@ -1,7 +1,6 @@
-- Granular Circle Pad and C-Stick controls
-- Opt-in Gyroscope aim in Joypad Settings
-- Bottom touch weapon and radio pickers
-- Master Shadows toggle in Advanced Effects
-- Stereo 3D, explosion particle, and fog upgrades
-- Camera gallery photos saved to SD card
-- Updater navigation, notes, and direct restart
+- User Track radio: OGG/WAV/MP3 + auto-scan
+- Pause Cheats menu with touch keyboard
+- Core 2 EAX 4.0 tunnel & interior reverb
+- Crisp baked GTA fonts (400x240 & 800x240)
+- Fixed crash when exiting in a vehicle
+- Gyro Aim is experimental (not working yet)
