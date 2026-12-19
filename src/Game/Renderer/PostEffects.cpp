@@ -169,6 +169,7 @@ int32 CPostEffects::m_defScreenYPosn;
 RwRaster *CPostEffects::pRasterFrontBuffer = NULL;
 #ifdef PLATFORM_3DS
 static bool s_frontBufferCopiedThisFrame;
+static bool s_stencilDirtyThisFrame;
 
 static void CaptureFrontBuffer(RwRaster *frontBuffer)
 {
@@ -632,7 +633,7 @@ void CPostEffects::Render()
     static float gfWaterGreen;
 
 #ifdef PLATFORM_3DS
-    // Skip heat haze and speed blur in stereo 3D to avoid per-eye buffer copies.
+    // Route stereo front-buffer effects per eye to avoid cross-eye ghosting.
     bool stereoActive = PortRenderStereoActive();
     bool bloomActive = (m_bRadiosity || (PortVfxGetBloom() && !m_bNightVision && !m_bInfraredVision)) &&
                        !m_bDarknessFilter;
@@ -641,12 +642,43 @@ void CPostEffects::Render()
     if (!needPerEyeFrontBuffer && (m_bNightVision || m_bInfraredVision) &&
         !CCutsceneMgr::IsCutsceneRunning() && !CCutsceneMgr::IsCutsceneProcessing())
         needPerEyeFrontBuffer = true;
-    bool heatHazeActive = !stereoActive && (m_bHeatHazeFX || CWeather::HeatHaze > 0.0f || g_fxMan.m_foundHeatHazeInfo ||
-                          CWeather::UnderWaterness >= GetWaterFXStartUnderWaterness());
+    // Skip heat haze underwater because opaque ripple strips overwrite the whole screen.
+    bool heatHazeActive = !waterActive && (m_bHeatHazeFX || CWeather::HeatHaze > 0.0f || g_fxMan.m_foundHeatHazeInfo);
+    bool speedFxActive = false;
+    if (stereoActive && m_bSpeedFX && m_bSpeedFXUserFlag && m_bSpeedFXUserFlagCurrentFrame)
+    {
+        if (m_bSpeedFXTestMode || m_fSpeedFXManualSpeedCurrentFrame >= FX_SPEED_VARS[0].fSpeedThreshHold)
+        {
+            speedFxActive = true;
+        }
+        else if (!CCutsceneMgr::IsCutsceneRunning())
+        {
+            CVehicle *pSpeedVeh = FindPlayerVehicle();
+            if (pSpeedVeh)
+            {
+                Int32 vType = pSpeedVeh->GetVehicleType();
+                if (vType != VEHICLE_TYPE_PLANE && vType != VEHICLE_TYPE_HELI && vType != VEHICLE_TYPE_BOAT &&
+                    vType != VEHICLE_TYPE_TRAIN)
+                {
+                    if (FindPlayerSpeed().Magnitude() >= FX_SPEED_VARS[0].fSpeedThreshHold)
+                        speedFxActive = true;
+                    else if (vType == VEHICLE_TYPE_CAR)
+                    {
+                        CAutomobile *pCar = (CAutomobile *)pSpeedVeh;
+                        if ((pSpeedVeh->hFlagsLocal & HF_NOS_INSTALLED) && pCar->m_fTyreTemp < 0.0f &&
+                            DotProduct(pCar->m_vecMoveSpeed, pCar->GetMatrix().GetForward()) > 0.2f)
+                            speedFxActive = true;
+                    }
+                }
+            }
+        }
+    }
     bool cctvTinted = m_bCCTV && (m_CCTVcol.red | m_CCTVcol.green | m_CCTVcol.blue) != 0;
-    bool perEyePost = stereoActive && (needPerEyeFrontBuffer || heatHazeActive || cctvTinted);
-    bool stereoDualBloom = stereoActive && !perEyePost && bloomActive;
+    bool perEyePost =
+        stereoActive && (needPerEyeFrontBuffer || bloomActive || heatHazeActive || speedFxActive || cctvTinted);
     int eyeCount = perEyePost ? 2 : 1;
+    // Track shared stencil writes across stencil shadows and per-eye heat-haze passes.
+    s_stencilDirtyThisFrame = !stereoActive && PortVfxGetStencilShadows();
 
     unsigned int savedRandSeed = 0;
     float savedExtraMultiplierLocal = extraMultiplierLocal;
@@ -726,18 +758,6 @@ void CPostEffects::Render()
         bool grainUpdate = (eye == 0);
         s_frontBufferCopiedThisFrame = false;
         RwRenderStateSet(rwRENDERSTATETEXTUREADDRESS, (void *)rwTEXTUREADDRESSCLAMP);
-        if (stereoDualBloom)
-        {
-            // Composite shared stereo bloom before 2D overlays so both eyes match ColourFilter order.
-            CaptureFrontBuffer(pRasterFrontBuffer);
-            if (!m_bRadiosityBypassTimeCycleIntensityLimit)
-                Radiosity(CTimeCycle::GetHighLightMinIntensity(), m_RadiosityFilterPasses, m_RadiosityRenderPasses,
-                          m_RadiosityIntensity);
-            else
-                Radiosity(m_RadiosityIntensityLimit, m_RadiosityFilterPasses, m_RadiosityRenderPasses,
-                          m_RadiosityIntensity);
-            s_frontBufferCopiedThisFrame = false;
-        }
 #else
     RwCameraEndUpdate(Scene.camera);
     RwRasterPushContext(pRasterFrontBuffer);
@@ -853,11 +873,7 @@ void CPostEffects::Render()
     if (m_bSpeedFXTestMode)
         SpeedFXManualSpeedForThisFrame(1.0f);
 
-#ifdef PLATFORM_3DS
-    if (!stereoActive && m_bSpeedFX && m_bSpeedFXUserFlag && m_bSpeedFXUserFlagCurrentFrame)
-#else
     if (m_bSpeedFX && m_bSpeedFXUserFlag && m_bSpeedFXUserFlagCurrentFrame)
-#endif
     {
         CVehicle *pVehicle = FindPlayerVehicle();
         bool bUseSpeedFX = true;
@@ -941,7 +957,7 @@ void CPostEffects::Render()
 #ifdef PLATFORM_3DS
     bool heatHazeDone = false;
     // Run heat haze before bloom on land so both passes share one copy.
-    if (!waterActive && !stereoDualBloom && bloomActive && heatHazeActive)
+    if (!waterActive && bloomActive && heatHazeActive)
     {
         if (m_bHeatHazeFX)
             HeatHazeFX(1.0f, false);
@@ -954,7 +970,7 @@ void CPostEffects::Render()
 #endif
 
 #ifdef PLATFORM_3DS
-    if (!stereoDualBloom && bloomActive)
+    if (bloomActive)
 #else
     if (m_bRadiosity && !m_bDarknessFilter)
 #endif
@@ -1377,12 +1393,6 @@ void CPostEffects::HeatHazeFX(float fIntensity, bool bAlphaMaskMode)
     float heatMinY = 0.0f;
     float heatMaxX = 1.0f;
     float heatMaxY = 1.0f;
-    // Skip the mask pass only when total frame particle fill is exhausted.
-    if (bAlphaMaskMode && !m_bHeatHazeMaskModeTest && PortFxFillExhausted(PORT_FX_FILL_PLAYER_FLAME))
-    {
-        g_fxMan.m_foundHeatHazeInfo = false;
-        return;
-    }
 #endif
 
     if (RwRasterGetDepth(RwCameraGetRaster(Scene.camera)) == 16)
@@ -1413,8 +1423,8 @@ void CPostEffects::HeatHazeFX(float fIntensity, bool bAlphaMaskMode)
 #ifdef PLATFORM_3DS
         if (bStencil)
             PortRenderSetColorWriteMask(0);
-        // Skip the full-screen stencil clear quad when stencil shadows are disabled.
-        if (!bStencil || PortVfxGetStencilShadows())
+        // Clear stencil before masking whenever stencil shadows or a prior pass wrote it.
+        if (!bStencil || s_stencilDirtyThisFrame)
         {
             if (bStencil)
             {
@@ -1427,10 +1437,12 @@ void CPostEffects::HeatHazeFX(float fIntensity, bool bAlphaMaskMode)
         }
         if (bStencil)
             RwRenderStateSet(rwRENDERSTATESTENCILFUNCTIONREF, (void *)1);
-        PortFxHeatHazeBegin();
         g_fx.Render(TheCamera.m_pRwCamera, true);
         if (bStencil)
+        {
+            s_stencilDirtyThisFrame = true;
             PortRenderSetColorWriteMask(GPU_WRITE_COLOR);
+        }
         ImmediateModeRenderStatesReStore();
         // Skip the buffer copy and shimmer pass when no heat-haze quads appeared on screen.
         hasHeatBounds = PortFxHeatHazeGetBounds(&heatMinX, &heatMinY, &heatMaxX, &heatMaxY);
@@ -1533,10 +1545,15 @@ void CPostEffects::HeatHazeFX(float fIntensity, bool bAlphaMaskMode)
         Int32 clipMaxY = boundH;
         if (hasHeatBounds)
         {
-            clipMinX = (Int32)(heatMinX * (float)boundW);
+            const Int32 stereoPadX = PortRenderStereoActive() ? (boundW / 12) : 0;
+            clipMinX = (Int32)(heatMinX * (float)boundW) - stereoPadX;
             clipMinY = (Int32)(heatMinY * (float)boundH);
-            clipMaxX = (Int32)(heatMaxX * (float)boundW) + 1;
+            clipMaxX = (Int32)(heatMaxX * (float)boundW) + 1 + stereoPadX;
             clipMaxY = (Int32)(heatMaxY * (float)boundH) + 1;
+            if (clipMinX < 0)
+                clipMinX = 0;
+            if (clipMaxX > boundW)
+                clipMaxX = boundW;
         }
 #endif
 

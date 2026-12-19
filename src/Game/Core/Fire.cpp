@@ -385,8 +385,10 @@ void CFire::CreateFxSysForStrength(RwV3d *vecPosition, RwMatrix *parentMat)
     if (m_fxSysPtr)
     {
 #ifdef PLATFORM_3DS
-        // Protect burning player flames from particle-pool eviction and fill starvation.
-        if (m_pEntityOnFire && m_pEntityOnFire == FindPlayerPed())
+        // Protect burning player and player-vehicle flames from eviction and fill starvation.
+        if (m_pEntityOnFire &&
+            (m_pEntityOnFire == FindPlayerPed() ||
+             (m_pEntityOnFire->GetIsTypeVehicle() && (CVehicle *)m_pEntityOnFire == FindPlayerVehicle(-1, false))))
             m_fxSysPtr->SetMustCreatePrts(true);
 #endif
         m_fxSysPtr->Play();

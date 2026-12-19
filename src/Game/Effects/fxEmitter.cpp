@@ -239,6 +239,24 @@ static inline void RenderAddQuad(float tlX, float tlY, float tlZ, float brX, flo
     g_quadNumIndices += 6;
 }
 
+#ifdef PLATFORM_3DS
+// Compute viewport-clipped screen fraction using an isotropic bound for rotated or oriented particles.
+static inline float ComputeParticleClippedScreens(float offsetRight, float offsetUp, float halfWidth, float halfHeight,
+                                                  float maxX, float maxY, float midX, float midY, float effDepth,
+                                                  float vwX, float vwY, bool unrotatedBillboard)
+{
+    if (unrotatedBillboard)
+        return PortFxClippedQuadScreens(offsetRight + midX, offsetUp + midY, halfWidth, halfHeight, effDepth, vwX, vwY);
+
+    const float iso = sqrtf(maxX * maxX + maxY * maxY);
+    const float boundScreens = PortFxClippedQuadScreens(offsetRight, offsetUp, iso, iso, effDepth, vwX, vwY);
+    if (boundScreens <= 0.0f)
+        return 0.0f;
+    const float fullScreens = PortFxQuadScreens(halfWidth, halfHeight, effDepth, vwX, vwY);
+    return boundScreens < fullScreens ? boundScreens : fullScreens;
+}
+#endif
+
 static inline bool IsParticleOutsideFrustum(const RwFrustumPlane *planes, const RwV3d &pos, float radius,
                                             float sideMargin)
 {
@@ -577,6 +595,19 @@ void FxEmitterBP_c::Render(RwCamera *camPtr, uint32 txdHashKey, float brightness
 #ifdef PLATFORM_3DS
         if (PortFxFillExhausted(emitterPriority))
             break;
+        if (m_isFlamePriority)
+        {
+            const int prtEarlyPriority = (prtPtr->m_fxSysPtr && prtPtr->m_fxSysPtr->m_mustCreatePrts)
+                                             ? PORT_FX_FILL_PLAYER_FLAME
+                                             : PORT_FX_FILL_FLAME;
+            if (PortFxFillExhausted(prtEarlyPriority))
+            {
+                if (!m_isSelfLit && prtPtr->m_brightness <= FX_PRT_FULL_BRIGHTNESS)
+                    brightness = prtPtr->m_brightness * 0.01f;
+                prtPtr = (FxEmitterPrt_c *)m_particleList.GetNext(prtPtr);
+                continue;
+            }
+        }
 #endif
         RwV3d prtPos;
 
@@ -755,20 +786,10 @@ void FxEmitterBP_c::Render(RwCamera *camPtr, uint32 txdHashKey, float brightness
         const bool unrotatedBillboard = renderInfo.trailId <= FX_TRAIL_NONE && !renderInfo.hasDir &&
                                         !renderInfo.isFlat && prtPtr->m_zRot == FX_PRT_NO_ZROT &&
                                         prtPtr->m_currRot == 0.0f;
-        float quadRight = unrotatedBillboard ? offsetRight + midX : offsetRight;
-        float quadUp = unrotatedBillboard ? offsetUp + midY : offsetUp;
-        float screens =
-            PortFxClippedQuadScreens(quadRight, quadUp, halfWidth, halfHeight, depth, viewWindow->x, viewWindow->y);
-        if (screens <= 0.0f && !unrotatedBillboard && (midX != 0.0f || midY != 0.0f))
-        {
-            float boundScreens =
-                PortFxClippedQuadScreens(offsetRight, offsetUp, maxX, maxY, depth, viewWindow->x, viewWindow->y);
-            if (boundScreens > 0.0f)
-            {
-                float fullScreens = PortFxQuadScreens(halfWidth, halfHeight, depth, viewWindow->x, viewWindow->y);
-                screens = boundScreens < fullScreens ? boundScreens : fullScreens;
-            }
-        }
+        // Clamp effective depth for quads straddling the near plane instead of dropping them.
+        const float effDepth = (!(depth > 0.05f) && depth + maxRadius > 0.05f) ? 0.25f : depth;
+        float screens = ComputeParticleClippedScreens(offsetRight, offsetUp, halfWidth, halfHeight, maxX, maxY, midX,
+                                                      midY, effDepth, viewWindow->x, viewWindow->y, unrotatedBillboard);
         if (screens <= 0.0f)
         {
             if (!renderInfo.isSelfLit && prtPtr->m_brightness <= FX_PRT_FULL_BRIGHTNESS)
@@ -780,16 +801,16 @@ void FxEmitterBP_c::Render(RwCamera *camPtr, uint32 txdHashKey, float brightness
         bool fillTaken = false;
         if (m_isFlamePriority)
         {
-            // Soft-clamp close flame quads to stay visible inside the reserved fill tier.
-            float unclampedScreens = PortFxQuadScreens(halfWidth, halfHeight, depth, viewWindow->x, viewWindow->y);
-            if (depth > 0.05f && viewWindow->x > 0.0f && viewWindow->y > 0.0f)
+            // Soft-clamp close flame and explosion quads inside the reserved fill tier.
+            float unclampedScreens = PortFxQuadScreens(halfWidth, halfHeight, effDepth, viewWindow->x, viewWindow->y);
+            if (effDepth > 0.05f && viewWindow->x > 0.0f && viewWindow->y > 0.0f)
             {
-                float rawScreens = (halfWidth / (viewWindow->x * depth)) * (halfHeight / (viewWindow->y * depth));
+                float rawScreens = (halfWidth / (viewWindow->x * effDepth)) * (halfHeight / (viewWindow->y * effDepth));
                 if (rawScreens > unclampedScreens)
                     unclampedScreens = rawScreens;
             }
             bool clamped = false;
-            float flameScale = PortFxFlameScaleForCap(unclampedScreens, depth, &clamped);
+            float flameScale = PortFxFlameScaleForCap(unclampedScreens, effDepth, &clamped);
             if (flameScale <= 0.0f)
             {
                 if (!renderInfo.isSelfLit && prtPtr->m_brightness <= FX_PRT_FULL_BRIGHTNESS)
@@ -803,24 +824,13 @@ void FxEmitterBP_c::Render(RwCamera *camPtr, uint32 txdHashKey, float brightness
                 renderInfo.size.y *= flameScale;
                 halfWidth *= flameScale;
                 halfHeight *= flameScale;
+                maxX *= flameScale;
+                maxY *= flameScale;
                 midX *= flameScale;
                 midY *= flameScale;
-                quadRight = unrotatedBillboard ? offsetRight + midX : offsetRight;
-                quadUp = unrotatedBillboard ? offsetUp + midY : offsetUp;
-                screens = PortFxClippedQuadScreens(quadRight, quadUp, halfWidth, halfHeight, depth, viewWindow->x,
-                                                   viewWindow->y);
-                if (screens <= 0.0f && !unrotatedBillboard && (midX != 0.0f || midY != 0.0f))
-                {
-                    float boundScreens = PortFxClippedQuadScreens(offsetRight, offsetUp, maxX * flameScale,
-                                                                  maxY * flameScale, depth, viewWindow->x,
-                                                                  viewWindow->y);
-                    if (boundScreens > 0.0f)
-                    {
-                        float fullScreens =
-                            PortFxQuadScreens(halfWidth, halfHeight, depth, viewWindow->x, viewWindow->y);
-                        screens = boundScreens < fullScreens ? boundScreens : fullScreens;
-                    }
-                }
+                screens = ComputeParticleClippedScreens(offsetRight, offsetUp, halfWidth, halfHeight, maxX, maxY, midX,
+                                                        midY, effDepth, viewWindow->x, viewWindow->y,
+                                                        unrotatedBillboard);
                 if (screens <= 0.0f)
                 {
                     if (!renderInfo.isSelfLit && prtPtr->m_brightness <= FX_PRT_FULL_BRIGHTNESS)
@@ -1137,6 +1147,13 @@ void FxEmitterBP_c::RenderHeatHaze(RwCamera *camPtr, uint32 txdHashKey, float br
         return;
     }
 
+#ifdef PLATFORM_3DS
+    if (PortFxFillExhausted(PORT_FX_FILL_HEATHAZE))
+    {
+        return;
+    }
+#endif
+
     static RwImVertexIndex axisVertexIndices[4];
     RwV3d prtUp, prtRight, prtAt;
     RwRaster *pRaster = RwTextureGetRaster(m_texturePtr);
@@ -1155,8 +1172,7 @@ void FxEmitterBP_c::RenderHeatHaze(RwCamera *camPtr, uint32 txdHashKey, float br
     RwV3dCrossProduct(&camCross, &camAt, &camRight);
     const RwFrustumPlane *frustumPlanes = camPtr->frustumPlanes;
 #ifdef PLATFORM_3DS
-    const CVector camPos = TheCamera.GetPosition();
-    const CVector camFwd = TheCamera.GetForward();
+    const RwV3d camPos = camMat->pos;
     const RwV2d *viewWindow = RwCameraGetViewWindow(camPtr);
 #endif
 
@@ -1165,6 +1181,10 @@ void FxEmitterBP_c::RenderHeatHaze(RwCamera *camPtr, uint32 txdHashKey, float br
     FxEmitterPrt_c *prtPtr = (FxEmitterPrt_c *)m_particleList.GetHead();
     while (prtPtr)
     {
+#ifdef PLATFORM_3DS
+        if (PortFxFillExhausted(PORT_FX_FILL_HEATHAZE))
+            break;
+#endif
         RwV3d prtPos;
 
         if (prtPtr->m_localToSystem)
@@ -1220,18 +1240,67 @@ void FxEmitterBP_c::RenderHeatHaze(RwCamera *camPtr, uint32 txdHashKey, float br
         float maxRadius = maxX + maxY;
 
 #ifdef PLATFORM_3DS
-        CVector toParticle = CVector(prtPos) - camPos;
-        float depth = DotProduct(toParticle, camFwd);
-        float sideMargin = 0.06f * (depth > 0.0f ? depth : 0.0f) + 0.3f;
+        const float dx = prtPos.x - camPos.x;
+        const float dy = prtPos.y - camPos.y;
+        const float dz = prtPos.z - camPos.z;
+        const float depth = dx * camAt.x + dy * camAt.y + dz * camAt.z;
+        const float sideMargin = 0.06f * (depth > 0.0f ? depth : 0.0f) + 0.3f;
         if (IsParticleOutsideFrustum(frustumPlanes, prtPos, maxRadius, sideMargin))
         {
             prtPtr = (FxEmitterPrt_c *)m_particleList.GetNext(prtPtr);
             continue;
         }
+        const float offsetRight = dx * camRight.x + dy * camRight.y + dz * camRight.z;
+        const float offsetUp = dx * camUp.x + dy * camUp.y + dz * camUp.z;
         float halfWidth = fabsf(renderInfo.size.x * (renderInfo.spriteRect.z - renderInfo.spriteRect.w) * 0.5f);
         float halfHeight = fabsf(renderInfo.size.y * (renderInfo.spriteRect.x - renderInfo.spriteRect.y) * 0.5f);
-        float screens = PortFxQuadScreens(halfWidth, halfHeight, depth, viewWindow->x, viewWindow->y);
-        if (!PortFxFillTake(screens))
+        float midX = renderInfo.size.x * (renderInfo.spriteRect.z + renderInfo.spriteRect.w) * 0.5f;
+        float midY = renderInfo.size.y * (renderInfo.spriteRect.x + renderInfo.spriteRect.y) * 0.5f;
+        const bool unrotatedBillboard = !renderInfo.hasDir && !renderInfo.isFlat &&
+                                        prtPtr->m_zRot == FX_PRT_NO_ZROT && prtPtr->m_currRot == 0.0f;
+        const float effDepth = (!(depth > 0.05f) && depth + maxRadius > 0.05f) ? 0.25f : depth;
+        float screens = ComputeParticleClippedScreens(offsetRight, offsetUp, halfWidth, halfHeight, maxX, maxY, midX,
+                                                      midY, effDepth, viewWindow->x, viewWindow->y, unrotatedBillboard);
+        if (screens <= 0.0f)
+        {
+            prtPtr = (FxEmitterPrt_c *)m_particleList.GetNext(prtPtr);
+            continue;
+        }
+        // Soft-clamp close heat-haze masks inside their dedicated budget instead of dropping them.
+        float unclampedScreens = PortFxQuadScreens(halfWidth, halfHeight, effDepth, viewWindow->x, viewWindow->y);
+        if (effDepth > 0.05f && viewWindow->x > 0.0f && viewWindow->y > 0.0f)
+        {
+            float rawScreens = (halfWidth / (viewWindow->x * effDepth)) * (halfHeight / (viewWindow->y * effDepth));
+            if (rawScreens > unclampedScreens)
+                unclampedScreens = rawScreens;
+        }
+        bool clamped = false;
+        float hazeScale = PortFxFlameScaleForCap(unclampedScreens, effDepth, &clamped);
+        if (hazeScale <= 0.0f)
+        {
+            prtPtr = (FxEmitterPrt_c *)m_particleList.GetNext(prtPtr);
+            continue;
+        }
+        if (hazeScale < 1.0f)
+        {
+            renderInfo.size.x *= hazeScale;
+            renderInfo.size.y *= hazeScale;
+            halfWidth *= hazeScale;
+            halfHeight *= hazeScale;
+            maxX *= hazeScale;
+            maxY *= hazeScale;
+            midX *= hazeScale;
+            midY *= hazeScale;
+            maxRadius *= hazeScale;
+            screens = ComputeParticleClippedScreens(offsetRight, offsetUp, halfWidth, halfHeight, maxX, maxY, midX,
+                                                    midY, effDepth, viewWindow->x, viewWindow->y, unrotatedBillboard);
+            if (screens <= 0.0f)
+            {
+                prtPtr = (FxEmitterPrt_c *)m_particleList.GetNext(prtPtr);
+                continue;
+            }
+        }
+        if (!PortFxFillTake(screens, false, PORT_FX_FILL_HEATHAZE, clamped))
         {
             prtPtr = (FxEmitterPrt_c *)m_particleList.GetNext(prtPtr);
             continue;

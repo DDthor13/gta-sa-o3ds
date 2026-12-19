@@ -484,6 +484,10 @@ gColourBottom.alpha = 255;
 
     PORT_FX_CLASS(PORT_FX_WORLD, CRenderer::RenderEverythingBarRoads());
 
+#ifdef PLATFORM_3DS
+    PORT_FX_CLASS(PORT_FX_BEAM, CVehicle::FlushDeferredHeadLightBeams());
+#endif
+
     DefinedState();
 
     PORT_FX_CLASS(PORT_FX_WATER, CWaterLevel::RenderWater());
@@ -626,6 +630,11 @@ void RenderScene()
     if (PortDrawPassOn(PORT_PASS_ALPHA))
 #endif
     PORT_RENDER(PORT_RENDER_ALPHA, CRenderer::RenderFadingInUnderwaterEntities());
+
+#ifdef PLATFORM_3DS
+    // Flush deferred vehicle headlight beams before water and transparent windows render over them.
+    PORT_RENDER(PORT_RENDER_ALPHA, CVehicle::FlushDeferredHeadLightBeams());
+#endif
 
     if (!bUnderWater)
     {

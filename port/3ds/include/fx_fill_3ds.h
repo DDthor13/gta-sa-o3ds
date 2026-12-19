@@ -21,7 +21,8 @@ struct PortFxFillTotals
 enum PortFxFillPriority {
     PORT_FX_FILL_NORMAL = 0,
     PORT_FX_FILL_FLAME = 1,
-    PORT_FX_FILL_PLAYER_FLAME = 2
+    PORT_FX_FILL_PLAYER_FLAME = 2,
+    PORT_FX_FILL_HEATHAZE = 3
 };
 
 // Categories for blended immediate-mode draw call accounting and toggling.

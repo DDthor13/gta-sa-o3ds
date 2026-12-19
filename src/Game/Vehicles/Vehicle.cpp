@@ -7271,6 +7271,10 @@ static void DrawHeadLightBeamBatch(RwIm3DVertex *pVerts, int32 numVerts, RwImVer
     // drawn next lost their back faces. The states the beam changes are kept and put back as they were.
     void *savedZWrite, *savedZTest, *savedVertexAlpha, *savedSrcBlend, *savedDestBlend, *savedShadeMode, *savedCullMode,
         *savedAlphaFunction, *savedAlphaRef;
+#ifdef PLATFORM_3DS
+    void *savedFogEnable;
+    RwRenderStateGet(rwRENDERSTATEFOGENABLE, &savedFogEnable);
+#endif
     RwRenderStateGet(rwRENDERSTATEZWRITEENABLE, &savedZWrite);
     RwRenderStateGet(rwRENDERSTATEZTESTENABLE, &savedZTest);
     RwRenderStateGet(rwRENDERSTATEVERTEXALPHAENABLE, &savedVertexAlpha);
@@ -7281,6 +7285,10 @@ static void DrawHeadLightBeamBatch(RwIm3DVertex *pVerts, int32 numVerts, RwImVer
     RwRenderStateGet(rwRENDERSTATEALPHATESTFUNCTION, &savedAlphaFunction);
     RwRenderStateGet(rwRENDERSTATEALPHATESTFUNCTIONREF, &savedAlphaRef);
 
+#ifdef PLATFORM_3DS
+    // Re-enable distance fog so deferred headlight beams fade consistently with world geometry.
+    RwRenderStateSet(rwRENDERSTATEFOGENABLE, (void *)TRUE);
+#endif
     RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, (void *)FALSE);
     RwRenderStateSet(rwRENDERSTATEZTESTENABLE, (void *)TRUE);
 
@@ -7302,6 +7310,9 @@ static void DrawHeadLightBeamBatch(RwIm3DVertex *pVerts, int32 numVerts, RwImVer
     }
 
     RwRenderStateSet(rwRENDERSTATETEXTURERASTER, (void *)NULL);
+#ifdef PLATFORM_3DS
+    RwRenderStateSet(rwRENDERSTATEFOGENABLE, savedFogEnable);
+#endif
     RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, savedZWrite);
     RwRenderStateSet(rwRENDERSTATEZTESTENABLE, savedZTest);
     RwRenderStateSet(rwRENDERSTATESRCBLEND, savedSrcBlend);

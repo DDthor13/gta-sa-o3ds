@@ -1099,9 +1099,12 @@ void UpdatePedLightEnv(const RenderContext &c, RwRGBA color, RwReal surfaceAmbie
         C3D_LightSpecular0(&pedLights[slot], lr * 0.5f, lg * 0.5f, lb * 0.5f);
     }
 
-    float sunR = dirCount > 0 ? lights.color[0].red : 0.0f;
-    float sunG = dirCount > 0 ? lights.color[0].green : 0.0f;
-    float sunB = dirCount > 0 ? lights.color[0].blue : 0.0f;
+    // Read rim sky tint from the last directional light because dynamic lights prepend ahead of sun.
+    const int totalDirs = lights.directionals < PORT_MAX_DIRECTIONALS ? lights.directionals : PORT_MAX_DIRECTIONALS;
+    const int sunIdx = totalDirs - 1;
+    float sunR = sunIdx >= 0 ? lights.color[sunIdx].red : 0.0f;
+    float sunG = sunIdx >= 0 ? lights.color[sunIdx].green : 0.0f;
+    float sunB = sunIdx >= 0 ? lights.color[sunIdx].blue : 0.0f;
     float skyR = lights.ambient.red * 0.65f + sunR * 0.35f;
     float skyG = lights.ambient.green * 0.65f + sunG * 0.35f;
     float skyB = lights.ambient.blue * 0.65f + sunB * 0.35f;

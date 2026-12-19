@@ -201,17 +201,20 @@ bool CollectLights(RwUInt32 flag, PortWorldLights *lights)
         RpLight *light = rwLLLinkGetData(current, RpLight, inWorld);
         if (light && rwObjectTestFlags(light, flag)) {
             if (RpLightGetType(light) == rpLIGHTDIRECTIONAL) {
-                if (lights->directionals < PORT_MAX_DIRECTIONALS) {
-                    const RwV3d *at = RwMatrixGetAt(RwFrameGetLTM(RpLightGetFrame(light)));
-                    RwV3d toward = {-at->x, -at->y, -at->z};
-                    RwReal length = RwV3dLength(&toward);
-                    if (length > 0.0f)
-                        RwV3dScale(&toward, &toward, 1.0f / length);
-                    lights->direction[lights->directionals] = toward;
-                    lights->color[lights->directionals] = light->color;
-                    lights->directionals++;
-                } else
-                    lights->directionalsDropped++;
+                // Skip black directional lights so dark interiors and nights do not consume hardware slots.
+                if (light->color.red > 0.0001f || light->color.green > 0.0001f || light->color.blue > 0.0001f) {
+                    if (lights->directionals < PORT_MAX_DIRECTIONALS) {
+                        const RwV3d *at = RwMatrixGetAt(RwFrameGetLTM(RpLightGetFrame(light)));
+                        RwV3d toward = {-at->x, -at->y, -at->z};
+                        RwReal length = RwV3dLength(&toward);
+                        if (length > 0.0f)
+                            RwV3dScale(&toward, &toward, 1.0f / length);
+                        lights->direction[lights->directionals] = toward;
+                        lights->color[lights->directionals] = light->color;
+                        lights->directionals++;
+                    } else
+                        lights->directionalsDropped++;
+                }
             } else {
                 lights->ambient.red += light->color.red;
                 lights->ambient.green += light->color.green;

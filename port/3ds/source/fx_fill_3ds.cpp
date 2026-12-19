@@ -11,11 +11,14 @@ namespace {
 // Windows: 0 periodic report, 1 snap
 PortFxFillTotals fxTotals[2];
 float fxFrameDrawn;
+float fxHeatHazeDrawn;
 // Skip individual particles covering more than 25 percent of screen.
 int fxCap = 25;
 // Cap total per-frame effect fill to 2.8 screenfuls by default.
 int fxBudget = 28;
 bool fxStereoActive = false;
+// Split large normal quads from small crisp particles at 0.08 screens.
+const float FX_NORMAL_SMALL_THRESHOLD = 0.08f;
 
 // Normalized [0, 1] screen bounding box of visible heat-haze mask quads.
 unsigned fxHeatHazeCount = 0;
@@ -42,9 +45,18 @@ float EffectiveBudgetScreens()
     return fxStereoActive ? budget * 0.60f : budget;
 }
 
-// Partition total frame fill budget across normal, flame, and player-flame tiers.
+float EffectiveHeatHazeBudget()
+{
+    if (fxBudget <= 0)
+        return 0.0f;
+    return fxStereoActive ? 0.30f : 0.45f;
+}
+
+// Partition total frame fill budget across normal, flame, player-flame, and heat-haze tiers.
 float EffectiveBudgetCeiling(int priority)
 {
+    if (priority == PORT_FX_FILL_HEATHAZE)
+        return EffectiveHeatHazeBudget();
     float budget = EffectiveBudgetScreens();
     if (budget <= 0.0f)
         return 0.0f;
@@ -52,7 +64,22 @@ float EffectiveBudgetCeiling(int priority)
         return budget;
     if (priority == PORT_FX_FILL_FLAME)
         return budget * 0.88f;
-    return budget * 0.55f;
+    return budget * 0.78f;
+}
+
+// Stop large normal quads earlier so small particles retain dedicated frame budget.
+float EffectiveTakeCeiling(int priority, float screens)
+{
+    if (priority == PORT_FX_FILL_HEATHAZE)
+        return EffectiveHeatHazeBudget();
+    float budget = EffectiveBudgetScreens();
+    if (budget <= 0.0f)
+        return 0.0f;
+    if (priority >= PORT_FX_FILL_PLAYER_FLAME)
+        return budget;
+    if (priority == PORT_FX_FILL_FLAME)
+        return budget * 0.88f;
+    return screens < FX_NORMAL_SMALL_THRESHOLD ? budget * 0.78f : budget * 0.50f;
 }
 
 // Immediate-mode draw class accounting windows, stack, and toggle mask.
@@ -303,8 +330,14 @@ float PortFxQuadScreens(float halfWidth, float halfHeight, float depth, float vi
 float PortFxClippedQuadScreens(float offsetRight, float offsetUp, float halfW, float halfH, float depth, float vwX,
                                float vwY)
 {
-    if (!(halfW > 0.0f) || !(halfH > 0.0f) || !(vwX > 0.0f) || !(vwY > 0.0f) || !(depth > 0.05f))
+    if (!(halfW > 0.0f) || !(halfH > 0.0f) || !(vwX > 0.0f) || !(vwY > 0.0f))
         return 0.0f;
+    if (!(depth > 0.05f)) {
+        float radius = halfW > halfH ? halfW : halfH;
+        if (!(depth + radius > 0.05f))
+            return 0.0f;
+        depth = 0.25f;
+    }
 
     float invScaleX = 1.0f / (depth * vwX);
     float invScaleY = 1.0f / (depth * vwY);
@@ -316,13 +349,17 @@ float PortFxClippedQuadScreens(float offsetRight, float offsetUp, float halfW, f
     float x1 = cx + hx;
     float y0 = cy - hy;
     float y1 = cy + hy;
-    if (x1 <= -1.0f || x0 >= 1.0f || y1 <= -1.0f || y0 >= 1.0f)
+    // Pad horizontal NDC bounds in stereo so eye-shifted edge particles remain visible.
+    const float stereoMarginX = fxStereoActive ? 0.16f : 0.0f;
+    const float minNdcX = -1.0f - stereoMarginX;
+    const float maxNdcX = 1.0f + stereoMarginX;
+    if (x1 <= minNdcX || x0 >= maxNdcX || y1 <= -1.0f || y0 >= 1.0f)
         return 0.0f;
 
-    if (x0 < -1.0f)
-        x0 = -1.0f;
-    if (x1 > 1.0f)
-        x1 = 1.0f;
+    if (x0 < minNdcX)
+        x0 = minNdcX;
+    if (x1 > maxNdcX)
+        x1 = maxNdcX;
     if (y0 < -1.0f)
         y0 = -1.0f;
     if (y1 > 1.0f)
@@ -413,11 +450,14 @@ void PortFxFillBeginFrame()
     for (int i = 0; i < 2; i++)
         fxClassTotals[i].frames++;
     fxFrameDrawn = 0.0f;
+    fxHeatHazeDrawn = 0.0f;
 }
 
 bool PortFxFillExhausted(int priority)
 {
     float ceiling = EffectiveBudgetCeiling(priority);
+    if (priority == PORT_FX_FILL_HEATHAZE)
+        return ceiling > 0.0f && fxHeatHazeDrawn >= ceiling;
     return ceiling > 0.0f && fxFrameDrawn >= ceiling;
 }
 
@@ -425,7 +465,11 @@ bool PortFxFillTake(float screens, bool applyCap, int priority, bool flameClampe
 {
     int sizeClass = screens < 1.0f / 16.0f ? 0 : screens < 1.0f / 4.0f ? 1 : screens < 1.0f / 2.0f ? 2 : 3;
     float capFraction = EffectiveCapFraction();
-    bool drawn = !(applyCap && capFraction > 0.0f && screens > capFraction) && !PortFxFillExhausted(priority);
+    float ceiling = EffectiveTakeCeiling(priority, screens);
+    float currentDrawn = (priority == PORT_FX_FILL_HEATHAZE) ? fxHeatHazeDrawn : fxFrameDrawn;
+    bool exhausted = ceiling > 0.0f && currentDrawn >= ceiling;
+    bool drawn = !(applyCap && capFraction > 0.0f && screens > capFraction) && !exhausted;
+    const bool isFlameTier = (priority == PORT_FX_FILL_FLAME || priority == PORT_FX_FILL_PLAYER_FLAME);
     for (int i = 0; i < 2; i++) {
         PortFxFillTotals &totals = fxTotals[i];
         totals.particles++;
@@ -438,7 +482,7 @@ bool PortFxFillTake(float screens, bool applyCap, int priority, bool flameClampe
             totals.drawnParticles++;
             totals.drawnScreens += screens;
         }
-        if (priority >= PORT_FX_FILL_FLAME) {
+        if (isFlameTier) {
             totals.flameParticles++;
             if (drawn) {
                 totals.flameDrawnParticles++;
@@ -448,13 +492,18 @@ bool PortFxFillTake(float screens, bool applyCap, int priority, bool flameClampe
             }
         }
     }
-    if (drawn)
-        fxFrameDrawn += screens;
+    if (drawn) {
+        if (priority == PORT_FX_FILL_HEATHAZE)
+            fxHeatHazeDrawn += screens;
+        else
+            fxFrameDrawn += screens;
+    }
     return drawn;
 }
 
 void PortFxHeatHazeBegin()
 {
+    fxHeatHazeDrawn = 0.0f;
     fxHeatHazeCount = 0;
     fxHeatHazeMinX = 1.0f;
     fxHeatHazeMinY = 1.0f;

@@ -256,11 +256,11 @@ void CheckColourFilterSkip()
     PortPostColourFilterParams truncZero = PortPostComputeColourFilter(1, 1, 1, 128, 1, 1, 1, 128, false);
     CHECK(!truncZero.drawLift && !truncZero.drawTint);
 
-    // Low lift draws in mono, skips lift in stereo, and skips tint when tint alpha is zero.
+    // Low lift draws smoothly in both mono and stereo while skipping zero-alpha tint.
     PortPostColourFilterParams lowMono = PortPostComputeColourFilter(200, 100, 50, 16, 0, 0, 0, 0, false);
     CHECK(lowMono.drawLift && !lowMono.drawTint);
     PortPostColourFilterParams lowStereo = PortPostComputeColourFilter(200, 100, 50, 16, 0, 0, 0, 0, true);
-    CHECK(!lowStereo.drawLift && !lowStereo.drawTint);
+    CHECK(lowStereo.drawLift && !lowStereo.drawTint);
 
     // Typical warm daylight grading enables both lift and tint quads with clamped values.
     PortPostColourFilterParams warm = PortPostComputeColourFilter(200, 150, 100, 64, 120, 90, 60, 64, true);

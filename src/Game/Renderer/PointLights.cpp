@@ -117,11 +117,14 @@ float CPointLights::GenerateLightsAffectingObject(const CVector *pCoors, float *
 
 #ifdef PLATFORM_3DS
     // Match active extra directional light budget to hardware shader and fragment lighting limits.
+    const bool directLit =
+        pDirect && (RpLightGetFlags(pDirect) & rpLIGHTLIGHTATOMICS) &&
+        (pDirect->color.red > 0.0001f || pDirect->color.green > 0.0001f || pDirect->color.blue > 0.0001f);
     Int32 maxExtra;
-    if (pEntity && pEntity->GetIsTypePed() && PortVfxGetFragLighting() && !PortRenderStereoActive())
-        maxExtra = 1;
-    else if (CGame::currArea != AREA_MAIN_MAP)
+    if (CGame::currArea != AREA_MAIN_MAP)
         maxExtra = NUM_EXTRA_DIRECTIONALS;
+    else if (pEntity && pEntity->GetIsTypePed() && PortVfxGetFragLighting() && !PortRenderStereoActive())
+        maxExtra = directLit ? 1 : 2;
     else
         maxExtra = 2;
 
@@ -244,8 +247,7 @@ float CPointLights::GenerateLightsAffectingObject(const CVector *pCoors, float *
         }
     }
 
-    if (numBest > 0)
-        PortSetExtraDirectionalLights(best, numBest);
+    PortSetExtraDirectionalLights(best, numBest);
 
     return LightMult;
 #else
@@ -448,6 +450,18 @@ void CPointLights::RenderFogEffect()
     const CVector camForward = TheCamera.GetForward();
     const float dirFogRot = (timeMs & 8191) * (6.28f / 8192.0f);
     float fogFrameScreens = 0.0f;
+    // Reuse directional fog ground samples within one frame without polluting static streetlamp cache.
+    struct DirFogGroundSample
+    {
+        int32 x;
+        int32 y;
+        float startZ;
+        float groundZ;
+        bool hit;
+    };
+    DirFogGroundSample dirGroundCache[16];
+    int32 dirGroundCount = 0;
+    int32 dirGroundNext = 0;
 #endif
 
     for (int32 Light = 0; Light < NumLights; Light++)
@@ -477,7 +491,8 @@ void CPointLights::RenderFogEffect()
 #ifdef PLATFORM_3DS
                     const CVector &lightCoors = aLights[Light].Coors;
                     const CVector &lightDir = aLights[Light].Dir;
-                    const float maxDirCamDist = POINTLIGHT_FOG_CAMERA_DIST + POINTLIGHT_DIRECTIONAL_FOG_LENGTH;
+                    // Match AddLight's 35-meter headlight fade distance to prevent premature fog pop-out.
+                    const float maxDirCamDist = 35.0f + POINTLIGHT_DIRECTIONAL_FOG_LENGTH;
                     const float lightCamDx = lightCoors.x - camPos.x;
                     const float lightCamDy = lightCoors.y - camPos.y;
                     if (lightCamDx * lightCamDx + lightCamDy * lightCamDy > maxDirCamDist * maxDirCamDist)
@@ -515,8 +530,7 @@ void CPointLights::RenderFogEffect()
                     MinY -= 5.0f;
                     MaxY += 5.0f;
 
-                    // Snap raycast start height to a 2-meter grid so paired headlights reuse cached ground Z.
-                    const float snappedZ = CMaths::Floor(lightCoors.z * 0.5f) * 2.0f + 10.0f;
+                    const float rayStartZ = lightCoors.z + 10.0f;
                     const float invDirFogLength = 1.0f / POINTLIGHT_DIRECTIONAL_FOG_LENGTH;
                     const float dirFogIntensityScale = OurFoggyness * 50.0f;
 
@@ -552,9 +566,40 @@ void CPointLights::RenderFogEffect()
                                 if (relXYDot > 0.0f && relXYDot < POINTLIGHT_DIRECTIONAL_FOG_LENGTH &&
                                     relXYSqr - relXYDot * relXYDot < 25.0f)
                                 {
-                                    float groundZ;
-                                    if (ProcessVerticalLineUsingCache(CVector((float)LoopX, (float)LoopY, snappedZ),
-                                                                      &groundZ))
+                                    float groundZ = 0.0f;
+                                    bool groundHit = false;
+                                    bool foundCached = false;
+                                    for (int32 c = 0; c < dirGroundCount; c++)
+                                    {
+                                        if (dirGroundCache[c].x == LoopX && dirGroundCache[c].y == LoopY &&
+                                            CMaths::Abs(dirGroundCache[c].startZ - rayStartZ) < 0.5f)
+                                        {
+                                            groundZ = dirGroundCache[c].groundZ;
+                                            groundHit = dirGroundCache[c].hit;
+                                            foundCached = true;
+                                            break;
+                                        }
+                                    }
+                                    if (!foundCached)
+                                    {
+                                        CColPoint dirColPoint;
+                                        CEntity *dirHitEntity;
+                                        groundHit = CWorld::ProcessVerticalLine(
+                                            CVector((float)LoopX, (float)LoopY, rayStartZ),
+                                            rayStartZ - POINTLIGHT_GROUND_TEST_DEPTH, dirColPoint, dirHitEntity, true,
+                                            false, false, false, true, false, NULL);
+                                        if (groundHit)
+                                            groundZ = dirColPoint.GetPosition().z;
+                                        dirGroundCache[dirGroundNext].x = LoopX;
+                                        dirGroundCache[dirGroundNext].y = LoopY;
+                                        dirGroundCache[dirGroundNext].startZ = rayStartZ;
+                                        dirGroundCache[dirGroundNext].groundZ = groundZ;
+                                        dirGroundCache[dirGroundNext].hit = groundHit;
+                                        dirGroundNext = (dirGroundNext + 1) & 15;
+                                        if (dirGroundCount < 16)
+                                            dirGroundCount++;
+                                    }
+                                    if (groundHit)
                                     {
                                         const float sampleZ = groundZ + 1.3f;
                                         RelZ = sampleZ - lightCoors.z;

@@ -152,7 +152,8 @@ static inline bool PortIsShadowVisible(const CVector &coors, float forwardX, flo
     const float diffSq = diffX * diffX + diffY * diffY;
     const float horizSq = sumSq > diffSq ? sumSq : diffSq;
     const float halfDepth = shadowDepth > 0.0f ? shadowDepth * 0.5f : 0.0f;
-    const float radius = CMaths::Sqrt(horizSq + halfDepth * halfDepth) + 0.5f;
+    // Include extra vertical margin so uphill ground slopes remain inside the culling sphere.
+    const float radius = CMaths::Sqrt(horizSq + halfDepth * halfDepth) + 2.5f;
     const CVector center(coors.x, coors.y, coors.z - halfDepth);
     return TheCamera.IsSphereVisible(center, radius);
 }
@@ -557,11 +558,19 @@ void CShadows::StoreShadowForVehicle(CVehicle *pVehicle, VEH_SHD_TYPE VehicleSha
         if (bDrawShadow)
         {
 #ifdef PLATFORM_3DS
-            // Skip off-screen ambient car and bike shadows before building their geometry.
+            // Size the vehicle pre-cull sphere from collision bounds so long trucks never clip.
             if ((VehicleShadowType == VEHICLE_SHADOW_CAR || VehicleShadowType == VEHICLE_SHADOW_BIKE) &&
-                !pVehicle->m_nVehicleFlags.bIsRCVehicle && pVehicle != FindPlayerVehicle() &&
-                !TheCamera.IsSphereVisible(ShadowPos, 4.5f))
-                return;
+                !pVehicle->m_nVehicleFlags.bIsRCVehicle && pVehicle != FindPlayerVehicle())
+            {
+                const CColModel &vehCol = pVehicle->GetColModel();
+                const float halfLen = (vehCol.GetBoundBoxMax().y - vehCol.GetBoundBoxMin().y) * 0.5f;
+                const float halfWid = (vehCol.GetBoundBoxMax().x - vehCol.GetBoundBoxMin().x) * 0.5f;
+                float cullRadius = CMaths::Sqrt(halfLen * halfLen + halfWid * halfWid) + 2.5f;
+                if (cullRadius < 7.5f)
+                    cullRadius = 7.5f;
+                if (!TheCamera.IsSphereVisible(ShadowPos, cullRadius))
+                    return;
+            }
 #endif
             const float Dist = CMaths::Sqrt(DistSqr);
 #ifdef PLATFORM_3DS
@@ -804,6 +813,18 @@ void CShadows::StoreCarLightShadow(CVehicle *pCar, s_native ID, RwTexture *pText
                 return;
 #endif
             float Dist = CMaths::Sqrt(DistSqr);
+#ifdef PLATFORM_3DS
+            const float fadeStart = maxCarLightDist * 0.75f;
+            if (!(Dist < fadeStart) && !bRenderAlways)
+            {
+                float Strength = 1.0f - (Dist - fadeStart) / (maxCarLightDist - fadeStart);
+                if (Strength < 0.0f)
+                    Strength = 0.0f;
+                Red = Red * Strength;
+                Green = Green * Strength;
+                Blue = Blue * Strength;
+            }
+#else
             if (!(Dist < 27.0f * 0.75f) && !bRenderAlways)
             {
                 float Strength = 1.0f - (Dist - 18.0f) * (1.0f / 9.0f);
@@ -811,6 +832,7 @@ void CShadows::StoreCarLightShadow(CVehicle *pCar, s_native ID, RwTexture *pText
                 Green = Green * Strength;
                 Blue = Blue * Strength;
             }
+#endif
 
             // A fix of PC's own frame-rate dependence (#4956, GTA_FIXES: the wiki's Fixes page). PC caches the light's
             // pool as a static shadow, kept until the car has gone 0.4 m from it, when the car moves less than that in
@@ -823,17 +845,15 @@ void CShadows::StoreCarLightShadow(CVehicle *pCar, s_native ID, RwTexture *pText
                 pCar->m_vecMoveSpeed.MagnitudeSqr() *
                     (SHADOW_MOVING_FRAME_TIME_STEP * SHADOW_MOVING_FRAME_TIME_STEP) >
                 (0.4f * 0.4f);
-            // Cache distant traffic headlights as static shadows to avoid re-clipping every frame.
-            if (isPlayerCar || (isMovingFast && Dist < 18.0f))
+            if (isPlayerCar || isMovingFast)
             {
                 StoreShadowToBeRendered(SHAD_TYPE_ADDITIVE, pTexture, pShadowPos, ForwardX, ForwardY, SideX, SideY,
                                         128, Red, Green, Blue, 6.0f, false, 1.0f, NULL, isPlayerCar);
             }
             else
             {
-                const float margin = (!isPlayerCar && Dist >= 18.0f) ? 0.6f : 0.4f;
                 StoreStaticShadow((u_native)pCar + ID, SHAD_TYPE_ADDITIVE, pTexture, pShadowPos, ForwardX, ForwardY,
-                                  SideX, SideY, 128, Red, Green, Blue, 6.0f, 1.0f, 0.0f, false, margin);
+                                  SideX, SideY, 128, Red, Green, Blue, 6.0f, 1.0f, 0.0f, false, 0.4f);
             }
 #else
             if (pCar->m_vecMoveSpeed.Magnitude() * SHADOW_MOVING_FRAME_TIME_STEP > 0.4f || pCar == FindPlayerVehicle())
@@ -1132,11 +1152,14 @@ void CShadows::RenderStoredShadows()
         asShadowsStored[ShadowNum].bRendered = false;
 
 #ifdef PLATFORM_3DS
-    // Tighten stored shadow draw range in stereo to cut dual-eye ground overdraw.
+    // Tighten stored shadow range in stereo with a smooth fade to avoid hard pop-out.
     const bool stereoActive = PortRenderStereoActive();
     const CVector stereoCamPos = TheCamera.GetPosition();
     const float stereoMaxDist = STATIC_SHADOW_DEFAULT_DRAW_DIST * 0.75f;
     const float stereoMaxDistSqr = stereoMaxDist * stereoMaxDist;
+    const float stereoFadeStart = stereoMaxDist * 0.75f;
+    const float stereoFadeStartSqr = stereoFadeStart * stereoFadeStart;
+    const float stereoInvFadeSpan = 1.0f / (stereoMaxDist - stereoFadeStart);
 #endif
 
     for (int32 ShadowNum = 0; ShadowNum < ShadowsStoredToBeRendered; ShadowNum++)
@@ -1223,6 +1246,37 @@ void CShadows::RenderStoredShadows()
                     CWorld::AdvanceCurrentScanCode();
 
                     CStoredShadow *pShadow = &asShadowsStored[RenderShadowNum];
+#ifdef PLATFORM_3DS
+                    Int16 shadBrightness = pShadow->Brightness;
+                    UInt8 shadRed = pShadow->Red;
+                    UInt8 shadGreen = pShadow->Green;
+                    UInt8 shadBlue = pShadow->Blue;
+                    if (stereoActive && !pShadow->OnWater && !pShadow->bIsPlayer &&
+                        pShadow->pTex != gpShadowHeliTex && pShadow->pTex != gpShadowBaronTex)
+                    {
+                        const float sdx = pShadow->Coors.x - stereoCamPos.x;
+                        const float sdy = pShadow->Coors.y - stereoCamPos.y;
+                        const float sDistSqr = sdx * sdx + sdy * sdy;
+                        if (sDistSqr > stereoFadeStartSqr)
+                        {
+                            float sFade = 1.0f - (CMaths::Sqrt(sDistSqr) - stereoFadeStart) * stereoInvFadeSpan;
+                            if (sFade < 0.0f)
+                                sFade = 0.0f;
+                            shadBrightness = (Int16)(shadBrightness * sFade);
+                            if (pShadow->Type == SHAD_TYPE_ADDITIVE || pShadow->Type == SHAD_TYPE_MASKCOLOR)
+                            {
+                                shadRed = (UInt8)(shadRed * sFade);
+                                shadGreen = (UInt8)(shadGreen * sFade);
+                                shadBlue = (UInt8)(shadBlue * sFade);
+                            }
+                        }
+                    }
+#else
+                    const Int16 shadBrightness = pShadow->Brightness;
+                    const UInt8 shadRed = pShadow->Red;
+                    const UInt8 shadGreen = pShadow->Green;
+                    const UInt8 shadBlue = pShadow->Blue;
+#endif
 
                     for (int32 LoopY = nBottom; LoopY <= nTop; LoopY++)
                     {
@@ -1233,8 +1287,8 @@ void CShadows::RenderStoredShadows()
                             {
                                 CastRealTimeShadowSectorList(sector.GetOverlapBuildingPtrList(), XMin, YMin, XMax, YMax,
                                                              &ShadowPos, pShadow->ForwardX, pShadow->ForwardY,
-                                                             pShadow->SideX, pShadow->SideY, pShadow->Brightness,
-                                                             pShadow->Red, pShadow->Green, pShadow->Blue,
+                                                             pShadow->SideX, pShadow->SideY, shadBrightness,
+                                                             shadRed, shadGreen, shadBlue,
                                                              pShadow->ShadowDepth, pShadow->TextureScale, NULL,
                                                              pShadow->pRealTimeShadow, &lightingMult);
                             }
@@ -1242,8 +1296,8 @@ void CShadows::RenderStoredShadows()
                             {
                                 CastPlayerShadowSectorList(sector.GetOverlapBuildingPtrList(), XMin, YMin, XMax, YMax,
                                                            &ShadowPos, pShadow->ForwardX, pShadow->ForwardY,
-                                                           pShadow->SideX, pShadow->SideY, pShadow->Brightness,
-                                                           pShadow->Red, pShadow->Green, pShadow->Blue,
+                                                           pShadow->SideX, pShadow->SideY, shadBrightness,
+                                                           shadRed, shadGreen, shadBlue,
                                                            pShadow->ShadowDepth, pShadow->TextureScale, NULL,
                                                            &lightingMult, asShadowsStored[ShadowNum].Type);
                             }
@@ -1251,8 +1305,8 @@ void CShadows::RenderStoredShadows()
                             {
                                 CastShadowSectorList(sector.GetOverlapBuildingPtrList(), XMin, YMin, XMax, YMax,
                                                      &ShadowPos, pShadow->ForwardX, pShadow->ForwardY, pShadow->SideX,
-                                                     pShadow->SideY, pShadow->Brightness, pShadow->Red,
-                                                     pShadow->Green, pShadow->Blue, pShadow->ShadowDepth,
+                                                     pShadow->SideY, shadBrightness, shadRed,
+                                                     shadGreen, shadBlue, pShadow->ShadowDepth,
                                                      pShadow->TextureScale, NULL, &lightingMult,
                                                      asShadowsStored[ShadowNum].Type);
                             }
@@ -1355,12 +1409,15 @@ void CShadows::RenderStaticShadows()
         aStaticShadows[ShadowNum].bRendered = false;
 
 #ifdef PLATFORM_3DS
-    // Tighten static shadow draw range in stereo to cut dual-eye ground overdraw.
+    // Tighten static shadow range in stereo with a smooth fade to avoid hard pop-out.
     const bool shadowsEnabled = PortVfxGetShadows();
     const bool stereoActive = PortRenderStereoActive();
     const CVector stereoCamPos = TheCamera.GetPosition();
     const float stereoMaxDist = STATIC_SHADOW_DEFAULT_DRAW_DIST * 0.75f;
     const float stereoMaxDistSqr = stereoMaxDist * stereoMaxDist;
+    const float stereoFadeStart = stereoMaxDist * 0.75f;
+    const float stereoFadeStartSqr = stereoFadeStart * stereoFadeStart;
+    const float stereoInvFadeSpan = 1.0f / (stereoMaxDist - stereoFadeStart);
 #endif
 
     for (int32 ShadowNum = 0; ShadowNum < MAX_STATIC_SHADOWS; ShadowNum++)
@@ -1436,7 +1493,29 @@ void CShadows::RenderStaticShadows()
                                            aStaticShadows[RenderShadowNum].lightingMult,
                                            aStaticShadows[RenderShadowNum].Red, aStaticShadows[RenderShadowNum].Green,
                                            aStaticShadows[RenderShadowNum].Blue, &colR, &colG, &colB);
-            const Int32 QuickAlpha = (Int32)(aStaticShadows[RenderShadowNum].Brightness * fogAlphaScale);
+            Int32 QuickAlpha = (Int32)(aStaticShadows[RenderShadowNum].Brightness * fogAlphaScale);
+#ifdef PLATFORM_3DS
+            if (stereoActive)
+            {
+                const float sdx = aStaticShadows[RenderShadowNum].Coors.x - stereoCamPos.x;
+                const float sdy = aStaticShadows[RenderShadowNum].Coors.y - stereoCamPos.y;
+                const float sDistSqr = sdx * sdx + sdy * sdy;
+                if (sDistSqr > stereoFadeStartSqr)
+                {
+                    float sFade = 1.0f - (CMaths::Sqrt(sDistSqr) - stereoFadeStart) * stereoInvFadeSpan;
+                    if (sFade < 0.0f)
+                        sFade = 0.0f;
+                    QuickAlpha = (Int32)(QuickAlpha * sFade);
+                    if (aStaticShadows[RenderShadowNum].Type == SHAD_TYPE_ADDITIVE ||
+                        aStaticShadows[RenderShadowNum].Type == SHAD_TYPE_MASKCOLOR)
+                    {
+                        colR = (uint8)(colR * sFade);
+                        colG = (uint8)(colG * sFade);
+                        colB = (uint8)(colB * sFade);
+                    }
+                }
+            }
+#endif
 
             for (CPolyBunch *pCurrentBunch = aStaticShadows[RenderShadowNum].pFirstBunch; pCurrentBunch; pCurrentBunch = pCurrentBunch->pNext)
             {

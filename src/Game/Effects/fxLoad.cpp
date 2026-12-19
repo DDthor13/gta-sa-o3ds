@@ -14,24 +14,28 @@
 #include "fxUtils.h"
 
 #ifdef PLATFORM_3DS
-// Identify fire blueprints whose bright flame sub-emitters receive reserved fill budget.
-static bool IsFireFlameBlueprint(uint32 hashName)
+// Identify fire, explosion, and emissive blueprints whose bright sub-emitters receive reserved fill budget.
+static bool IsPriorityEmissiveBlueprint(uint32 hashName)
 {
+    static const int32 NUM_PRIORITY_BLUEPRINTS = 20;
     static bool hashesReady = false;
-    static uint32 fireHashes[8];
+    static uint32 priorityHashes[NUM_PRIORITY_BLUEPRINTS];
     if (!hashesReady)
     {
-        static const char *const fireNames[8] = {
-            "fire",     "fire_med", "fire_large",    "fire_car",
-            "fire_bike", "Flame",   "molotov_flame", "flamethrower",
+        static const char *const priorityNames[NUM_PRIORITY_BLUEPRINTS] = {
+            "fire",           "fire_med",       "fire_large",         "fire_car",
+            "fire_bike",      "Flame",          "molotov_flame",      "flamethrower",
+            "explosion_large", "explosion_medium", "explosion_small", "explosion_tiny",
+            "explosion_molotov", "explosion_fuel_car", "gunflash",    "tank_fire",
+            "nitro",          "jetpack",        "jetthrust",          "camflash",
         };
-        for (int32 i = 0; i < 8; i++)
-            fireHashes[i] = CKeyGen::GetUppercaseKey(fireNames[i]);
+        for (int32 i = 0; i < NUM_PRIORITY_BLUEPRINTS; i++)
+            priorityHashes[i] = CKeyGen::GetUppercaseKey(priorityNames[i]);
         hashesReady = true;
     }
-    for (int32 i = 0; i < 8; i++)
+    for (int32 i = 0; i < NUM_PRIORITY_BLUEPRINTS; i++)
     {
-        if (hashName == fireHashes[i])
+        if (hashName == priorityHashes[i])
             return true;
     }
     return false;
@@ -109,7 +113,7 @@ bool8 FxSystemBP_c::Load(char *filename, s_native fileId, int32 version)
 
     FxName32_t textureInfo[FX_MAX_PRIMS][FX_NUM_PRIM_TEXTURES];
 #ifdef PLATFORM_3DS
-    const bool isFireBlueprint = IsFireFlameBlueprint(m_hashName);
+    const bool isPriorityEmissive = IsPriorityEmissiveBlueprint(m_hashName);
 #endif
 
     for (int32 i = 0; i < m_numFxPrimBPs; i++)
@@ -132,11 +136,11 @@ bool8 FxSystemBP_c::Load(char *filename, s_native fileId, int32 version)
                 ((FxEmitterBP_c *)m_fxPrimBPPtrs[i])->IsFxInfoPresent(FX_INFO_HEATHAZE_DATA);
 #ifdef PLATFORM_3DS
             FxEmitterBP_c *emitterBP = (FxEmitterBP_c *)m_fxPrimBPPtrs[i];
-            // Tag bright flame sub-emitters while excluding smoke and heat-haze sub-emitters.
+            // Tag bright flame and explosion sub-emitters while excluding smoke and heat-haze layers.
             emitterBP->m_isFlamePriority =
-                isFireBlueprint && !emitterBP->m_hasHeatHazeFxInfo &&
+                isPriorityEmissive && !emitterBP->m_hasHeatHazeFxInfo &&
                 (emitterBP->IsFxInfoPresent(FX_INFO_SELFLIT_DATA) ||
-                 (emitterBP->m_srcBlendId == 4 && emitterBP->m_dstBlendId == 1));
+                 (emitterBP->m_alphaOn && emitterBP->m_srcBlendId == 4 && emitterBP->m_dstBlendId == 1));
 #endif
         }
     }

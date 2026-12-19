@@ -44,6 +44,7 @@ static inline PortPostColourFilterParams PortPostComputeColourFilter(unsigned ch
                                                                      unsigned char b2, unsigned char a2,
                                                                      bool stereoActive)
 {
+    (void)stereoActive;
     PortPostColourFilterParams out;
     int pr1 = ((int)r1 * (int)a1) / 255;
     int pg1 = ((int)g1 * (int)a1) / 255;
@@ -66,8 +67,7 @@ static inline PortPostColourFilterParams PortPostComputeColourFilter(unsigned ch
     out.tintB = (unsigned char)(sumB > 255 ? 255 : sumB);
     out.tintA = (unsigned char)(((int)a1 + (int)a2) / 32);
 
-    out.drawLift = (out.liftR || out.liftG || out.liftB) &&
-                   (!stereoActive || out.liftR >= 12 || out.liftG >= 12 || out.liftB >= 12);
+    out.drawLift = (out.liftR || out.liftG || out.liftB) != 0;
     out.drawTint = out.tintA != 0 && (out.tintR || out.tintG || out.tintB);
     return out;
 }
