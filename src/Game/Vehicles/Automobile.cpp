@@ -7505,11 +7505,12 @@ void CAutomobile::TankControl()
             }
             else
             {
-                GunOrientation +=
-                    -TANK_ROTATE_RATE * CTimer::GetTimeStep() * pPad->GetCarGunLeftRight() / PAD_STICK_RANGE;
-                GunElevation += TANK_ELEVATE_RATE * CTimer::GetTimeStep() *
-                                pPad->GetCarGunUpDown() / PAD_STICK_RANGE;
 #ifdef PLATFORM_3DS
+                const float cstickSens = Port3dsCStickCameraScale();
+                GunOrientation += -TANK_ROTATE_RATE * CTimer::GetTimeStep() * pPad->GetCarGunLeftRight() /
+                                  PAD_STICK_RANGE * cstickSens;
+                GunElevation +=
+                    TANK_ELEVATE_RATE * CTimer::GetTimeStep() * pPad->GetCarGunUpDown() / PAD_STICK_RANGE * cstickSens;
                 if (!CPad::GetPad(0)->DisablePlayerControls && !pPad->DisablePlayerControls)
                 {
                     float gyroYaw = 0.0f;
@@ -7520,6 +7521,11 @@ void CAutomobile::TankControl()
                         GunElevation += gyroPitch;
                     }
                 }
+#else
+                GunOrientation +=
+                    -TANK_ROTATE_RATE * CTimer::GetTimeStep() * pPad->GetCarGunLeftRight() / PAD_STICK_RANGE;
+                GunElevation += TANK_ELEVATE_RATE * CTimer::GetTimeStep() *
+                                pPad->GetCarGunUpDown() / PAD_STICK_RANGE;
 #endif
             }
 

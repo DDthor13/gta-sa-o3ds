@@ -704,6 +704,7 @@ int32 GetCStickSensitivity()
         else
             value = PORT_3DS_CSTICK_SENS_DEFAULT;
         gChosenCStickSensitivity = value;
+        Port3dsSetCStickCameraSensitivity(gChosenCStickSensitivity);
     }
     return gChosenCStickSensitivity;
 }
@@ -715,6 +716,7 @@ void SetCStickSensitivity(int32 pct)
     char value[16];
     sprintf(value, "%d", (int)clamped);
     WriteRegistryString("CStickSensitivity", value);
+    Port3dsSetCStickCameraSensitivity(clamped);
 }
 
 int32 GetCStickDeadzone()
@@ -932,7 +934,7 @@ void PortFrontendOnLoadSettings(CMenuManager *menu)
     GetTop2DMode();
     GetBottomBrightness();
     GetCirclePadSensitivity();
-    GetCStickSensitivity();
+    Port3dsSetCStickCameraSensitivity(GetCStickSensitivity());
     GetCStickDeadzone();
     GetStickCurve();
     PortGyroSetMode(GetGyroAimMode());

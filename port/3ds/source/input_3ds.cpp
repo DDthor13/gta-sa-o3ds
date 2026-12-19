@@ -58,6 +58,8 @@ const unsigned SELECT_CHORD_PARTNERS = PORT3DS_BUTTON_L | PORT3DS_BUTTON_R | POR
                                        PORT3DS_BUTTON_DPAD_DOWN | PORT3DS_BUTTON_DPAD_RIGHT |
                                        PORT3DS_BUTTON_DPAD_LEFT;
 
+int g_cstickCameraSensPct = PORT_3DS_CSTICK_SENS_DEFAULT;
+
 }  // namespace
 
 int Port3dsClampCStickSensitivity(int pct)
@@ -93,6 +95,31 @@ int16_t Port3dsScaleLookAxis(int16_t stick, int16_t maxOutput)
     else if (rounded < -maxOutput)
         rounded = -maxOutput;
     return (int16_t)rounded;
+}
+
+void Port3dsSetCStickCameraSensitivity(int pct)
+{
+    g_cstickCameraSensPct = Port3dsClampCStickSensitivity(pct);
+}
+
+int Port3dsGetCStickCameraSensitivity()
+{
+    return g_cstickCameraSensPct;
+}
+
+float Port3dsCStickCameraScaleForPercent(int pct)
+{
+    return (float)Port3dsClampCStickSensitivity(pct) / 100.0f;
+}
+
+float Port3dsCStickCameraScale()
+{
+    return Port3dsCStickCameraScaleForPercent(g_cstickCameraSensPct);
+}
+
+float Port3dsScaleCameraSpeedCap(float baseCap, float scale)
+{
+    return (scale > 1.0f) ? (baseCap * scale) : baseCap;
 }
 
 void Port3dsMapStick(int16_t rawX, int16_t rawY, const Port3dsStickConfig &cfg, int32_t *outX, int32_t *outY)

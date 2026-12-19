@@ -99,6 +99,12 @@ int Port3dsClampCStickDeadzone(int pct);
 int Port3dsClampStickCurve(int mode);
 // Scale a continuous [-128, 128] stick axis smoothly into camera look output range.
 int16_t Port3dsScaleLookAxis(int16_t stick, int16_t maxOutput);
+// Store and query the active C-Stick camera rotation sensitivity scale.
+void Port3dsSetCStickCameraSensitivity(int pct);
+int Port3dsGetCStickCameraSensitivity();
+float Port3dsCStickCameraScaleForPercent(int pct);
+float Port3dsCStickCameraScale();
+float Port3dsScaleCameraSpeedCap(float baseCap, float scale);
 // Map raw stick axes with radial deadzone, response curve, and sensitivity into pad range.
 void Port3dsMapStick(int16_t rawX, int16_t rawY, const Port3dsStickConfig &cfg, int32_t *outX, int32_t *outY);
 // Map raw C-Stick axes with radial deadzone and sensitivity scaling into pad range.

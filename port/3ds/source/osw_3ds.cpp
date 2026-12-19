@@ -860,8 +860,10 @@ int CapturePad(unsigned int padID)
     Port3dsInputState input = nativeInput;
     bool skipPress = false;
     PortTestHarnessApplyInput(&input, &skipPress);
+    // Apply C-Stick sensitivity to camera rates while keeping pad axes full-range.
+    Port3dsSetCStickCameraSensitivity(GetCStickSensitivity());
     Port3dsCStickConfig cstickCfg;
-    cstickCfg.sensitivityPct = GetCStickSensitivity();
+    cstickCfg.sensitivityPct = PORT_3DS_CSTICK_SENS_DEFAULT;
     cstickCfg.deadzonePct = GetCStickDeadzone();
     const int stickCurve = GetStickCurve();
     // Keep menu stick navigation linear at full sensitivity regardless of gameplay tuning.

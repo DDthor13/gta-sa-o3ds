@@ -627,6 +627,111 @@ static void CheckCStickMapInputAndSpecialStick()
     CHECK(Port3dsScaleLookAxis(-128, 78) == -78);
 }
 
+static bool FloatNear(float a, float b, float eps = 1e-5f)
+{
+    float diff = a - b;
+    return (diff < 0.0f ? -diff : diff) <= eps;
+}
+
+static void CheckCStickCameraSensitivity()
+{
+    // Verify default state and clamping across the supported sensitivity percentage bounds.
+    CHECK(Port3dsGetCStickCameraSensitivity() == PORT_3DS_CSTICK_SENS_DEFAULT);
+    CHECK(FloatNear(Port3dsCStickCameraScale(), 1.0f));
+    CHECK(FloatNear(Port3dsCStickCameraScaleForPercent(-100), 0.25f));
+    CHECK(FloatNear(Port3dsCStickCameraScaleForPercent(0), 0.25f));
+    CHECK(FloatNear(Port3dsCStickCameraScaleForPercent(24), 0.25f));
+    CHECK(FloatNear(Port3dsCStickCameraScaleForPercent(25), 0.25f));
+    CHECK(FloatNear(Port3dsCStickCameraScaleForPercent(50), 0.5f));
+    CHECK(FloatNear(Port3dsCStickCameraScaleForPercent(100), 1.0f));
+    CHECK(FloatNear(Port3dsCStickCameraScaleForPercent(150), 1.5f));
+    CHECK(FloatNear(Port3dsCStickCameraScaleForPercent(200), 2.0f));
+    CHECK(FloatNear(Port3dsCStickCameraScaleForPercent(201), 2.0f));
+    CHECK(FloatNear(Port3dsCStickCameraScaleForPercent(500), 2.0f));
+
+    Port3dsSetCStickCameraSensitivity(10);
+    CHECK(Port3dsGetCStickCameraSensitivity() == PORT_3DS_CSTICK_SENS_MIN);
+    CHECK(FloatNear(Port3dsCStickCameraScale(), 0.25f));
+    Port3dsSetCStickCameraSensitivity(500);
+    CHECK(Port3dsGetCStickCameraSensitivity() == PORT_3DS_CSTICK_SENS_MAX);
+    CHECK(FloatNear(Port3dsCStickCameraScale(), 2.0f));
+
+    // Confirm full-throw pad axes stay unclipped while camera rates scale cleanly.
+    const int pcts[] = {25, 50, 100, 150, 200};
+    const float expectedScales[] = {0.25f, 0.5f, 1.0f, 1.5f, 2.0f};
+    const Port3dsCStickConfig padCStick = {PORT_3DS_CSTICK_SENS_DEFAULT, PORT_3DS_CSTICK_DEADZONE_DEFAULT};
+    const float pedBaseBeta = 0.007f * 0.007f * 128.0f * 128.0f * ((70.0f / 80.0f) * 0.0714285746f);
+    for (int i = 0; i < 5; i++) {
+        Port3dsSetCStickCameraSensitivity(pcts[i]);
+        CHECK(Port3dsGetCStickCameraSensitivity() == pcts[i]);
+        const float scale = Port3dsCStickCameraScale();
+        CHECK(FloatNear(scale, expectedScales[i]));
+
+        Port3dsMappedState mapped;
+        Port3dsInputState fullRight = {0, 0, 0, 156, 0};
+        Port3dsMapInput(fullRight, &mapped, NULL, &padCStick, NULL, PORT_3DS_STICK_CURVE_SMOOTH);
+        CHECK(mapped.rightX == 2000 && mapped.rightY == 0);
+        const float padRightX = mapped.rightX * 0.0005f * 128.0f;
+        CHECK(FloatNear(padRightX, 128.0f));
+
+        Port3dsInputState fullLeft = {0, 0, 0, -156, 0};
+        Port3dsMapInput(fullLeft, &mapped, NULL, &padCStick, NULL, PORT_3DS_STICK_CURVE_SMOOTH);
+        CHECK(mapped.rightX == -2000 && mapped.rightY == 0);
+        CHECK(FloatNear(mapped.rightX * 0.0005f * 128.0f, -128.0f));
+
+        Port3dsInputState fullUp = {0, 0, 0, 0, 156};
+        Port3dsMapInput(fullUp, &mapped, NULL, &padCStick, NULL, PORT_3DS_STICK_CURVE_SMOOTH);
+        CHECK(mapped.rightX == 0 && mapped.rightY == -2000);
+        CHECK(FloatNear(mapped.rightY * 0.0005f * 128.0f, -128.0f));
+
+        Port3dsInputState fullDown = {0, 0, 0, 0, -156};
+        Port3dsMapInput(fullDown, &mapped, NULL, &padCStick, NULL, PORT_3DS_STICK_CURVE_SMOOTH);
+        CHECK(mapped.rightX == 0 && mapped.rightY == 2000);
+        CHECK(FloatNear(mapped.rightY * 0.0005f * 128.0f, 128.0f));
+
+        const float scaledBeta = pedBaseBeta * scale;
+        CHECK(FloatNear(scaledBeta / pedBaseBeta, expectedScales[i]));
+        CHECK(scaledBeta <= Port3dsScaleCameraSpeedCap(0.1f, scale));
+    }
+
+    // Preserve radial deadzone and stick curves regardless of camera sensitivity.
+    Port3dsSetCStickCameraSensitivity(200);
+    Port3dsMappedState dzIn;
+    Port3dsInputState driftInput = {0, 0, 0, 23, 0};
+    Port3dsMapInput(driftInput, &dzIn, NULL, &padCStick, NULL, PORT_3DS_STICK_CURVE_SMOOTH);
+    CHECK(dzIn.rightX == 0 && dzIn.rightY == 0);
+
+    Port3dsMappedState edgeIn;
+    Port3dsInputState edgeInput = {0, 0, 0, 24, 0};
+    Port3dsMapInput(edgeInput, &edgeIn, NULL, &padCStick, NULL, PORT_3DS_STICK_CURVE_LINEAR);
+    CHECK(edgeIn.rightX > 0 && edgeIn.rightX < 25 && edgeIn.rightY == 0);
+
+    Port3dsMappedState linOut, smoothOut, fineOut, smoothLowSens;
+    Port3dsInputState midInput = {0, 0, 0, 87, 0};
+    Port3dsMapInput(midInput, &linOut, NULL, &padCStick, NULL, PORT_3DS_STICK_CURVE_LINEAR);
+    Port3dsMapInput(midInput, &smoothOut, NULL, &padCStick, NULL, PORT_3DS_STICK_CURVE_SMOOTH);
+    Port3dsMapInput(midInput, &fineOut, NULL, &padCStick, NULL, PORT_3DS_STICK_CURVE_FINE);
+    CHECK(fineOut.rightX > 0 && fineOut.rightX < smoothOut.rightX && smoothOut.rightX < linOut.rightX);
+
+    Port3dsSetCStickCameraSensitivity(25);
+    Port3dsMapInput(midInput, &smoothLowSens, NULL, &padCStick, NULL, PORT_3DS_STICK_CURVE_SMOOTH);
+    CHECK(smoothLowSens.rightX == smoothOut.rightX && smoothLowSens.rightY == smoothOut.rightY);
+
+    // Expand ped and vehicle speed caps above unity without shrinking below.
+    CHECK(FloatNear(Port3dsScaleCameraSpeedCap(0.1f, 0.25f), 0.1f));
+    CHECK(FloatNear(Port3dsScaleCameraSpeedCap(0.1f, 0.5f), 0.1f));
+    CHECK(FloatNear(Port3dsScaleCameraSpeedCap(0.1f, 1.0f), 0.1f));
+    CHECK(FloatNear(Port3dsScaleCameraSpeedCap(0.1f, 1.5f), 0.15f));
+    CHECK(FloatNear(Port3dsScaleCameraSpeedCap(0.1f, 2.0f), 0.2f));
+    CHECK(FloatNear(Port3dsScaleCameraSpeedCap(0.05f, 0.25f), 0.05f));
+    CHECK(FloatNear(Port3dsScaleCameraSpeedCap(0.05f, 0.5f), 0.05f));
+    CHECK(FloatNear(Port3dsScaleCameraSpeedCap(0.05f, 1.0f), 0.05f));
+    CHECK(FloatNear(Port3dsScaleCameraSpeedCap(0.05f, 1.5f), 0.075f));
+    CHECK(FloatNear(Port3dsScaleCameraSpeedCap(0.05f, 2.0f), 0.10f));
+
+    Port3dsSetCStickCameraSensitivity(PORT_3DS_CSTICK_SENS_DEFAULT);
+}
+
 int main()
 {
     CheckNeutral();
@@ -641,5 +746,6 @@ int main()
     CheckCStickAngleAndSign();
     CheckCStickSensitivity();
     CheckCStickMapInputAndSpecialStick();
+    CheckCStickCameraSensitivity();
     return failures ? 1 : 0;
 }
