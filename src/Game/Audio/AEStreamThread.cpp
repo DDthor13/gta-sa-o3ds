@@ -56,6 +56,40 @@ static volatile uint32_t s_streamPauseEpoch = 0;
 static volatile uint32_t s_streamPausedEpoch = 0;
 static volatile bool s_streamRunning = false;
 static HANDLE s_streamWakeSemaphore = NULL;
+static LightLock s_userTrackAccessLock;
+static volatile int s_userTrackLockReady = 0;
+static volatile int s_streamPhase2Active = 0;
+
+static void EnsureUserTrackAccessLock()
+{
+    if (!__atomic_load_n(&s_userTrackLockReady, __ATOMIC_ACQUIRE))
+    {
+        if (__atomic_exchange_n(&s_userTrackLockReady, 1, __ATOMIC_ACQ_REL) == 0)
+            LightLock_Init(&s_userTrackAccessLock);
+    }
+}
+
+namespace {
+class PortStreamPhase2Scope
+{
+    bool m_active;
+
+public:
+    PortStreamPhase2Scope() : m_active(true)
+    {
+        __atomic_add_fetch(&s_streamPhase2Active, 1, __ATOMIC_ACQ_REL);
+    }
+    void Release()
+    {
+        if (m_active)
+        {
+            m_active = false;
+            __atomic_sub_fetch(&s_streamPhase2Active, 1, __ATOMIC_ACQ_REL);
+        }
+    }
+    ~PortStreamPhase2Scope() { Release(); }
+};
+}
 #endif
 
 static bool LoadStreamActive(const bool *active)
@@ -163,6 +197,8 @@ bool CAEStreamThread::Initialise(CAEStreamingChannel *pStreamingChannel)
     __atomic_store_n(&s_streamPausedEpoch, 0u, __ATOMIC_RELEASE);
     __atomic_store_n(&s_streamRunning, false, __ATOMIC_RELEASE);
     __atomic_store_n(&s_streamWakeSemaphore, m_wakeSemaphore, __ATOMIC_RELEASE);
+    EnsureUserTrackAccessLock();
+    __atomic_store_n(&s_streamPhase2Active, 0, __ATOMIC_RELEASE);
 #endif
 
     m_pStreamingChannel = pStreamingChannel;
@@ -452,6 +488,9 @@ void CAEStreamThread::Service()
     LeaveCriticalSection(&m_mutex);
 
     // Phase 2: open decoders and pre-decode initial ring buffer off m_mutex.
+#ifdef PLATFORM_3DS
+    PortStreamPhase2Scope phase2Scope;
+#endif
 #if defined(PLATFORM_3DS) && defined(__3DS__)
     PortAudioStreamReadScope audioReadScope;
 #endif
@@ -566,6 +605,9 @@ void CAEStreamThread::Service()
 
 #if defined(PLATFORM_3DS) && defined(__3DS__)
     audioReadScope.Release();
+#endif
+#ifdef PLATFORM_3DS
+    phase2Scope.Release();
 #endif
 
     // Phase 3: verify request generation and publish prepared stream under m_mutex.
@@ -842,5 +884,32 @@ void PortStreamThreadResume()
         return;
     __atomic_store_n(&s_streamPauseRequested, false, __ATOMIC_RELEASE);
     LightEvent_Signal(&s_streamResumeEvent);
+}
+
+extern "C" void PortUserTrackStreamLock(void)
+{
+    EnsureUserTrackAccessLock();
+    LightLock_Lock(&s_userTrackAccessLock);
+}
+
+extern "C" void PortUserTrackStreamUnlock(void)
+{
+    LightLock_Unlock(&s_userTrackAccessLock);
+}
+
+extern "C" void PortWaitStreamIdle(void)
+{
+    const u64 startedMs = osGetTime();
+    // Drain any in-flight Phase 2 track open before mutating user-track metadata.
+    while (__atomic_load_n(&s_streamPhase2Active, __ATOMIC_ACQUIRE) > 0)
+    {
+        if (osGetTime() - startedMs >= 5000u)
+            break;
+#ifdef __3DS__
+        svcSleepThread(1000000LL);
+#else
+        Sleep(1);
+#endif
+    }
 }
 #endif

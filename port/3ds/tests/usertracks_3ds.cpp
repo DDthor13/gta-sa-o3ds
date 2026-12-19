@@ -13,6 +13,9 @@
 #include "Audio/AudioFileQT.h"
 #include "usertracks_scan_3ds.h"
 
+extern "C" void PortMp3ResetHostIoStats(void);
+extern "C" unsigned long long PortMp3GetHostBytesRead(void);
+
 namespace {
 
 int failures;
@@ -77,6 +80,34 @@ bool WriteSyntheticMp3(const std::string &path, int framesCount, bool mono, bool
     frame[3] = mono ? 0xC0 : 0x00;  // Mono vs stereo
     for (int i = 0; i < framesCount; i++)
         fwrite(frame, 1, sizeof(frame), f);
+    fclose(f);
+    return true;
+}
+
+// Build a synthetic VBR MPEG-1 Layer III file alternating 128 kbps and 192 kbps frames.
+bool WriteSyntheticVbrMp3(const std::string &path, int framesCount)
+{
+    FILE *f = fopen(path.c_str(), "wb");
+    if (!f)
+        return false;
+    unsigned char frame128[417];
+    unsigned char frame192[626];
+    memset(frame128, 0, sizeof(frame128));
+    memset(frame192, 0, sizeof(frame192));
+    frame128[0] = 0xFF;
+    frame128[1] = 0xFB;  // MPEG-1, Layer III, no CRC
+    frame128[2] = 0x90;  // 128 kbps, 44.1 kHz, no padding
+    frame128[3] = 0x00;  // Stereo
+    frame192[0] = 0xFF;
+    frame192[1] = 0xFB;  // MPEG-1, Layer III, no CRC
+    frame192[2] = 0xB0;  // 192 kbps, 44.1 kHz, no padding
+    frame192[3] = 0x00;  // Stereo
+    for (int i = 0; i < framesCount; i++) {
+        if ((i & 1) == 0)
+            fwrite(frame128, 1, sizeof(frame128), f);
+        else
+            fwrite(frame192, 1, sizeof(frame192), f);
+    }
     fclose(f);
     return true;
 }
@@ -229,12 +260,16 @@ void CheckMp3Decoder()
     const std::string id3Path = std::string(prefix) + "-id3.mp3";
     const std::string shortPath = std::string(prefix) + "-short.mp3";
     const std::string badPath = std::string(prefix) + "-bad.mp3";
+    const std::string largeCbrPath = std::string(prefix) + "-large-cbr.mp3";
+    const std::string vbrPath = std::string(prefix) + "-vbr.mp3";
 
     // 320 frames * 1152 / 44100 ~= 8359 ms; 120 frames ~= 3134 ms (< 7000 ms).
     CHECK(WriteSyntheticMp3(stereoPath, 320, false, false));
     CHECK(WriteSyntheticMp3(monoPath, 320, true, false));
     CHECK(WriteSyntheticMp3(id3Path, 320, false, true));
     CHECK(WriteSyntheticMp3(shortPath, 120, false, false));
+    CHECK(WriteSyntheticMp3(largeCbrPath, 2000, false, false));
+    CHECK(WriteSyntheticVbrMp3(vbrPath, 400));
     {
         FILE *f = fopen(badPath.c_str(), "wb");
         CHECK(f != NULL);
@@ -331,11 +366,55 @@ void CheckMp3Decoder()
         CHECK(wma.GetStreamID() == 7);
     }
 
+    // 6. Large CBR MP3 open and seek must avoid full-file multi-pass reads.
+    {
+        PortMp3ResetHostIoStats();
+        CAudioFileQT dec(DupPath(largeCbrPath), 48);
+        CHECK(dec.Initialise());
+        CHECK(dec.GetSampleRate() == 44100);
+        const long lenMs = dec.GetStreamLengthMs();
+        CHECK(lenMs >= 52000 && lenMs <= 52500);
+        CHECK(PortMp3GetHostBytesRead() < 64ull * 1024ull);
+
+        unsigned char buf[4096];
+        dec.SetCursor(26000);
+        const long midMs = dec.GetStreamPlayTimeMs();
+        CHECK(midMs >= 25800 && midMs <= 26200);
+        CHECK(dec.FillBuffer(buf, sizeof(buf)) == (long)sizeof(buf));
+        CHECK(PortMp3GetHostBytesRead() < 128ull * 1024ull);
+
+        dec.SetCursor(45000);
+        const long lateMs = dec.GetStreamPlayTimeMs();
+        CHECK(lateMs >= 44800 && lateMs <= 45200);
+        CHECK(dec.FillBuffer(buf, sizeof(buf)) == (long)sizeof(buf));
+        CHECK(PortMp3GetHostBytesRead() < 192ull * 1024ull);
+    }
+
+    // 7. VBR MP3 without Xing computes duration and seek table in one pass.
+    {
+        PortMp3ResetHostIoStats();
+        CAudioFileQT dec(DupPath(vbrPath), 49);
+        CHECK(dec.Initialise());
+        CHECK(dec.GetSampleRate() == 44100);
+        const long lenMs = dec.GetStreamLengthMs();
+        CHECK(lenMs >= 10350 && lenMs <= 10550);
+
+        unsigned char buf[4096];
+        dec.SetCursor(5000);
+        const long midMs = dec.GetStreamPlayTimeMs();
+        CHECK(midMs >= 4900 && midMs <= 5100);
+        CHECK(dec.FillBuffer(buf, sizeof(buf)) == (long)sizeof(buf));
+        const unsigned long long vbrBytes = 200ull * 417ull + 200ull * 626ull;
+        CHECK(PortMp3GetHostBytesRead() < 2ull * vbrBytes);
+    }
+
     unlink(stereoPath.c_str());
     unlink(monoPath.c_str());
     unlink(id3Path.c_str());
     unlink(shortPath.c_str());
     unlink(badPath.c_str());
+    unlink(largeCbrPath.c_str());
+    unlink(vbrPath.c_str());
 }
 
 void CheckWaveDecoder()
@@ -409,6 +488,88 @@ void CheckWaveDecoder()
 
         CAEWaveDecoder eightBitDec(new MemoryDataStream(BuildWav(1, 2, 44100, 8, 8000, false)));
         CHECK(!eightBitDec.Initialise());
+    }
+
+    // 4. Accept valid 0-byte JUNK chunks before fmt and before data.
+    {
+        std::vector<unsigned char> base = BuildWav(1, 2, 44100, 16, 8000, false);
+        std::vector<unsigned char> body;
+        AppendTag(body, "JUNK");
+        AppendLe32(body, 0u);
+        // Copy fmt chunk (bytes 12..35 of base) then insert a second 0-byte JUNK chunk.
+        body.insert(body.end(), base.begin() + 12, base.begin() + 36);
+        AppendTag(body, "JUNK");
+        AppendLe32(body, 0u);
+        body.insert(body.end(), base.begin() + 36, base.end());
+
+        std::vector<unsigned char> wav;
+        AppendTag(wav, "RIFF");
+        AppendLe32(wav, (uint32_t)(4 + body.size()));
+        AppendTag(wav, "WAVE");
+        wav.insert(wav.end(), body.begin(), body.end());
+
+        CAEWaveDecoder dec(new MemoryDataStream(wav));
+        CHECK(dec.Initialise());
+        CHECK(dec.GetSampleRate() == 44100);
+        CHECK(dec.GetStreamLengthMs() == 8000);
+        int16_t buf[4];
+        CHECK(dec.FillBuffer(buf, sizeof(buf)) == (long)sizeof(buf));
+        CHECK(buf[0] == -10000 && buf[1] == 10000);
+    }
+
+    // 5. Reject malformed 0x7FFFFFFF/0xFFFFFFFF chunk overflows and clamp 0xFFFFFFFF data size.
+    {
+        std::vector<unsigned char> base = BuildWav(1, 2, 44100, 16, 8000, false);
+
+        const uint32_t badSizes[2] = {0x7FFFFFFFu, 0xFFFFFFFFu};
+        for (int i = 0; i < 2; i++) {
+            std::vector<unsigned char> badBody;
+            AppendTag(badBody, "JUNK");
+            AppendLe32(badBody, badSizes[i]);
+            badBody.insert(badBody.end(), base.begin() + 12, base.end());
+
+            std::vector<unsigned char> badWav;
+            AppendTag(badWav, "RIFF");
+            AppendLe32(badWav, (uint32_t)(4 + badBody.size()));
+            AppendTag(badWav, "WAVE");
+            badWav.insert(badWav.end(), badBody.begin(), badBody.end());
+
+            CAEWaveDecoder badDec(new MemoryDataStream(badWav));
+            CHECK(!badDec.Initialise());
+        }
+
+        // Corrupt fmt chunk with 0x7FFFFFFF size must be rejected cleanly.
+        std::vector<unsigned char> badFmt = base;
+        badFmt[16] = 0xFF;
+        badFmt[17] = 0xFF;
+        badFmt[18] = 0xFF;
+        badFmt[19] = 0x7F;
+        CAEWaveDecoder badFmtDec(new MemoryDataStream(badFmt));
+        CHECK(!badFmtDec.Initialise());
+
+        // Streaming data chunk carrying 0xFFFFFFFF clamps to available PCM bytes cleanly.
+        std::vector<unsigned char> streamWav = base;
+        streamWav[40] = 0xFF;
+        streamWav[41] = 0xFF;
+        streamWav[42] = 0xFF;
+        streamWav[43] = 0xFF;
+        CAEWaveDecoder streamDec(new MemoryDataStream(streamWav));
+        CHECK(streamDec.Initialise());
+        CHECK(streamDec.GetStreamLengthMs() == 8000);
+    }
+
+    // 6. Reject sample rates above 65535 Hz so SetOriginalFrequency(UInt16) never wraps.
+    {
+        CAEWaveDecoder over65kDec(new MemoryDataStream(BuildWav(1, 2, 65536, 16, 8000, false)));
+        CHECK(!over65kDec.Initialise());
+
+        CAEWaveDecoder hiResDec(new MemoryDataStream(BuildWav(1, 2, 96000, 16, 8000, false)));
+        CHECK(!hiResDec.Initialise());
+
+        CAEWaveDecoder ok48kDec(new MemoryDataStream(BuildWav(1, 2, 48000, 16, 8000, false)));
+        CHECK(ok48kDec.Initialise());
+        CHECK(ok48kDec.GetSampleRate() == 48000);
+        CHECK(ok48kDec.GetStreamLengthMs() == 8000);
     }
 }
 

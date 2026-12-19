@@ -84,6 +84,7 @@ bool CAEWaveDecoder::Initialise()
     if (memcmp(riff, "RIFF", 4) != 0 || memcmp(riff + 8, "WAVE", 4) != 0)
         return false;
 
+    const uint64_t fileSizeU64 = (uint64_t)fileSize;
     bool foundFmt = false;
     bool foundData = false;
     for (int chunk = 0; chunk < 64; chunk++)
@@ -94,12 +95,17 @@ bool CAEWaveDecoder::Initialise()
         uint32_t chunkSize = (uint32_t)chunkHead[4] | ((uint32_t)chunkHead[5] << 8) | ((uint32_t)chunkHead[6] << 16) |
                              ((uint32_t)chunkHead[7] << 24);
         long payloadStart = m_pStream->GetCurrentPosition();
-        if (payloadStart < 0 || payloadStart > fileSize)
+        if (payloadStart < 0 || (uint64_t)payloadStart > fileSizeU64)
             break;
-        long paddedSize = (long)chunkSize + (long)(chunkSize & 1u);
+        const uint64_t payloadStartU64 = (uint64_t)payloadStart;
+        const uint64_t avail = fileSizeU64 - payloadStartU64;
+        // Use unsigned 64-bit math so malformed huge chunk sizes never wrap signed long.
+        const uint64_t paddedSize = (uint64_t)chunkSize + (uint64_t)(chunkSize & 1u);
 
-        if (memcmp(chunkHead, "fmt ", 4) == 0 && chunkSize >= 16)
+        if (memcmp(chunkHead, "fmt ", 4) == 0 && chunkSize >= 16u)
         {
+            if ((uint64_t)chunkSize > avail)
+                return false;
             unsigned char fmt[16];
             if (m_pStream->FillBuffer(fmt, sizeof(fmt)) != sizeof(fmt))
                 return false;
@@ -117,20 +123,23 @@ bool CAEWaveDecoder::Initialise()
         else if (memcmp(chunkHead, "data", 4) == 0)
         {
             m_dataOffset = payloadStart;
-            long avail = fileSize - payloadStart;
-            m_dataSize = (long)chunkSize < avail ? (long)chunkSize : avail;
+            const uint64_t clamped = (uint64_t)chunkSize < avail ? (uint64_t)chunkSize : avail;
+            m_dataSize = (long)clamped;
             foundData = true;
             if (foundFmt)
                 break;
         }
 
-        if (paddedSize <= 0 || payloadStart + paddedSize > fileSize)
+        if (paddedSize > avail)
             break;
-        m_pStream->Seek(payloadStart + paddedSize, FILE_BEGIN);
+        if (paddedSize > 0u)
+            m_pStream->Seek((long)(payloadStartU64 + paddedSize), FILE_BEGIN);
     }
 
+    // Reject sample rates above 65535 Hz so SetOriginalFrequency(UInt16) never wraps.
     if (!foundFmt || !foundData || m_header.wCompression != 1 || m_header.BitsPerSample != SUPPORTED_BITS_PER_SAMPLE ||
-        (m_header.wChnls != 1 && m_header.wChnls != SUPPORTED_CHANNELS) || m_header.dwSRate == 0 || m_dataSize <= 0)
+        (m_header.wChnls != 1 && m_header.wChnls != SUPPORTED_CHANNELS) || m_header.dwSRate == 0 ||
+        m_header.dwSRate > 65535u || m_dataSize <= 0)
         return false;
 
     long inputFrameBytes = (long)m_header.wChnls * BYTES_PER_SAMPLE;

@@ -41,6 +41,24 @@
 #include <string>
 #include "diag_hooks_3ds.h"
 #include "usertracks_scan_3ds.h"
+
+extern "C" void PortUserTrackStreamLock(void);
+extern "C" void PortUserTrackStreamUnlock(void);
+extern "C" void PortWaitStreamIdle(void);
+
+namespace {
+
+const size_t MAX_USER_TRACK_INDEX_BYTES = 2u * 1024u * 1024u;
+const size_t MAX_USER_TRACK_COUNT = 0xFFFFu;
+
+class PortUserTrackLockScope
+{
+public:
+    PortUserTrackLockScope() { PortUserTrackStreamLock(); }
+    ~PortUserTrackLockScope() { PortUserTrackStreamUnlock(); }
+};
+
+}  // namespace
 #endif
 
 // the file types InitializeUtrax knows by their extension, and how deep writeSaUtraxDat follows folders. Real names
@@ -158,6 +176,10 @@ static bool ReplaceScanFiles(bool whole)
 
     if (whole)
     {
+#ifdef PLATFORM_3DS
+        PortWaitStreamIdle();
+        PortUserTrackLockScope trackLock;
+#endif
         DeleteFileA(pTracks);
         bReplaced = MoveFileExA(pFilesTemp, pFiles, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) &&
                     MoveFileExA(pTracksTemp, pTracks, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
@@ -180,6 +202,10 @@ CUserTracksStuff::CUserTracksStuff()
     m_bTracksLoaded = false;
     m_bInitialised = false;
     m_nNumTracks = 0;
+#ifdef PLATFORM_3DS
+    m_ThreadID = 0;
+    m_hThread = NULL;
+#endif
     m_nScanState = USER_TRACKS_SCAN_IDLE;
 }
 
@@ -192,21 +218,35 @@ CUserTracksStuff::~CUserTracksStuff()
 // AudioEngine's Shutdown calls it
 void CUserTracksStuff::Func4f2fb0()
 {
+#ifdef PLATFORM_3DS
+    if (m_hThread)
+    {
+        gbStopScan = true;
+        if (WaitForSingleObject(m_hThread, USER_TRACKS_SCAN_STOP_WAIT) == WAIT_OBJECT_0)
+        {
+            CloseHandle(m_hThread);
+            m_hThread = NULL;
+        }
+    }
+    PortWaitStreamIdle();
+    {
+        PortUserTrackLockScope trackLock;
+        if (m_bTracksLoaded && m_pTrackInfo)
+            CMemoryMgr::Free(m_pTrackInfo);
+        m_pTrackInfo = NULL;
+        m_bTracksLoaded = false;
+        m_nNumTracks = 0;
+    }
+#else
     // the fix's (see gbStopScan): a scan still running stops at its next file, and the game waits for its thread
     if (m_nScanState == USER_TRACKS_SCAN_RUNNING)
     {
         gbStopScan = true;
         WaitForSingleObject(m_hThread, USER_TRACKS_SCAN_STOP_WAIT);
     }
-#ifdef PLATFORM_3DS
-    if (m_hThread)
-    {
-        CloseHandle(m_hThread);
-        m_hThread = NULL;
-    }
-#endif
     if (m_bTracksLoaded && m_pTrackInfo)
         CMemoryMgr::Free(m_pTrackInfo);
+#endif
     unloadWmvcore();
     unloadQuickTime();
 }
@@ -218,13 +258,17 @@ bool CUserTracksStuff::InitializeUtrax()
 {
     UserFilesFolder();  // taken here, on the game's thread, before the stream thread reads it (see above)
 #ifdef PLATFORM_3DS
-    // Release prior track metadata before rescanning so empty folders clear stale counts cleanly.
+    // Drain Phase 2 stream opens before freeing and reloading user-track metadata.
+    PortWaitStreamIdle();
+    PortUserTrackLockScope trackLock;
     if (m_pTrackInfo)
     {
         CMemoryMgr::Free(m_pTrackInfo);
         m_pTrackInfo = NULL;
     }
     m_nNumTracks = 0;
+    m_bTracksLoaded = false;
+    m_bInitialised = false;
 #endif
     m_bTracksLoaded = m_bInitialised = readSaUtraxDat();
     for (Int32 i = 0; i < NUM_USER_TRACK_TYPES; i++)
@@ -413,19 +457,23 @@ bool CUserTracksStuff::IsShortcutFile(const char *pName)
 void CUserTracksStuff::CancelScan()
 {
 #ifdef PLATFORM_3DS
-    // Stop the scan thread cooperatively so open SD handles close cleanly before returning.
-    if (m_nScanState == USER_TRACKS_SCAN_RUNNING)
-    {
-        gbStopScan = true;
-        WaitForSingleObject(m_hThread, USER_TRACKS_SCAN_STOP_WAIT);
-    }
+    // Keep stop flag and handle live if the worker misses the join timeout.
+    bool workerStopped = true;
     if (m_hThread)
     {
-        CloseHandle(m_hThread);
-        m_hThread = NULL;
+        gbStopScan = true;
+        workerStopped = (WaitForSingleObject(m_hThread, USER_TRACKS_SCAN_STOP_WAIT) == WAIT_OBJECT_0);
+        if (workerStopped)
+        {
+            CloseHandle(m_hThread);
+            m_hThread = NULL;
+        }
     }
-    gbStopScan = false;
-    m_nScanState = USER_TRACKS_SCAN_IDLE;
+    if (workerStopped)
+    {
+        gbStopScan = false;
+        m_nScanState = USER_TRACKS_SCAN_IDLE;
+    }
     return;
 #endif
     TerminateThread(m_hThread, 0);
@@ -454,8 +502,14 @@ void CUserTracksStuff::SetLastTrackID(Int32 TrackID)
 // a decoder for one of the tracks, or NULL
 CAEStreamingDecoder *CUserTracksStuff::CreateDecoder(Int32 TrackID)
 {
+#ifdef PLATFORM_3DS
+    PortUserTrackLockScope trackLock;
+    if (!m_bTracksLoaded || !m_pTrackInfo)
+        return NULL;
+#else
     if (!m_bTracksLoaded)
         return NULL;
+#endif
     // PC's media scan at startup (AEAudioHardwarePC.cpp's, with the auto scan on) runs before InitializeUtrax, which is
     // what gives .mp3 to Windows Media when QuickTime isn't there, so that scan types an .mp3 QuickTime's and, without
     // QuickTime, it's never played (only a scan from the menu, after InitializeUtrax, types it Windows Media's): such a
@@ -594,6 +648,17 @@ Int32 CUserTracksStuff::writeSaUtraxDat(char *pPath, std::vector<tUserTrackInfo 
             lstrcpyA(pFile, pPath);
             lstrcatA(pFile, "\\");
             lstrcatA(pFile, FindData.cFileName);
+#ifdef PLATFORM_3DS
+            size_t pathLen = (size_t)lstrlenA(pFile);
+            size_t nextEntries = pTracks->size() + 1u;
+            size_t nextTracksBytes = (nextEntries == 1u ? 2u : nextEntries) * sizeof(tUserTrackInfo);
+            if (pathLen > 0xFFFFu || *pOffset < 0 || (size_t)(*pOffset) + pathLen > MAX_USER_TRACK_INDEX_BYTES ||
+                nextTracksBytes > MAX_USER_TRACK_INDEX_BYTES || nextEntries > MAX_USER_TRACK_COUNT)
+            {
+                delete[] pFile;
+                break;
+            }
+#endif
             UInt16 length = lstrlenA(pFile);
             tUserTrackInfo *pInfo = new tUserTrackInfo;
 
@@ -667,6 +732,18 @@ bool CUserTracksStuff::startUtraxThread()
 {
     bool bFinished = false;
 
+#ifdef PLATFORM_3DS
+    // Reap a timed-out cancelled worker before allowing another scan to start.
+    if (m_hThread && gbStopScan)
+    {
+        if (WaitForSingleObject(m_hThread, 0) != WAIT_OBJECT_0)
+            return false;
+        CloseHandle(m_hThread);
+        m_hThread = NULL;
+        gbStopScan = false;
+        m_nScanState = USER_TRACKS_SCAN_IDLE;
+    }
+#endif
     switch (m_nScanState)
     {
     case USER_TRACKS_SCAN_IDLE:
@@ -674,6 +751,8 @@ bool CUserTracksStuff::startUtraxThread()
 #ifdef PLATFORM_3DS
         if (m_hThread)
         {
+            if (WaitForSingleObject(m_hThread, 0) != WAIT_OBJECT_0)
+                return false;
             CloseHandle(m_hThread);
             m_hThread = NULL;
         }
@@ -681,6 +760,10 @@ bool CUserTracksStuff::startUtraxThread()
 #endif
         m_nScanState = USER_TRACKS_SCAN_RUNNING;
         m_hThread = CreateThread(NULL, 0, writeUtraxThread, this, 0, &m_ThreadID);
+#ifdef PLATFORM_3DS
+        if (m_hThread == NULL)
+            m_nScanState = USER_TRACKS_SCAN_IDLE;
+#endif
         return false;
     case USER_TRACKS_SCAN_RUNNING:
         return false;
@@ -694,8 +777,6 @@ bool CUserTracksStuff::startUtraxThread()
 
 #ifdef PLATFORM_3DS
 namespace {
-
-const size_t MAX_USER_TRACK_INDEX_BYTES = 2u * 1024u * 1024u;
 
 bool ReadExistingIndexFile(const char *path, bool *exists, std::string *outData)
 {
@@ -731,9 +812,9 @@ bool ReadExistingIndexFile(const char *path, bool *exists, std::string *outData)
 }
 
 void CollectUserTracksInMemory(CUserTracksStuff *owner, const char *path, std::string *filesBuf,
-                               std::vector<PortUserTrackIndexEntry> *entries, Int32 depth)
+                               std::vector<PortUserTrackIndexEntry> *entries, Int32 depth, bool *capped)
 {
-    if (depth >= USER_TRACKS_MAX_FOLDER_DEPTH)
+    if (*capped || depth >= USER_TRACKS_MAX_FOLDER_DEPTH)
         return;
 
     std::string search(path);
@@ -745,6 +826,8 @@ void CollectUserTracksInMemory(CUserTracksStuff *owner, const char *path, std::s
 
     do
     {
+        if (*capped)
+            break;
         if (findData.cFileName[0] == '.')
             continue;
         std::string fullPath(path);
@@ -752,12 +835,25 @@ void CollectUserTracksInMemory(CUserTracksStuff *owner, const char *path, std::s
         fullPath += findData.cFileName;
         if (findData.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
         {
-            CollectUserTracksInMemory(owner, fullPath.c_str(), filesBuf, entries, depth + 1);
+            CollectUserTracksInMemory(owner, fullPath.c_str(), filesBuf, entries, depth + 1, capped);
             continue;
         }
         Int32 trackType = owner->getAudioFileTypeByName(findData.cFileName);
         if (trackType != USER_TRACK_NONE)
         {
+            if (fullPath.size() > 0xFFFFu)
+                continue;
+            // Stay within the index size limit so startup never rewrites endlessly.
+            const size_t nextFilesBytes = filesBuf->size() + fullPath.size();
+            const size_t nextCount = entries->size() + 1u;
+            const size_t nextTracksBytes =
+                (nextCount == 1u ? 2u : nextCount) * sizeof(PortUserTrackIndexEntry);
+            if (nextFilesBytes > MAX_USER_TRACK_INDEX_BYTES || nextTracksBytes > MAX_USER_TRACK_INDEX_BYTES ||
+                nextCount > MAX_USER_TRACK_COUNT)
+            {
+                *capped = true;
+                break;
+            }
             PortUserTrackIndexEntry entry;
             entry.pathOffset = (int32_t)filesBuf->size();
             entry.pathLength = (int32_t)fullPath.size();
@@ -765,7 +861,7 @@ void CollectUserTracksInMemory(CUserTracksStuff *owner, const char *path, std::s
             filesBuf->append(fullPath);
             entries->push_back(entry);
         }
-    } while (FindNextFileA(hFind, &findData));
+    } while (!(*capped) && FindNextFileA(hFind, &findData));
     FindClose(hFind);
 }
 
@@ -790,7 +886,8 @@ bool CUserTracksStuff::SyncAutoScanIfChanged()
     char *tracksRoot = UserFilePath("User Tracks\\");
     std::string expectedFiles;
     std::vector<PortUserTrackIndexEntry> expectedEntries;
-    CollectUserTracksInMemory(this, tracksRoot, &expectedFiles, &expectedEntries, 0);
+    bool indexCapped = false;
+    CollectUserTracksInMemory(this, tracksRoot, &expectedFiles, &expectedEntries, 0, &indexCapped);
     delete[] tracksRoot;
 
     char *filesPath = UserFilePath("sa-ufiles.dat");

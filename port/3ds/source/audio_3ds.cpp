@@ -61,12 +61,6 @@ const ULONG EAXREVERB_ENVIRONMENT_ID = 2u;
 const ULONG EAXREVERB_ROOM_ID = 5u;
 const ULONG EAXSOURCE_ROOM_ID = 7u;
 
-struct PendingReverbState {
-    uint32_t environment;
-    int32_t roomMb;
-    uint32_t gen;
-};
-
 struct ListenerState {
     float position[3];
     float front[3];
@@ -101,7 +95,8 @@ uint32_t deferredCommitGen = 0;
 LightLock listenerLock;
 LightLock buffersLock;
 LightLock reverbLock;
-PendingReverbState pendingReverb = {0u, PORT_AUDIO_REVERB_ROOM_MIN_MB, 0u};
+bool audioLocksInitialized;
+PortAudioReverbPending pendingReverb = {0u, 0u, PORT_AUDIO_REVERB_ROOM_MIN_MB, 0u};
 PortAudioReverb3ds mixerReverb;
 
 void UpdateListenerBasisLocked()
@@ -794,24 +789,17 @@ public:
             return *(const GUID *)data == EAXPROPERTYID_EAX40_FXSlot0 ? DS_OK : E_INVALIDARG;
         if (set == EAXPROPERTYID_EAX40_FXSlot0 && id == EAXREVERB_ENVIRONMENT_ID && length >= 4) {
             uint32_t env = *(const uint32_t *)data;
-            if (env >= PORT_AUDIO_REVERB_ENV_COUNT)
-                return E_INVALIDARG;
             LightLock_Lock(&reverbLock);
-            pendingReverb.environment = env;
-            pendingReverb.roomMb = PortAudioReverbGetPreset(env)->defaultRoomMb;
-            pendingReverb.gen++;
+            bool ok = PortAudioReverbPendingSetEnvironment(&pendingReverb, env);
             LightLock_Unlock(&reverbLock);
-            return DS_OK;
+            return ok ? DS_OK : E_INVALIDARG;
         }
         if (set == EAXPROPERTYID_EAX40_FXSlot0 && id == EAXREVERB_ROOM_ID && length >= 4) {
             int32_t room = *(const int32_t *)data;
-            if (room < PORT_AUDIO_REVERB_ROOM_MIN_MB || room > PORT_AUDIO_REVERB_ROOM_MAX_MB)
-                return E_INVALIDARG;
             LightLock_Lock(&reverbLock);
-            pendingReverb.roomMb = room;
-            pendingReverb.gen++;
+            bool ok = PortAudioReverbPendingSetRoom(&pendingReverb, room);
             LightLock_Unlock(&reverbLock);
-            return DS_OK;
+            return ok ? DS_OK : E_INVALIDARG;
         }
         if (set == EAXPROPERTYID_EAX40_Source && id == EAXSOURCE_ROOM_ID && length >= 4) {
             int32_t room = *(const int32_t *)data;
@@ -1089,6 +1077,7 @@ class Device : public IDirectSound8 {
     PortWorkerStackWatermark mixerWatermark;
     volatile bool quit;
     volatile bool pauseRequested;
+    volatile bool reverbResetPending;
     volatile uint32_t pauseEpoch;
     volatile uint32_t pausedEpoch;
     bool ndspStarted;
@@ -1153,7 +1142,9 @@ class Device : public IDirectSound8 {
         mixCommitGen = deferredCommitGen;
         LightLock_Unlock(&listenerLock);
 
-        PendingReverbState mixReverb;
+        if (__atomic_exchange_n(&reverbResetPending, false, __ATOMIC_ACQ_REL))
+            PortAudioReverbReset(&mixerReverb);
+        PortAudioReverbPending mixReverb;
         LightLock_Lock(&reverbLock);
         mixReverb = pendingReverb;
         LightLock_Unlock(&reverbLock);
@@ -1212,8 +1203,8 @@ class Device : public IDirectSound8 {
     }
 
 public:
-    Device() : refs(1), output(NULL), mixerThread(NULL), quit(false), pauseRequested(false), pauseEpoch(0),
-               pausedEpoch(0), ndspStarted(false), openDspActive(false), silentOutput(false),
+    Device() : refs(1), output(NULL), mixerThread(NULL), quit(false), pauseRequested(false), reverbResetPending(false),
+               pauseEpoch(0), pausedEpoch(0), ndspStarted(false), openDspActive(false), silentOutput(false),
                mixerStackReserved(false), appliedReverbGen(0u)
     {
         memset(waves, 0, sizeof(waves));
@@ -1265,6 +1256,13 @@ public:
             LightEvent_Signal(&wake);
             LightEvent_WaitTimeout(&pausedEvent, 50000000LL);
         }
+        // Clear reverb delay lines so resuming never replays stale pre-suspend tails.
+        if (__atomic_load_n(&pausedEpoch, __ATOMIC_ACQUIRE) == target) {
+            PortAudioReverbReset(&mixerReverb);
+            __atomic_store_n(&reverbResetPending, false, __ATOMIC_RELEASE);
+        } else {
+            __atomic_store_n(&reverbResetPending, true, __ATOMIC_RELEASE);
+        }
 #ifdef __3DS__
         if (ndspStarted && !silentOutput && !__atomic_load_n(&quit, __ATOMIC_ACQUIRE))
             ndspChnSetPaused(0, true);
@@ -1275,6 +1273,7 @@ public:
     {
         if (!mixerThread)
             return;
+        __atomic_store_n(&reverbResetPending, true, __ATOMIC_RELEASE);
 #ifdef __3DS__
         if (ndspStarted && !silentOutput && !PortSuspendExiting())
             ndspChnSetPaused(0, false);
@@ -1289,6 +1288,12 @@ public:
         if (deviceOpen)
             return false;
         deviceOpen = true;
+        if (!audioLocksInitialized) {
+            LightLock_Init(&listenerLock);
+            LightLock_Init(&buffersLock);
+            LightLock_Init(&reverbLock);
+            audioLocksInitialized = true;
+        }
         LightLock_Lock(&listenerLock);
         listener.position[0] = listener.position[1] = listener.position[2] = 0.0f;
         listener.front[0] = listener.front[1] = 0.0f;
@@ -1302,10 +1307,9 @@ public:
         memset(&pendingListener, 0, sizeof(pendingListener));
         LightLock_Unlock(&listenerLock);
         LightLock_Lock(&reverbLock);
-        pendingReverb.environment = 0u;
-        pendingReverb.roomMb = PORT_AUDIO_REVERB_ROOM_MIN_MB;
-        pendingReverb.gen = 0u;
+        PortAudioReverbPendingInit(&pendingReverb);
         LightLock_Unlock(&reverbLock);
+        __atomic_store_n(&reverbResetPending, false, __ATOMIC_RELEASE);
         PortAudioReverbInit(&mixerReverb);
         appliedReverbGen = 0u;
         // Reset custom DSP component so every open prefers sdmc:/3ds/dspfirm.cdc first.

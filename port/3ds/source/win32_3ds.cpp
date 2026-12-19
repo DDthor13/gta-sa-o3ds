@@ -157,9 +157,14 @@ struct SemaphoreHandle : NativeHandle {
     }
 };
 
+struct FindEntry {
+    std::string name;
+    unsigned char type;
+};
+
 struct FindHandle : NativeHandle {
     std::string folder;
-    std::vector<std::string> names;
+    std::vector<FindEntry> entries;
     size_t next;
 
     FindHandle() : NativeHandle(HANDLE_FIND), next(0) {}
@@ -171,18 +176,18 @@ bool NameBefore(const std::string &a, const std::string &b)
     return diff ? diff < 0 : a < b;
 }
 
-void SortNames(std::vector<std::string> &names)
+void SortEntries(std::vector<FindEntry> &entries)
 {
     // Shell sort avoids <algorithm>, which conflicts with the rand macro in gtasa_linux_compat.h.
-    for (size_t gap = names.size() / 2; gap > 0; gap /= 2) {
-        for (size_t i = gap; i < names.size(); i++) {
-            std::string key = names[i];
+    for (size_t gap = entries.size() / 2; gap > 0; gap /= 2) {
+        for (size_t i = gap; i < entries.size(); i++) {
+            FindEntry key = entries[i];
             size_t j = i;
-            while (j >= gap && NameBefore(key, names[j - gap])) {
-                names[j] = names[j - gap];
+            while (j >= gap && NameBefore(key.name, entries[j - gap].name)) {
+                entries[j] = entries[j - gap];
                 j -= gap;
             }
-            names[j] = key;
+            entries[j] = key;
         }
     }
 }
@@ -218,21 +223,41 @@ DWORD AttributesOf(const std::string &path)
     return S_ISDIR(info.st_mode) ? FILE_ATTRIBUTE_DIRECTORY : FILE_ATTRIBUTE_NORMAL;
 }
 
-void FillFindData(const FindHandle *find, const std::string &name, LPWIN32_FIND_DATAA data)
+void FillFindData(const FindHandle *find, const FindEntry &entry, LPWIN32_FIND_DATAA data)
 {
     memset(data, 0, sizeof(*data));
-    std::string full = find->folder;
-    if (!full.empty() && full[full.size() - 1] != '/')
-        full += "/";
-    full += name;
-    struct stat info;
-    if (stat(full.c_str(), &info) == 0) {
-        data->dwFileAttributes = S_ISDIR(info.st_mode) ? FILE_ATTRIBUTE_DIRECTORY : FILE_ATTRIBUTE_NORMAL;
-        data->nFileSizeLow = (DWORD)info.st_size;
-    } else {
-        data->dwFileAttributes = FILE_ATTRIBUTE_NORMAL;
+#ifdef DT_DIR
+    if (entry.type == DT_DIR) {
+        data->dwFileAttributes = FILE_ATTRIBUTE_DIRECTORY;
+    } else
+#endif
+    {
+        std::string full = find->folder;
+        if (!full.empty() && full[full.size() - 1] != '/')
+            full += "/";
+        full += entry.name;
+        struct stat info;
+        if (stat(full.c_str(), &info) == 0) {
+            data->dwFileAttributes = S_ISDIR(info.st_mode) ? FILE_ATTRIBUTE_DIRECTORY : FILE_ATTRIBUTE_NORMAL;
+            data->nFileSizeLow = (DWORD)info.st_size;
+        } else {
+            data->dwFileAttributes = FILE_ATTRIBUTE_NORMAL;
+        }
     }
-    strncpy(data->cFileName, name.c_str(), MAX_PATH - 1);
+    size_t len = entry.name.size();
+    if (len >= MAX_PATH) {
+        len = MAX_PATH - 1;
+        // Back up past any split UTF-8 codepoint so filenames stay valid UTF-8.
+        if (((unsigned char)entry.name[len] & 0xC0u) == 0x80u) {
+            while (len > 0 && ((unsigned char)entry.name[len - 1] & 0xC0u) == 0x80u)
+                len--;
+            if (len > 0 && ((unsigned char)entry.name[len - 1] & 0xC0u) == 0xC0u)
+                len--;
+        }
+    }
+    if (len > 0)
+        memcpy(data->cFileName, entry.name.c_str(), len);
+    data->cFileName[len] = '\0';
 }
 
 DWORD FromErrno(int error)
@@ -641,18 +666,26 @@ HANDLE WINAPI FindFirstFileA(LPCSTR pattern, LPWIN32_FIND_DATAA data)
     FindHandle *find = new FindHandle;
     find->folder = resolvedFolder;
     while (struct dirent *entry = readdir(dir)) {
-        if (MatchWildcardNoCase(mask.c_str(), entry->d_name))
-            find->names.push_back(entry->d_name);
+        if (MatchWildcardNoCase(mask.c_str(), entry->d_name)) {
+            FindEntry item;
+            item.name = entry->d_name;
+#ifdef DT_UNKNOWN
+            item.type = entry->d_type;
+#else
+            item.type = 0;
+#endif
+            find->entries.push_back(item);
+        }
     }
     closedir(dir);
 
-    if (find->names.empty()) {
+    if (find->entries.empty()) {
         CloseHandle(find);
         lastError = 2;
         return INVALID_HANDLE_VALUE;
     }
-    SortNames(find->names);
-    FillFindData(find, find->names[find->next++], data);
+    SortEntries(find->entries);
+    FillFindData(find, find->entries[find->next++], data);
     return find;
 }
 
@@ -665,12 +698,12 @@ BOOL WINAPI FindNextFileA(HANDLE object, LPWIN32_FIND_DATAA data)
     FindHandle *find = static_cast<FindHandle *>(LiveHandle(object, HANDLE_FIND));
     if (!find)
         return FALSE;
-    if (find->next >= find->names.size()) {
+    if (find->next >= find->entries.size()) {
         ReleaseHandle(find);
         lastError = 18;
         return FALSE;
     }
-    FillFindData(find, find->names[find->next++], data);
+    FillFindData(find, find->entries[find->next++], data);
     ReleaseHandle(find);
     return TRUE;
 }

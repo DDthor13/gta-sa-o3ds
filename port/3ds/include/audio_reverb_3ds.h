@@ -55,6 +55,7 @@ struct PortAudioReverb3ds {
 
     uint16_t preDelayWrite;
     uint16_t preDelaySamples;
+    uint16_t targetPreDelaySamples;
     uint16_t combIdxL[PORT_AUDIO_REVERB_COMBS_PER_CH];
     uint16_t combIdxR[PORT_AUDIO_REVERB_COMBS_PER_CH];
     uint16_t apIdxL[PORT_AUDIO_REVERB_ALLPASS_PER_CH];
@@ -79,6 +80,13 @@ struct PortAudioReverb3ds {
     bool buffersClean;
 };
 
+struct PortAudioReverbPending {
+    uint32_t stagedEnvironment;
+    uint32_t environment;
+    int32_t roomMb;
+    uint32_t gen;
+};
+
 // Convert EAX millibels (-10000..+1000) to linear amplitude gain.
 float PortAudioReverbGainFromMb(int32_t mb, int32_t minMb, int32_t maxMb);
 
@@ -88,8 +96,34 @@ const PortAudioReverbPreset *PortAudioReverbGetPreset(uint32_t environment);
 // Initialize or clear all reverb delay lines and reset to dry bypass.
 void PortAudioReverbInit(PortAudioReverb3ds *state);
 
+// Clear delay lines and filter history while keeping the active reverb preset.
+void PortAudioReverbReset(PortAudioReverb3ds *state);
+
 // Apply an EAX environment preset and room depth in millibels.
 void PortAudioReverbConfigure(PortAudioReverb3ds *state, uint32_t environment, int32_t roomMb);
+
+// Initialize staged EAX environment and room state to dry bypass.
+void PortAudioReverbPendingInit(PortAudioReverbPending *pending);
+
+// Stage an EAX environment index without altering active room depth or generation.
+bool PortAudioReverbPendingSetEnvironment(PortAudioReverbPending *pending, uint32_t environment);
+
+// Commit the staged EAX environment and room depth together as one update.
+bool PortAudioReverbPendingSetRoom(PortAudioReverbPending *pending, int32_t roomMb);
+
+// Run one sample through a unity-gain Schroeder allpass diffuser.
+static inline float PortAudioReverbAllpassStep(float input, float *buffer, uint16_t length, uint16_t *index)
+{
+    uint16_t idx = *index;
+    float delayed = buffer[idx];
+    float out = delayed - 0.5f * input;
+    buffer[idx] = input + 0.5f * out;
+    idx++;
+    if (idx >= length)
+        idx = 0;
+    *index = idx;
+    return out;
+}
 
 // Return true when buffers should accumulate mono 3D wet send samples.
 bool PortAudioReverbAcceptsSend(const PortAudioReverb3ds *state);

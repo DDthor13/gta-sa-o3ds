@@ -249,6 +249,236 @@ void TestNanInfAndClippingSafety()
     free(rev);
 }
 
+double MeasureGunshotPeakDb(uint32_t env, int32_t roomMb, double *outLateRms)
+{
+    PortAudioReverb3ds *rev = (PortAudioReverb3ds *)calloc(1, sizeof(PortAudioReverb3ds));
+    CHECK(rev != NULL);
+    PortAudioReverbInit(rev);
+    PortAudioReverbConfigure(rev, env, roomMb);
+
+    float send[512];
+    float out[1024];
+    const float impulseAmp = 16000.0f;
+    // Settle wet gain to the configured room depth before firing the gunshot impulse.
+    memset(send, 0, sizeof(send));
+    memset(out, 0, sizeof(out));
+    PortAudioReverbProcessBlock(rev, send, out, 512u);
+
+    for (int i = 0; i < 64; i++)
+        send[i] = impulseAmp;
+
+    double peak = 0.0;
+    double lateRms = 0.0;
+    for (int b = 0; b < 24; b++) {
+        memset(out, 0, sizeof(out));
+        PortAudioReverbProcessBlock(rev, send, out, 512u);
+        for (int i = 0; i < 1024; i++) {
+            double a = fabs((double)out[i]);
+            if (a > peak)
+                peak = a;
+        }
+        if (b == 20)
+            lateRms = ComputeBlockRms(out, 512u);
+        memset(send, 0, sizeof(send));
+    }
+
+    free(rev);
+    if (outLateRms)
+        *outLateRms = lateRms;
+    return peak > 0.0 ? 20.0 * log10(peak / (double)impulseAmp) : -200.0;
+}
+
+void TestRealZoneTransientAudibility()
+{
+    // Verify real GTA SA zone depths produce clearly audible environmental echoes.
+    double hangarLateRms = 0.0;
+    double hangarDb = MeasureGunshotPeakDb(10u, -3000, &hangarLateRms);
+    CHECK(hangarDb >= -25.5 && hangarDb <= -17.0);
+    CHECK(hangarLateRms > 1.0);
+
+    double stoneDb = MeasureGunshotPeakDb(5u, -3000, NULL);
+    CHECK(stoneDb >= -25.5 && stoneDb <= -17.0);
+
+    double roomDb = MeasureGunshotPeakDb(2u, -2000, NULL);
+    CHECK(roomDb >= -23.0 && roomDb <= -15.0);
+
+    double arenaDb = MeasureGunshotPeakDb(9u, -2000, NULL);
+    CHECK(arenaDb >= -23.0 && arenaDb <= -15.0);
+
+    double livingDb = MeasureGunshotPeakDb(4u, -1200, NULL);
+    CHECK(livingDb >= -23.0 && livingDb <= -15.0);
+
+    double waterDb = MeasureGunshotPeakDb(22u, -1200, NULL);
+    CHECK(waterDb >= -13.5 && waterDb <= -8.5);
+}
+
+void TestSustainedFullScaleWhiteNoiseSafety()
+{
+    struct ZoneCase {
+        uint32_t env;
+        int32_t roomMb;
+        float maxAllowed;
+    };
+    const ZoneCase cases[] = {
+        {10u, -3000, 27999.0f},  // HANGAR
+        {5u, -3000, 27999.0f},   // STONEROOM
+        {2u, -2000, 27999.0f},   // ROOM
+        {4u, -1200, 27999.0f},   // LIVINGROOM
+        {22u, -1200, 27999.0f},  // UNDERWATER
+        {10u, 0, 28000.0f},      // HANGAR max depth
+        {22u, 0, 28000.0f},      // UNDERWATER max depth
+        {25u, 0, 28000.0f},      // PSYCHOTIC max depth
+    };
+
+    PortAudioReverb3ds *rev = (PortAudioReverb3ds *)calloc(1, sizeof(PortAudioReverb3ds));
+    CHECK(rev != NULL);
+
+    float send[512];
+    float out[1024];
+    for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
+        PortAudioReverbInit(rev);
+        PortAudioReverbConfigure(rev, cases[c].env, cases[c].roomMb);
+        uint32_t rng = 0x12345678u + (uint32_t)c * 7919u;
+        float maxAbs = 0.0f;
+        for (int b = 0; b < 64; b++) {
+            for (int i = 0; i < 512; i++) {
+                rng = rng * 1664525u + 1013904223u;
+                int16_t s = (int16_t)(rng >> 16);
+                send[i] = (float)s;
+            }
+            memset(out, 0, sizeof(out));
+            CHECK(PortAudioReverbProcessBlock(rev, send, out, 512u));
+            for (int i = 0; i < 1024; i++) {
+                CHECK(IsFiniteFloat(out[i]));
+                float a = fabsf(out[i]);
+                if (a > maxAbs)
+                    maxAbs = a;
+            }
+        }
+        CHECK(maxAbs <= cases[c].maxAllowed);
+        CHECK(maxAbs < 32767.0f);
+    }
+
+    free(rev);
+}
+
+void TestUnityGainSchroederAllpassEnergy()
+{
+    float buf0[PORT_AUDIO_REVERB_AP_L0];
+    float buf1[PORT_AUDIO_REVERB_AP_L1];
+    memset(buf0, 0, sizeof(buf0));
+    memset(buf1, 0, sizeof(buf1));
+    uint16_t idx0 = 0u;
+    uint16_t idx1 = 0u;
+
+    // Impulse energy through two series Schroeder allpasses must stay unity.
+    const double impulse = 10000.0;
+    double outEnergy = 0.0;
+    for (int i = 0; i < 8192; i++) {
+        float x = (i == 0) ? (float)impulse : 0.0f;
+        float y = PortAudioReverbAllpassStep(x, buf0, PORT_AUDIO_REVERB_AP_L0, &idx0);
+        y = PortAudioReverbAllpassStep(y, buf1, PORT_AUDIO_REVERB_AP_L1, &idx1);
+        outEnergy += (double)y * (double)y;
+    }
+    const double energyRatio = outEnergy / (impulse * impulse);
+    CHECK(energyRatio > 0.998 && energyRatio < 1.002);
+
+    // Broadband white noise RMS through both stages must avoid resonant buildup.
+    memset(buf0, 0, sizeof(buf0));
+    memset(buf1, 0, sizeof(buf1));
+    idx0 = 0u;
+    idx1 = 0u;
+    uint32_t rng = 0xCAFEBABEu;
+    double inSumSq = 0.0;
+    double outSumSq = 0.0;
+    for (int i = 0; i < 65536; i++) {
+        rng = rng * 1664525u + 1013904223u;
+        float x = (float)(int16_t)(rng >> 16);
+        float y = PortAudioReverbAllpassStep(x, buf0, PORT_AUDIO_REVERB_AP_L0, &idx0);
+        y = PortAudioReverbAllpassStep(y, buf1, PORT_AUDIO_REVERB_AP_L1, &idx1);
+        inSumSq += (double)x * (double)x;
+        outSumSq += (double)y * (double)y;
+    }
+    const double rmsRatio = sqrt(outSumSq / inSumSq);
+    CHECK(rmsRatio > 0.97 && rmsRatio < 1.03);
+}
+
+void TestStagedEnvironmentRoomHandoffAndReset()
+{
+    PortAudioReverbPending pending;
+    PortAudioReverbPendingInit(&pending);
+    CHECK(pending.environment == 0u);
+    CHECK(pending.roomMb == PORT_AUDIO_REVERB_ROOM_MIN_MB);
+    CHECK(pending.gen == 0u);
+
+    // Entry sequence: ENVIRONMENT alone must never trigger a transient loud room spike.
+    CHECK(!PortAudioReverbPendingSetEnvironment(&pending, 99u));
+    CHECK(PortAudioReverbPendingSetEnvironment(&pending, 10u));
+    CHECK(pending.gen == 0u);
+    CHECK(pending.roomMb == PORT_AUDIO_REVERB_ROOM_MIN_MB);
+    CHECK(PortAudioReverbPendingSetRoom(&pending, -3000));
+    CHECK(pending.gen == 1u);
+    CHECK(pending.environment == 10u);
+    CHECK(pending.roomMb == -3000);
+
+    // Zone-to-zone sequence: staging HANGAR from LIVINGROOM keeps active state atomic.
+    CHECK(PortAudioReverbPendingSetEnvironment(&pending, 4u));
+    CHECK(PortAudioReverbPendingSetRoom(&pending, -1200));
+    CHECK(pending.gen == 2u);
+    CHECK(PortAudioReverbPendingSetEnvironment(&pending, 10u));
+    CHECK(pending.gen == 2u);
+    CHECK(pending.environment == 4u && pending.roomMb == -1200);
+    CHECK(PortAudioReverbPendingSetRoom(&pending, -3000));
+    CHECK(pending.gen == 3u);
+    CHECK(pending.environment == 10u && pending.roomMb == -3000);
+
+    // Exit sequence: staging GENERIC from LIVINGROOM never spikes before ROOM arrives.
+    CHECK(PortAudioReverbPendingSetEnvironment(&pending, 4u));
+    CHECK(PortAudioReverbPendingSetRoom(&pending, -1200));
+    CHECK(pending.gen == 4u);
+    CHECK(PortAudioReverbPendingSetEnvironment(&pending, 0u));
+    CHECK(pending.gen == 4u);
+    CHECK(pending.environment == 4u && pending.roomMb == -1200);
+    CHECK(PortAudioReverbPendingSetRoom(&pending, PORT_AUDIO_REVERB_ROOM_MIN_MB));
+    CHECK(pending.gen == 5u);
+    CHECK(pending.environment == 0u && pending.roomMb == PORT_AUDIO_REVERB_ROOM_MIN_MB);
+
+    // Pre-delay change crossfades over one block and reset clears stale tails.
+    PortAudioReverb3ds *rev = (PortAudioReverb3ds *)calloc(1, sizeof(PortAudioReverb3ds));
+    CHECK(rev != NULL);
+    PortAudioReverbInit(rev);
+    PortAudioReverbConfigure(rev, 2u, -2000);
+
+    float send[512];
+    float out[1024];
+    for (int i = 0; i < 512; i++)
+        send[i] = 8000.0f;
+    memset(out, 0, sizeof(out));
+    CHECK(PortAudioReverbProcessBlock(rev, send, out, 512u));
+    const uint16_t roomDelay = rev->preDelaySamples;
+
+    PortAudioReverbConfigure(rev, 10u, -3000);
+    CHECK(rev->preDelaySamples == roomDelay);
+    CHECK(rev->targetPreDelaySamples != roomDelay);
+    memset(out, 0, sizeof(out));
+    CHECK(PortAudioReverbProcessBlock(rev, send, out, 512u));
+    CHECK(rev->preDelaySamples == rev->targetPreDelaySamples);
+    for (int i = 0; i < 1024; i++)
+        CHECK(IsFiniteFloat(out[i]));
+
+    PortAudioReverbReset(rev);
+    CHECK(rev->buffersClean);
+    CHECK(!rev->tailActive);
+    CHECK(rev->currentWetGain == 0.0f);
+    CHECK(rev->environment == 10u && rev->roomMb == -3000);
+    CHECK(rev->targetWetGain > 0.0f);
+    memset(send, 0, sizeof(send));
+    memset(out, 0, sizeof(out));
+    CHECK(!PortAudioReverbProcessBlock(rev, send, out, 512u));
+
+    free(rev);
+}
+
 }  // namespace
 
 int main()
@@ -258,6 +488,10 @@ int main()
     TestImpulseDecayAndStereoSpread();
     TestPresetAcousticsDifferentiation();
     TestNanInfAndClippingSafety();
+    TestRealZoneTransientAudibility();
+    TestSustainedFullScaleWhiteNoiseSafety();
+    TestUnityGainSchroederAllpassEnergy();
+    TestStagedEnvironmentRoomHandoffAndReset();
 
     if (failures) {
         fprintf(stderr, "audio_reverb_3ds_test: %d failures\n", failures);
