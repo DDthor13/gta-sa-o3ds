@@ -94,6 +94,7 @@ public:
     static void ConstructRenderList();
     static void PreRender();
 #ifdef PLATFORM_3DS
+    static bool PortIsFirstPersonVehicle(const CEntity *pEntity) { return pEntity == m_pFirstPersonVehicle; }
     static void PortQueueSkinJobs();
     static void PortSumRenderList();
 #endif

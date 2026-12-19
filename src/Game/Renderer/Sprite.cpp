@@ -711,10 +711,44 @@ void CSprite::RenderBufferedOneXLUSprite_Rotate_Dimension(float ScreenX, float S
 {
     m_bFlushSpriteBufferSwitchZTest = false;
 
+    RwReal x[SPRITE_NUM_VERTICES], y[SPRITE_NUM_VERTICES], u[SPRITE_NUM_VERTICES], v[SPRITE_NUM_VERTICES];
+
+#ifdef PLATFORM_3DS
+    // Skip sin/cos and rotation math for unrotated sprites such as 3D coronas.
+    if (Rotation == 0.0f)
+    {
+        x[0] = ScreenX - SizeX;
+        x[1] = x[0];
+        x[2] = ScreenX + SizeX;
+        x[3] = x[2];
+
+        y[0] = ScreenY - SizeY;
+        y[1] = ScreenY + SizeY;
+        y[2] = y[1];
+        y[3] = y[0];
+    }
+    else
+    {
+        const float SinRot = CMaths::Sin(Rotation);
+        const float CosRot = CMaths::Cos(Rotation);
+        const float cosX = CosRot * SizeX;
+        const float sinY = SinRot * SizeY;
+        const float cosY = CosRot * SizeY;
+        const float sinX = SinRot * SizeX;
+
+        x[0] = ScreenX - cosX - sinY;
+        x[1] = ScreenX - cosX + sinY;
+        x[2] = ScreenX + cosX + sinY;
+        x[3] = ScreenX + cosX - sinY;
+
+        y[0] = ScreenY - cosY + sinX;
+        y[1] = ScreenY + cosY + sinX;
+        y[2] = ScreenY + cosY - sinX;
+        y[3] = ScreenY - cosY - sinX;
+    }
+#else
     const float SinRot = CMaths::Sin(Rotation);
     const float CosRot = CMaths::Cos(Rotation);
-
-    RwReal x[SPRITE_NUM_VERTICES], y[SPRITE_NUM_VERTICES], u[SPRITE_NUM_VERTICES], v[SPRITE_NUM_VERTICES];
 
     x[0] = ScreenX - CosRot * SizeX - SinRot * SizeY;
     x[1] = ScreenX - CosRot * SizeX + SinRot * SizeY;
@@ -725,6 +759,7 @@ void CSprite::RenderBufferedOneXLUSprite_Rotate_Dimension(float ScreenX, float S
     y[1] = ScreenY + CosRot * SizeY + SinRot * SizeX;
     y[2] = ScreenY + CosRot * SizeY - SinRot * SizeX;
     y[3] = ScreenY - CosRot * SizeY - SinRot * SizeX;
+#endif
 
     u[0] = 0.0f;
     u[1] = 0.0f;

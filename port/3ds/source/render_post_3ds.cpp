@@ -4,6 +4,7 @@
 
 #include "ctru_abi_3ds.h"
 #include "diagnostics_3ds.h"
+#include "render_post_3ds.h"
 #include "screen_grab_3ds.h"
 #include "skin_jobs_3ds.h"
 #include "suspend_3ds.h"
@@ -194,6 +195,7 @@ RwBool RasterRenderFast(void *srcIn, void *rectIn, RwInt32)
     CollectFarList();
     FarBreak(FAR_BREAK_PART);
     ExitDirect(mainContext);
+    UnbindPedLightEnv(mainContext);
     mainContext.direct.drawn = false;
     PortSkinJobsJoinDrawn();
     FlushForGpu(transientBuffer + parts.flushed, transientUsed - parts.flushed);
@@ -461,35 +463,32 @@ bool PortRenderBloomPass(RwRaster *frontBuffer, int intensityLimit, int intensit
     for (int u = 1; u < 6; u++)
         C3D_TexEnvInit(C3D_GetTexEnv(u));
 
-    static const float offsets[5] = {0.0f, 1.3846154f, -1.3846154f, 3.2307692f, -3.2307692f};
-    static const float weights[5] = {0.2270270f, 0.3162162f, 0.3162162f, 0.0702703f, 0.0702703f};
-
-    // Pass 2: horizontal blur along V axis (64x128)
+    // Pass 2: 3-tap bilinear horizontal blur along V axis (64x128)
     C3D_FrameDrawOn(bloomTargets[1]);
     C3D_TexBind(0, &bloomTex[0]);
-    for (int tap = 0; tap < 5; tap++) {
+    for (int tap = 0; tap < PORT_BLOOM_BLUR_TAPS; tap++) {
         if (tap == 0)
             C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE, GPU_ZERO, GPU_ONE, GPU_ZERO);
         else if (tap == 1)
             C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE, GPU_ONE, GPU_ONE, GPU_ONE);
-        float dv = offsets[tap] / (float)BLOOM_HEIGHT;
-        float w = weights[tap];
+        float dv = PortBloomBlurOffset(tap) / (float)BLOOM_HEIGHT;
+        float w = PortBloomBlurWeight(tap);
         DrawBloomQuad(1.0f, 1.0f + dv, 1.0f, dv, 0.0f, 1.0f + dv, 0.0f, dv, w, w, w, 1.0f);
     }
 
     EnsureGxQueueRoom(5);
     C3D_FrameSplit(GX_CMDLIST_FLUSH);
 
-    // Pass 3: vertical blur along U axis (64x128)
+    // Pass 3: 3-tap bilinear vertical blur along U axis (64x128)
     C3D_FrameDrawOn(bloomTargets[0]);
     C3D_TexBind(0, &bloomTex[1]);
-    for (int tap = 0; tap < 5; tap++) {
+    for (int tap = 0; tap < PORT_BLOOM_BLUR_TAPS; tap++) {
         if (tap == 0)
             C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE, GPU_ZERO, GPU_ONE, GPU_ZERO);
         else if (tap == 1)
             C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE, GPU_ONE, GPU_ONE, GPU_ONE);
-        float du = offsets[tap] / (float)BLOOM_WIDTH;
-        float w = weights[tap];
+        float du = PortBloomBlurOffset(tap) / (float)BLOOM_WIDTH;
+        float w = PortBloomBlurWeight(tap);
         DrawBloomQuad(1.0f + du, 1.0f, 1.0f + du, 0.0f, du, 1.0f, du, 0.0f, w, w, w, 1.0f);
     }
 

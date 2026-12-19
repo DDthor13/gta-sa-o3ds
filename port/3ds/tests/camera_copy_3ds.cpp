@@ -4,6 +4,7 @@
 #include <vector>
 
 #include "camera_copy_3ds.h"
+#include "../include/render_post_3ds.h"
 
 namespace {
 
@@ -212,6 +213,62 @@ void CheckFullScreenRoundTrip()
     CHECK(mismatches == 0);
 }
 
+void CheckBloomBlurKernel()
+{
+    CHECK(PORT_BLOOM_BLUR_TAPS == 3);
+    CHECK(Near(PortBloomBlurOffset(0), 0.0f));
+    CHECK(PortBloomBlurOffset(1) > 1.0f && PortBloomBlurOffset(1) < 2.0f);
+    CHECK(Near(PortBloomBlurOffset(2), -PortBloomBlurOffset(1)));
+    CHECK(Near(PortBloomBlurWeight(1), PortBloomBlurWeight(2)));
+
+    float sum = 0.0f;
+    int sum8 = 0;
+    for (int i = 0; i < PORT_BLOOM_BLUR_TAPS; i++) {
+        CHECK(PortBloomBlurWeight(i) > 0.0f);
+        sum += PortBloomBlurWeight(i);
+        sum8 += (int)(PortBloomBlurWeight(i) * 255.0f + 0.5f);
+    }
+    CHECK(Near(sum, 1.0f));
+    CHECK(sum8 == 255);
+
+    // Reconstruct the 5 discrete texel weights produced under hardware bilinear filtering.
+    float frac = PortBloomBlurOffset(1) - 1.0f;
+    float w0 = PortBloomBlurWeight(0);
+    float w1 = PortBloomBlurWeight(1) * (1.0f - frac);
+    float w2 = PortBloomBlurWeight(1) * frac;
+    CHECK(w0 > w1 && w1 > w2 && w2 > 0.0f);
+    CHECK(Near(w0 + 2.0f * (w1 + w2), 1.0f));
+}
+
+void CheckColourFilterSkip()
+{
+    // Black RGB with non-zero alpha produces zero additive colour contribution.
+    PortPostColourFilterParams black = PortPostComputeColourFilter(0, 0, 0, 128, 0, 0, 0, 128, false);
+    CHECK(!black.drawLift && !black.drawTint);
+    PortPostColourFilterParams blackStereo = PortPostComputeColourFilter(0, 0, 0, 200, 0, 0, 0, 200, true);
+    CHECK(!blackStereo.drawLift && !blackStereo.drawTint);
+
+    // Zero alpha skips both quads regardless of RGB channels.
+    PortPostColourFilterParams zeroAlpha = PortPostComputeColourFilter(255, 200, 150, 0, 120, 80, 40, 0, false);
+    CHECK(!zeroAlpha.drawLift && !zeroAlpha.drawTint);
+
+    // Sub-threshold RGB that truncates to zero skips both quads even with non-zero tint alpha.
+    PortPostColourFilterParams truncZero = PortPostComputeColourFilter(1, 1, 1, 128, 1, 1, 1, 128, false);
+    CHECK(!truncZero.drawLift && !truncZero.drawTint);
+
+    // Low lift draws in mono, skips lift in stereo, and skips tint when tint alpha is zero.
+    PortPostColourFilterParams lowMono = PortPostComputeColourFilter(200, 100, 50, 16, 0, 0, 0, 0, false);
+    CHECK(lowMono.drawLift && !lowMono.drawTint);
+    PortPostColourFilterParams lowStereo = PortPostComputeColourFilter(200, 100, 50, 16, 0, 0, 0, 0, true);
+    CHECK(!lowStereo.drawLift && !lowStereo.drawTint);
+
+    // Typical warm daylight grading enables both lift and tint quads with clamped values.
+    PortPostColourFilterParams warm = PortPostComputeColourFilter(200, 150, 100, 64, 120, 90, 60, 64, true);
+    CHECK(warm.drawLift && warm.drawTint);
+    CHECK(warm.liftR == 60 && warm.liftG == 44 && warm.liftB == 30);
+    CHECK(warm.tintR == 80 && warm.tintG == 59 && warm.tintB == 40 && warm.tintA == 4);
+}
+
 }  // namespace
 
 int main()
@@ -221,6 +278,8 @@ int main()
     CheckFullScreenRoundTrip();
     CheckScaledTargetRoundTrip(400, 480, 512, 512);
     CheckScaledTargetRoundTrip(800, 240, 256, 1024);
+    CheckBloomBlurKernel();
+    CheckColourFilterSkip();
     if (failures)
         fprintf(stderr, "%d failure(s)\n", failures);
     return failures ? 1 : 0;

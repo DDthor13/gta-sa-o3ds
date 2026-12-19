@@ -556,6 +556,39 @@ void FxInfoNoise_c::GetValue(float st, float pt, float dt, float len, bool8 useC
     float values[FX_INFO_MAX_ATTRIBS];
     m_interpInfo.GetVal(values, time);
 
+#ifdef PLATFORM_3DS
+    if (values[0] == 0.0f)
+        return;
+
+    RwV3d &vel = ((MovementInfo_t *)settings)->vel;
+    const float origLenSq = vel.x * vel.x + vel.y * vel.y + vel.z * vel.z;
+    if (origLenSq <= 0.0f)
+        return;
+
+    RwV3d randomVec;
+    randomVec.x = FX_RAND_SIGNED();
+    randomVec.y = FX_RAND_SIGNED();
+    randomVec.z = FX_RAND_SIGNED();
+
+    const float randLenSq = randomVec.x * randomVec.x + randomVec.y * randomVec.y + randomVec.z * randomVec.z;
+    if (randLenSq > 0.0f)
+    {
+        const float randScale = (values[0] * dt) / CMaths::Sqrt(randLenSq);
+        vel.x += randomVec.x * randScale;
+        vel.y += randomVec.y * randScale;
+        vel.z += randomVec.z * randScale;
+    }
+
+    // Preserve velocity magnitude with one sqrtf instead of three separate length/normalize calls.
+    const float newLenSq = vel.x * vel.x + vel.y * vel.y + vel.z * vel.z;
+    if (newLenSq > 0.0f)
+    {
+        const float velScale = CMaths::Sqrt(origLenSq / newLenSq);
+        vel.x *= velScale;
+        vel.y *= velScale;
+        vel.z *= velScale;
+    }
+#else
     RwV3d randomVec;
     randomVec.x = FX_RAND_SIGNED();
     randomVec.y = FX_RAND_SIGNED();
@@ -572,6 +605,7 @@ void FxInfoNoise_c::GetValue(float st, float pt, float dt, float len, bool8 useC
         RwV3dNormalize(&((MovementInfo_t *)settings)->vel, &((MovementInfo_t *)settings)->vel);
 
     RwV3dScale(&((MovementInfo_t *)settings)->vel, &((MovementInfo_t *)settings)->vel, origLen);
+#endif
 }
 
 FxInfoForce_c::FxInfoForce_c()
@@ -628,22 +662,35 @@ void FxInfoFriction_c::GetValue(float st, float pt, float dt, float len, bool8 u
     m_interpInfo.GetVal(values, time);
 
 #ifdef PLATFORM_3DS
-    // Cache the last friction base and exponent to avoid repeated powf calls per frame.
-    static float cachedVal = 0.0f;
-    static float cachedExp = -1.0f;
-    static float cachedScale = 1.0f;
+    const float friction = values[0];
     const float expVal = dt * 50.0f;
-    float scale;
-    if (values[0] == cachedVal && expVal == cachedExp)
+    if (friction == 1.0f || expVal == 0.0f)
+        return;
+
+    // Cache recent friction bases and exponents to avoid repeated powf calls per frame.
+    static float cachedVal[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    static float cachedExp[4] = {-1.0f, -1.0f, -1.0f, -1.0f};
+    static float cachedScale[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+    static int32 nextSlot = 0;
+
+    float scale = 1.0f;
+    bool hit = false;
+    for (int32 i = 0; i < 4; i++)
     {
-        scale = cachedScale;
+        if (friction == cachedVal[i] && expVal == cachedExp[i])
+        {
+            scale = cachedScale[i];
+            hit = true;
+            break;
+        }
     }
-    else
+    if (!hit)
     {
-        scale = CMaths::Pow(values[0], expVal);
-        cachedVal = values[0];
-        cachedExp = expVal;
-        cachedScale = scale;
+        scale = CMaths::Pow(friction, expVal);
+        cachedVal[nextSlot] = friction;
+        cachedExp[nextSlot] = expVal;
+        cachedScale[nextSlot] = scale;
+        nextSlot = (nextSlot + 1) & 3;
     }
 #else
     float scale = CMaths::Pow(values[0], dt * 50.0f);
@@ -1012,6 +1059,43 @@ void FxInfoSize_c::Load(s_native fileId, int32 version)
 
 void FxInfoSize_c::GetValue(float st, float pt, float dt, float len, bool8 useConst, void *settings)
 {
+#ifdef PLATFORM_3DS
+    // Negative dt queries conservative keyframe maxima for coarse emitter frustum culling.
+    if (dt < 0.0f)
+    {
+        float maxAbsX = 0.0f;
+        float maxAbsY = 0.0f;
+        float maxBiasX = 0.0f;
+        float maxBiasY = 0.0f;
+        if (m_interpInfo.m_keys && m_interpInfo.m_numKeys > 0)
+        {
+            const float invScale = 1.0f / FX_KEY32_SCALE;
+            for (int32 k = 0; k < m_interpInfo.m_numKeys; k++)
+            {
+                const float sx = CMaths::Abs((float)m_interpInfo.m_keys[0][k]) * invScale;
+                const float sy = CMaths::Abs((float)m_interpInfo.m_keys[1][k]) * invScale;
+                if (sx > maxAbsX)
+                    maxAbsX = sx;
+                if (sy > maxAbsY)
+                    maxAbsY = sy;
+                if (m_interpInfo.m_numAttribs == 4)
+                {
+                    const float bx = CMaths::Abs((float)m_interpInfo.m_keys[2][k]) * invScale;
+                    const float by = CMaths::Abs((float)m_interpInfo.m_keys[3][k]) * invScale;
+                    if (bx > maxBiasX)
+                        maxBiasX = bx;
+                    if (by > maxBiasY)
+                        maxBiasY = by;
+                }
+            }
+        }
+        ((RenderInfo_t *)settings)->size.x = maxAbsX;
+        ((RenderInfo_t *)settings)->size.y = maxAbsY;
+        ((RenderInfo_t *)settings)->sizeBias.x = maxBiasX;
+        ((RenderInfo_t *)settings)->sizeBias.y = maxBiasY;
+        return;
+    }
+#endif
     float time;
     if (m_timeModeParticle)
         time = pt;
@@ -1051,6 +1135,31 @@ void FxInfoSpriteRect_c::Load(s_native fileId, int32 version)
 
 void FxInfoSpriteRect_c::GetValue(float st, float pt, float dt, float len, bool8 useConst, void *settings)
 {
+#ifdef PLATFORM_3DS
+    // Negative dt queries conservative keyframe maxima for coarse emitter frustum culling.
+    if (dt < 0.0f)
+    {
+        float maxAbs[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+        if (m_interpInfo.m_keys && m_interpInfo.m_numKeys > 0)
+        {
+            const float invScale = 1.0f / FX_KEY255_SCALE;
+            for (int32 a = 0; a < 4; a++)
+            {
+                for (int32 k = 0; k < m_interpInfo.m_numKeys; k++)
+                {
+                    const float v = CMaths::Abs((float)m_interpInfo.m_keys[a][k]) * invScale;
+                    if (v > maxAbs[a])
+                        maxAbs[a] = v;
+                }
+            }
+        }
+        ((RenderInfo_t *)settings)->spriteRect.x = maxAbs[0];
+        ((RenderInfo_t *)settings)->spriteRect.y = maxAbs[1];
+        ((RenderInfo_t *)settings)->spriteRect.z = maxAbs[2];
+        ((RenderInfo_t *)settings)->spriteRect.w = maxAbs[3];
+        return;
+    }
+#endif
     float time;
     if (m_timeModeParticle)
         time = pt;

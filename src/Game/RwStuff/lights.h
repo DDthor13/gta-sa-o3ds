@@ -46,3 +46,31 @@ void StoreAndSetLightsForInfraredVisionHeatObjects();
 void RestoreLightsForInfraredVisionHeatObjects();
 void SetLightsForInfraredVisionDefaultObjects();
 void SetLightsForNightVision();
+
+#ifdef PLATFORM_3DS
+struct PortExtraDirectionalLight
+{
+    float dirX;
+    float dirY;
+    float dirZ;
+    float red;
+    float green;
+    float blue;
+    float strength;
+};
+
+struct PortCapturedWorldLights
+{
+    RwRGBAReal ambient;
+    RwRGBAReal direct;
+    RwUInt8 directFlags;
+    Int32 numExtra;
+    RwRGBAReal extraColor[NUM_EXTRA_DIRECTIONALS];
+    RwV3d extraAt[NUM_EXTRA_DIRECTIONALS];
+};
+
+uint32 PortLightsGeneration();
+void PortSetExtraDirectionalLights(const PortExtraDirectionalLight *lights, Int32 count);
+void PortCaptureWorldLights(PortCapturedWorldLights *out);
+void PortApplyCapturedWorldLights(const PortCapturedWorldLights *in);
+#endif

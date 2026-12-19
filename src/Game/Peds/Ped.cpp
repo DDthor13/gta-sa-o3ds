@@ -3534,6 +3534,32 @@ void CPed::SetGunFlashAlpha(bool bLHand)
 {
     int16 nBlend = bLHand ? m_nGunFlashBlendAmount2 : m_nGunFlashBlendAmount;
 
+#ifdef PLATFORM_3DS
+    if (m_pWeaponFlashFrame)
+    {
+        RpAtomic *pFlashAtomic = (RpAtomic *)GetFirstObject(m_pWeaponFlashFrame);
+        if (nBlend > 0)
+        {
+            if (pFlashAtomic)
+            {
+                static int32 FLASH_BLEND_MULT = 350;
+                int32 nAlpha = CMaths::Min(255.0f, nBlend * FLASH_BLEND_MULT / m_sGunFlashBlendStart);
+                CVehicle::SetComponentAtomicAlpha(pFlashAtomic, nAlpha);
+                RpAtomicSetFlags(pFlashAtomic, rpATOMICRENDER);
+            }
+        }
+        else
+        {
+            if (pFlashAtomic)
+                RpAtomicSetFlags(pFlashAtomic, 0);
+
+            if (!bLHand && m_nGunFlashBlendAmount == 0)
+                m_nGunFlashBlendAmount = -1;
+            else if (bLHand && m_nGunFlashBlendAmount2 == 0)
+                m_nGunFlashBlendAmount2 = -1;
+        }
+    }
+#else
     if (m_pWeaponFlashFrame && (m_nGunFlashBlendAmount >= 0 || m_nGunFlashBlendAmount2 >= 0))
     {
         RpAtomic *pFlashAtomic = (RpAtomic *)GetFirstObject(m_pWeaponFlashFrame);
@@ -3555,6 +3581,7 @@ void CPed::SetGunFlashAlpha(bool bLHand)
         else if (bLHand && m_nGunFlashBlendAmount2 == 0)
             m_nGunFlashBlendAmount2 = -1;
     }
+#endif
 }
 
 void CPed::ResetGunFlashAlpha()
@@ -4210,6 +4237,32 @@ void CPed::Render()
         (!m_nPhysicalFlags.bIsInWater || !GetPedIntelligence()->GetTaskSwim()) &&
         !GetPedIntelligence()->GetTaskHold(false))
     {
+#ifdef PLATFORM_3DS
+        bool bFlashDecayed = false;
+        if (m_nGunFlashBlendAmount == 0)
+        {
+            m_nGunFlashBlendAmount = -1;
+            bFlashDecayed = true;
+        }
+        if (m_nGunFlashBlendAmount2 == 0)
+        {
+            m_nGunFlashBlendAmount2 = -1;
+            bFlashDecayed = true;
+        }
+
+        if (m_pWeaponFlashFrame && (m_nGunFlashBlendAmount > 0 || m_nGunFlashBlendAmount2 > 0))
+        {
+            CVisibilityPlugins::AddWeaponPedForPC(this);
+            ResetGunFlashAlpha();
+        }
+        else if (bFlashDecayed)
+        {
+            ResetGunFlashAlpha();
+        }
+
+        if (!CVisibilityPlugins::PortDeferPedWeapon(this))
+            CVisibilityPlugins::RenderWeaponForPed(this, true, false);
+#else
         CVisibilityPlugins::AddWeaponPedForPC(this);
 
         if (m_nGunFlashBlendAmount > 0 || m_nGunFlashBlendAmount2 > 0)
@@ -4218,6 +4271,7 @@ void CPed::Render()
         // Fix from SilentPatch (MIT, by Silent): the weapon is drawn here, with the ped and its lighting, so it shows
         // through a vehicle's windows; RenderWeaponPedsForPC draws only its muzzle flash later (VisibilityPlugins.cpp)
         CVisibilityPlugins::RenderWeaponForPed(this, true, false);
+#endif
     }
 
     if (m_pGogglesClump)

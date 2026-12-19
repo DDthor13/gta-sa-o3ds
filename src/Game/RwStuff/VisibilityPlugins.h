@@ -112,6 +112,11 @@ public:
     // the weapon of one ped at its hand (both hands for twin pistols), and/or its muzzle flash (GTA_FIXES: CPed::Render
     // draws the weapon, RenderWeaponPedsForPC the flash)
     static void RenderWeaponForPed(CPed *pPed, bool bWeapon, bool bMuzzleFlash);
+#ifdef PLATFORM_3DS
+    static void PortBeginDeferredPedWeapons();
+    static bool PortDeferPedWeapon(CPed *pPed);
+    static void PortEndAndRenderDeferredPedWeapons();
+#endif
 private:
     static void *AtomicConstructor(void *atom, RwInt32 offset, RwInt32 size);
     static void *AtomicCopyConstructor(void *pDestAtom, const void *pSrcAtom, RwInt32 offset, RwInt32 size);

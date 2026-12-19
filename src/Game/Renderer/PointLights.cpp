@@ -15,8 +15,12 @@
 
 #include "../RwStuff/lights.h"
 #ifdef PLATFORM_3DS
+#include "../Core/Entity.h"
+#include "../Core/Game.h"
 #include "../skeleton/skeleton.h"
+#include "command_parts_3ds.h"
 #include "fx_fill_3ds.h"
+#include "vfx_settings_3ds.h"
 // Limit per-billboard and per-frame additive fog screen fill to bound PICA200 overdraw.
 static const float PORT3DS_FOG_BILLBOARD_MAX_SCREENS = 0.35f;
 static const float PORT3DS_FOG_FRAME_MAX_SCREENS = 2.5f;
@@ -111,6 +115,140 @@ float CPointLights::GenerateLightsAffectingObject(const CVector *pCoors, float *
 
     LightMult = 1.0f;
 
+#ifdef PLATFORM_3DS
+    // Match active extra directional light budget to hardware shader and fragment lighting limits.
+    Int32 maxExtra;
+    if (pEntity && pEntity->GetIsTypePed() && PortVfxGetFragLighting() && !PortRenderStereoActive())
+        maxExtra = 1;
+    else if (CGame::currArea != AREA_MAIN_MAP)
+        maxExtra = NUM_EXTRA_DIRECTIONALS;
+    else
+        maxExtra = 2;
+
+    PortExtraDirectionalLight best[NUM_EXTRA_DIRECTIONALS];
+    Int32 numBest = 0;
+    Int32 lowestIdx = 0;
+    float lowestStrength = 0.0f;
+
+    for (Light = 0; Light < NumLights; Light++)
+    {
+        const CRegisteredPointLight &pl = aLights[Light];
+        if (pl.Type == PLTYPE_ONLYFOGEFFECT_ALWAYS || pl.Type == PLTYPE_ONLYFOGEFFECT)
+            continue;
+
+        Range = pl.Range;
+        DeltaX = pl.Coors.x - pCoors->x;
+        if (DeltaX <= -Range || DeltaX >= Range)
+            continue;
+        DeltaY = pl.Coors.y - pCoors->y;
+        if (DeltaY <= -Range || DeltaY >= Range)
+            continue;
+        DeltaZ = pl.Coors.z - pCoors->z;
+        if (DeltaZ <= -Range || DeltaZ >= Range)
+            continue;
+
+        float DistSq = DeltaX * DeltaX + DeltaY * DeltaY + DeltaZ * DeltaZ;
+        if (DistSq >= pl.m_fRangeSq)
+            continue;
+
+        if (pl.Type == PLTYPE_ANTILIGHT)
+        {
+            Distance = CMaths::Sqrt(DistSq);
+            LightMult = CMaths::MultNorm(LightMult, Distance * pl.m_fInvRange);
+            continue;
+        }
+
+        const bool isDir = (pl.Type == PLTYPE_DIRECTIONAL && pl.pCastingEntity != pEntity);
+        const float maxRGB = CMaths::Max(CMaths::Max(pl.Red, pl.Green), pl.Blue);
+        float negDot = 0.0f;
+
+        if (!pPointLightsTotal)
+        {
+            if (maxRGB <= 0.0f)
+                continue;
+            if (numBest >= maxExtra && maxRGB <= lowestStrength)
+                continue;
+            if (isDir)
+            {
+                negDot = -(DeltaX * pl.Dir.x + DeltaY * pl.Dir.y + DeltaZ * pl.Dir.z);
+                if (negDot <= 0.0f || 4.0f * negDot * negDot <= DistSq)
+                    continue;
+            }
+        }
+
+        Distance = CMaths::Sqrt(DistSq);
+        DistScaled = Distance * pl.m_fInvRange;
+        if (pPointLightsTotal)
+        {
+            Multiplier = 1.0f - DistScaled;
+            *pPointLightsTotal += Multiplier * (pl.Red + pl.Green + pl.Blue) * (1.0f / 3.0f);
+            if (maxRGB <= 0.0f)
+                continue;
+            if (numBest >= maxExtra && maxRGB <= lowestStrength)
+                continue;
+            if (isDir)
+            {
+                negDot = -(DeltaX * pl.Dir.x + DeltaY * pl.Dir.y + DeltaZ * pl.Dir.z);
+                if (negDot <= 0.0f || 4.0f * negDot * negDot <= DistSq)
+                    continue;
+            }
+        }
+
+        if (Distance == 0.0f)
+            continue;
+
+        Multiplier = DistScaled < 0.5f ? 1.0f : (1.0f - (DistScaled - 0.5f) * 2.0f);
+        if (Multiplier <= 0.0f)
+            continue;
+        if (numBest >= maxExtra && maxRGB * Multiplier <= lowestStrength)
+            continue;
+
+        RDistance = 1.0f / Distance;
+        if (isDir)
+        {
+            DotPr = negDot * RDistance;
+            Multiplier = CMaths::MultNorm(Multiplier, CMaths::Max(0.0f, CMaths::MultNorm(DotPr - 0.5f, 2.0f)));
+            if (Multiplier <= 0.0f)
+                continue;
+        }
+
+        float ourStrength = maxRGB * Multiplier;
+        if (numBest >= maxExtra && ourStrength <= lowestStrength)
+            continue;
+
+        DirX = CMaths::MultNorm(DeltaX, RDistance);
+        DirY = CMaths::MultNorm(DeltaY, RDistance);
+        DirZ = CMaths::MultNorm(DeltaZ, RDistance);
+
+        Int32 slot = (numBest < maxExtra) ? (numBest++) : lowestIdx;
+        best[slot].dirX = DirX;
+        best[slot].dirY = DirY;
+        best[slot].dirZ = DirZ;
+        best[slot].red = CMaths::MultNorm(pl.Red, Multiplier);
+        best[slot].green = CMaths::MultNorm(pl.Green, Multiplier);
+        best[slot].blue = CMaths::MultNorm(pl.Blue, Multiplier);
+        best[slot].strength = ourStrength;
+
+        if (numBest == maxExtra)
+        {
+            lowestIdx = 0;
+            lowestStrength = best[0].strength;
+            for (Int32 c = 1; c < maxExtra; c++)
+            {
+                if (best[c].strength < lowestStrength)
+                {
+                    lowestStrength = best[c].strength;
+                    lowestIdx = c;
+                }
+            }
+        }
+    }
+
+    if (numBest > 0)
+        PortSetExtraDirectionalLights(best, numBest);
+
+    return LightMult;
+#else
     for (Light = 0; Light < NumLights; Light++)
     {
         if (aLights[Light].Type != PLTYPE_ONLYFOGEFFECT_ALWAYS && aLights[Light].Type != PLTYPE_ONLYFOGEFFECT)
@@ -195,6 +333,7 @@ float CPointLights::GenerateLightsAffectingObject(const CVector *pCoors, float *
     }
 
     return LightMult;
+#endif
 }
 
 float CPointLights::GetLightMultiplier(const CVector *pCoors)
@@ -285,12 +424,17 @@ void CPointLights::RenderFogEffect()
 {
     CVector EndPoint, ScreenCoors;
     float MinX, MaxX, MinY, MaxY;
-    float RelX, RelY, RelZ, Dot, I;
+#ifndef PLATFORM_3DS
+    float RelX, RelY;
+#endif
+    float RelZ, Dot, I;
     float LengthRelSqr, LengthSideSqr, LengthRel;
     float CamDist;
     float OurFoggyness;
+#ifndef PLATFORM_3DS
     CColPoint TestColPoint;
     CEntity *TestEntity;
+#endif
     uint32 decreaseFogTexBanding = 0;
     float EFFECTSIZERADIUS;
 
@@ -301,6 +445,8 @@ void CPointLights::RenderFogEffect()
     const CVector &camPos = TheCamera.GetPosition();
     const uint32 timeMs = CTimer::GetTimeInMilliseconds();
 #ifdef PLATFORM_3DS
+    const CVector camForward = TheCamera.GetForward();
+    const float dirFogRot = (timeMs & 8191) * (6.28f / 8192.0f);
     float fogFrameScreens = 0.0f;
 #endif
 
@@ -328,6 +474,135 @@ void CPointLights::RenderFogEffect()
             {
                 if (aLights[Light].Type == PLTYPE_DIRECTIONAL)
                 {
+#ifdef PLATFORM_3DS
+                    const CVector &lightCoors = aLights[Light].Coors;
+                    const CVector &lightDir = aLights[Light].Dir;
+                    const float maxDirCamDist = POINTLIGHT_FOG_CAMERA_DIST + POINTLIGHT_DIRECTIONAL_FOG_LENGTH;
+                    const float lightCamDx = lightCoors.x - camPos.x;
+                    const float lightCamDy = lightCoors.y - camPos.y;
+                    if (lightCamDx * lightCamDx + lightCamDy * lightCamDy > maxDirCamDist * maxDirCamDist)
+                        continue;
+
+                    EndPoint = lightCoors + lightDir * POINTLIGHT_DIRECTIONAL_FOG_LENGTH;
+                    const float startFwd = DotProduct(lightCoors - camPos, camForward);
+                    const float endFwd = DotProduct(EndPoint - camPos, camForward);
+                    if (startFwd < -7.5f && endFwd < -7.5f)
+                        continue;
+
+                    if (EndPoint.x < lightCoors.x)
+                    {
+                        MinX = EndPoint.x;
+                        MaxX = lightCoors.x;
+                    }
+                    else
+                    {
+                        MinX = lightCoors.x;
+                        MaxX = EndPoint.x;
+                    }
+                    if (EndPoint.y < lightCoors.y)
+                    {
+                        MinY = EndPoint.y;
+                        MaxY = lightCoors.y;
+                    }
+                    else
+                    {
+                        MinY = lightCoors.y;
+                        MaxY = EndPoint.y;
+                    }
+
+                    MinX -= 5.0f;
+                    MaxX += 5.0f;
+                    MinY -= 5.0f;
+                    MaxY += 5.0f;
+
+                    // Snap raycast start height to a 2-meter grid so paired headlights reuse cached ground Z.
+                    const float snappedZ = CMaths::Floor(lightCoors.z * 0.5f) * 2.0f + 10.0f;
+                    const float invDirFogLength = 1.0f / POINTLIGHT_DIRECTIONAL_FOG_LENGTH;
+                    const float dirFogIntensityScale = OurFoggyness * 50.0f;
+
+                    const int32 startGridX = (Int16)MinX / POINTLIGHT_DIRECTIONAL_FOG_GRID;
+                    const int32 startX = startGridX * POINTLIGHT_DIRECTIONAL_FOG_GRID;
+                    const int32 endX = (Int16)MaxX + POINTLIGHT_DIRECTIONAL_FOG_GRID;
+                    const int32 startGridY = (Int16)MinY / POINTLIGHT_DIRECTIONAL_FOG_GRID;
+                    const int32 startY = startGridY * POINTLIGHT_DIRECTIONAL_FOG_GRID;
+                    const int32 endY = (Int16)MaxY + POINTLIGHT_DIRECTIONAL_FOG_GRID;
+
+                    for (int32 LoopX = startX, gridX = startGridX; LoopX <= endX;
+                         LoopX += POINTLIGHT_DIRECTIONAL_FOG_GRID, gridX++)
+                    {
+                        if (fogFrameScreens >= PORT3DS_FOG_FRAME_MAX_SCREENS)
+                            break;
+                        const float relX = (float)LoopX - lightCoors.x;
+                        const float relXSqr = relX * relX;
+                        const float relXDot = relX * lightDir.x;
+
+                        for (int32 LoopY = startY, gridY = startGridY; LoopY <= endY;
+                             LoopY += POINTLIGHT_DIRECTIONAL_FOG_GRID, gridY++)
+                        {
+                            if (fogFrameScreens >= PORT3DS_FOG_FRAME_MAX_SCREENS)
+                                break;
+                            Int16 RandomKey = (Int16)((gridX ^ gridY) & 15);
+                            if (RandomKey & 1)
+                            {
+                                RandomKey >>= 1;
+
+                                const float relY = (float)LoopY - lightCoors.y;
+                                const float relXYDot = relXDot + relY * lightDir.y;
+                                const float relXYSqr = relXSqr + relY * relY;
+                                if (relXYDot > 0.0f && relXYDot < POINTLIGHT_DIRECTIONAL_FOG_LENGTH &&
+                                    relXYSqr - relXYDot * relXYDot < 25.0f)
+                                {
+                                    float groundZ;
+                                    if (ProcessVerticalLineUsingCache(CVector((float)LoopX, (float)LoopY, snappedZ),
+                                                                      &groundZ))
+                                    {
+                                        const float sampleZ = groundZ + 1.3f;
+                                        RelZ = sampleZ - lightCoors.z;
+                                        Dot = relXYDot + RelZ * lightDir.z;
+                                        if (Dot > 0.0f && Dot < POINTLIGHT_DIRECTIONAL_FOG_LENGTH)
+                                        {
+                                            LengthRelSqr = relXYSqr + RelZ * RelZ;
+                                            LengthSideSqr = LengthRelSqr - Dot * Dot;
+
+                                            if (LengthSideSqr < 25.0f)
+                                            {
+                                                LengthRel = CMaths::Sqrt(LengthRelSqr);
+                                                const float dotNorm = Dot * invDirFogLength;
+                                                I = (Dot / LengthRel) * dirFogIntensityScale;
+                                                I *= 1.0f - dotNorm * dotNorm;
+                                                I *= 1.0f - LengthSideSqr * (1.0f / 25.0f);
+
+                                                float ScaleX, ScaleY;
+                                                if (CSprite::CalcScreenCoors(
+                                                        CVector((float)LoopX, (float)LoopY, sampleZ), &ScreenCoors,
+                                                        &ScaleX, &ScaleY, true, true))
+                                                {
+                                                    float fogSizeX = FogSizes[RandomKey] * ScaleX;
+                                                    float fogSizeY = FogSizes[RandomKey] * ScaleY;
+                                                    float fogScreens = PortFxScreenQuadScreens(
+                                                        ScreenCoors.x, ScreenCoors.y, fogSizeX, fogSizeY,
+                                                        (float)RsGlobal.screenWidth, (float)RsGlobal.screenHeight);
+                                                    if (fogScreens > 0.0f &&
+                                                        fogScreens <= PORT3DS_FOG_BILLBOARD_MAX_SCREENS &&
+                                                        fogFrameScreens + fogScreens <= PORT3DS_FOG_FRAME_MAX_SCREENS)
+                                                    {
+                                                        BeginFogEffectRender(bRenderStateSet);
+                                                        fogFrameScreens += fogScreens;
+                                                        const float RecipZ = 1.0f / ScreenCoors.z;
+                                                        CSprite::RenderBufferedOneXLUSprite_Rotate_Aspect(
+                                                            ScreenCoors.x, ScreenCoors.y, ScreenCoors.z, fogSizeX,
+                                                            fogSizeY, I * aLights[Light].Red, I * aLights[Light].Green,
+                                                            I * aLights[Light].Blue, I, RecipZ, dirFogRot, 255);
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+#else
                     EndPoint = aLights[Light].Coors + aLights[Light].Dir * POINTLIGHT_DIRECTIONAL_FOG_LENGTH;
 
                     if (EndPoint.x < aLights[Light].Coors.x)
@@ -360,18 +635,10 @@ void CPointLights::RenderFogEffect()
                          LoopX <= (Int16)MaxX + POINTLIGHT_DIRECTIONAL_FOG_GRID;
                          LoopX += POINTLIGHT_DIRECTIONAL_FOG_GRID)
                     {
-#ifdef PLATFORM_3DS
-                        if (fogFrameScreens >= PORT3DS_FOG_FRAME_MAX_SCREENS)
-                            break;
-#endif
                         for (int32 LoopY = (Int16)MinY - (Int16)MinY % POINTLIGHT_DIRECTIONAL_FOG_GRID;
                              LoopY <= (Int16)MaxY + POINTLIGHT_DIRECTIONAL_FOG_GRID;
                              LoopY += POINTLIGHT_DIRECTIONAL_FOG_GRID)
                         {
-#ifdef PLATFORM_3DS
-                            if (fogFrameScreens >= PORT3DS_FOG_FRAME_MAX_SCREENS)
-                                break;
-#endif
                             Int16 RandomKey = ((LoopX >> 2) ^ (LoopY >> 2)) & 15;
                             if (RandomKey & 1)
                             {
@@ -414,26 +681,6 @@ void CPointLights::RenderFogEffect()
                                                                              &ScreenCoors, &ScaleX, &ScaleY, true,
                                                                              true))
                                                 {
-#ifdef PLATFORM_3DS
-                                                    float fogSizeX = FogSizes[RandomKey] * ScaleX;
-                                                    float fogSizeY = FogSizes[RandomKey] * ScaleY;
-                                                    float fogScreens = PortFxScreenQuadScreens(
-                                                        ScreenCoors.x, ScreenCoors.y, fogSizeX, fogSizeY,
-                                                        (float)RsGlobal.screenWidth, (float)RsGlobal.screenHeight);
-                                                    if (fogScreens > 0.0f &&
-                                                        fogScreens <= PORT3DS_FOG_BILLBOARD_MAX_SCREENS &&
-                                                        fogFrameScreens + fogScreens <= PORT3DS_FOG_FRAME_MAX_SCREENS)
-                                                    {
-                                                        BeginFogEffectRender(bRenderStateSet);
-                                                        fogFrameScreens += fogScreens;
-                                                        const float RecipZ = 1.0f / ScreenCoors.z;
-                                                        CSprite::RenderBufferedOneXLUSprite_Rotate_Aspect(
-                                                            ScreenCoors.x, ScreenCoors.y, ScreenCoors.z, fogSizeX,
-                                                            fogSizeY, I * aLights[Light].Red, I * aLights[Light].Green,
-                                                            I * aLights[Light].Blue, I, RecipZ,
-                                                            (timeMs & 8191) * (6.28f / 8192.0f), 255);
-                                                    }
-#else
                                                     BeginFogEffectRender(bRenderStateSet);
                                                     const float RecipZ = 1.0f / ScreenCoors.z;
                                                     CSprite::RenderBufferedOneXLUSprite_Rotate_Aspect(
@@ -442,7 +689,6 @@ void CPointLights::RenderFogEffect()
                                                         I * aLights[Light].Red, I * aLights[Light].Green,
                                                         I * aLights[Light].Blue, I, RecipZ,
                                                         (timeMs & 8191) * (6.28f / 8192.0f), 255);
-#endif
                                                 }
                                             }
                                         }
@@ -451,6 +697,7 @@ void CPointLights::RenderFogEffect()
                             }
                         }
                     }
+#endif
                 }
                 else if (aLights[Light].Type == PLTYPE_POINTLIGHT || aLights[Light].Type == PLTYPE_ONLYFOGEFFECT ||
                          aLights[Light].Type == PLTYPE_ONLYFOGEFFECT_ALWAYS)

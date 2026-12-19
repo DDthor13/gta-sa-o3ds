@@ -111,6 +111,10 @@ void CCoronas::RenderOutGeometryBufferForReflections()
     }
 }
 
+#ifdef PLATFORM_3DS
+static void PortCoronaResetCaches();
+#endif
+
 void CCoronas::Init()
 {
     UInt16 CoronaNum, C;
@@ -133,6 +137,9 @@ void CCoronas::Init()
     for (C = 0; C < MAX_NUM_CORONAS; C++)
         aCoronas[C].Identifier = 0;
 
+#ifdef PLATFORM_3DS
+    PortCoronaResetCaches();
+#endif
     NumCoronas = 0;
 }
 
@@ -184,6 +191,201 @@ static CEntity *apPortCoronaBlocker[MAX_NUM_CORONAS];
 static bool abPortCoronaBlocked[MAX_NUM_CORONAS];
 static UInt32 anPortCoronaTested[MAX_NUM_CORONAS];
 
+// Cached flare visibility per corona slot to avoid full LOS raycasts every frame.
+static bool abPortFlareClear[MAX_NUM_CORONAS];
+static u_native anPortFlareCheckedId[MAX_NUM_CORONAS];
+static UInt32 anPortFlareCheckedStep[MAX_NUM_CORONAS];
+
+// Open-addressed hash table mapping corona identifiers to active slot indices in O(1).
+static const Int32 PORT_CORONA_HASH_SIZE = 128;
+static const UInt32 PORT_CORONA_HASH_MASK = PORT_CORONA_HASH_SIZE - 1;
+
+struct PortCoronaHashEntry
+{
+    u_native id;
+    uint8 slotPlusOne;
+};
+
+static PortCoronaHashEntry s_portCoronaHash[PORT_CORONA_HASH_SIZE];
+static UInt32 s_portCoronaUsedMask[2];
+static Int32 s_portCoronaActiveCount;
+
+static inline UInt32 PortCoronaHashId(u_native id)
+{
+    UInt32 h = (UInt32)(id ^ (id >> 16));
+    h *= 0x45d9f3bu;
+    h ^= h >> 16;
+    return h & PORT_CORONA_HASH_MASK;
+}
+
+static void PortCoronaResetCaches()
+{
+    for (Int32 i = 0; i < PORT_CORONA_HASH_SIZE; i++)
+    {
+        s_portCoronaHash[i].id = 0;
+        s_portCoronaHash[i].slotPlusOne = 0;
+    }
+    s_portCoronaUsedMask[0] = 0;
+    s_portCoronaUsedMask[1] = 0;
+    s_portCoronaActiveCount = 0;
+    for (Int32 i = 0; i < MAX_NUM_CORONAS; i++)
+    {
+        abPortFlareClear[i] = false;
+        anPortFlareCheckedId[i] = 0;
+        anPortFlareCheckedStep[i] = 0;
+    }
+}
+
+static Int32 PortCoronaHashFind(u_native id)
+{
+    if (id == 0 || s_portCoronaActiveCount == 0)
+        return MAX_NUM_CORONAS;
+    UInt32 idx = PortCoronaHashId(id);
+    for (Int32 probe = 0; probe < PORT_CORONA_HASH_SIZE; probe++)
+    {
+        const uint8 encoded = s_portCoronaHash[idx].slotPlusOne;
+        if (encoded == 0)
+            return MAX_NUM_CORONAS;
+        if (s_portCoronaHash[idx].id == id)
+            return (Int32)(encoded - 1);
+        idx = (idx + 1) & PORT_CORONA_HASH_MASK;
+    }
+    return MAX_NUM_CORONAS;
+}
+
+static void PortCoronaHashInsert(u_native id, Int32 slot)
+{
+    if (id == 0)
+        return;
+    UInt32 idx = PortCoronaHashId(id);
+    for (Int32 probe = 0; probe < PORT_CORONA_HASH_SIZE; probe++)
+    {
+        if (s_portCoronaHash[idx].slotPlusOne == 0)
+        {
+            s_portCoronaHash[idx].id = id;
+            s_portCoronaHash[idx].slotPlusOne = (uint8)(slot + 1);
+            s_portCoronaActiveCount++;
+            return;
+        }
+        if (s_portCoronaHash[idx].id == id)
+        {
+            s_portCoronaHash[idx].slotPlusOne = (uint8)(slot + 1);
+            return;
+        }
+        idx = (idx + 1) & PORT_CORONA_HASH_MASK;
+    }
+}
+
+// Remove an entry using backward-shift deletion so probe chains never accumulate tombstones.
+static void PortCoronaHashRemove(u_native id)
+{
+    if (id == 0)
+        return;
+    UInt32 idx = PortCoronaHashId(id);
+    for (Int32 probe = 0; probe < PORT_CORONA_HASH_SIZE; probe++)
+    {
+        if (s_portCoronaHash[idx].slotPlusOne == 0)
+            return;
+        if (s_portCoronaHash[idx].id == id)
+        {
+            UInt32 hole = idx;
+            UInt32 cur = (hole + 1) & PORT_CORONA_HASH_MASK;
+            while (s_portCoronaHash[cur].slotPlusOne != 0)
+            {
+                const UInt32 home = PortCoronaHashId(s_portCoronaHash[cur].id);
+                const UInt32 distCur = (cur - home) & PORT_CORONA_HASH_MASK;
+                const UInt32 distHole = (hole - home) & PORT_CORONA_HASH_MASK;
+                if (distHole < distCur)
+                {
+                    s_portCoronaHash[hole] = s_portCoronaHash[cur];
+                    hole = cur;
+                }
+                cur = (cur + 1) & PORT_CORONA_HASH_MASK;
+            }
+            s_portCoronaHash[hole].id = 0;
+            s_portCoronaHash[hole].slotPlusOne = 0;
+            if (s_portCoronaActiveCount > 0)
+                s_portCoronaActiveCount--;
+            return;
+        }
+        idx = (idx + 1) & PORT_CORONA_HASH_MASK;
+    }
+}
+
+static inline Int32 PortCoronaFindFreeSlot()
+{
+    const UInt32 free0 = ~s_portCoronaUsedMask[0];
+    if (free0)
+    {
+#if defined(__GNUC__)
+        return (Int32)__builtin_ctz(free0);
+#else
+        for (Int32 i = 0; i < 32; i++)
+            if (free0 & (1u << i))
+                return i;
+#endif
+    }
+    const UInt32 free1 = ~s_portCoronaUsedMask[1];
+    if (free1)
+    {
+#if defined(__GNUC__)
+        return 32 + (Int32)__builtin_ctz(free1);
+#else
+        for (Int32 i = 0; i < 32; i++)
+            if (free1 & (1u << i))
+                return 32 + i;
+#endif
+    }
+    return MAX_NUM_CORONAS;
+}
+
+static inline void PortCoronaSetSlotId(Int32 slot, u_native id)
+{
+    const u_native prevId = CCoronas::aCoronas[slot].Identifier;
+    if (prevId)
+        PortCoronaHashRemove(prevId);
+    CCoronas::aCoronas[slot].Identifier = id;
+    PortCoronaHashInsert(id, slot);
+    s_portCoronaUsedMask[slot >> 5] |= (1u << (slot & 31));
+    anPortFlareCheckedId[slot] = 0;
+    abPortFlareClear[slot] = false;
+}
+
+static inline void PortCoronaClearSlotId(Int32 slot)
+{
+    const u_native oldId = CCoronas::aCoronas[slot].Identifier;
+    if (oldId)
+        PortCoronaHashRemove(oldId);
+    CCoronas::aCoronas[slot].Identifier = 0;
+    s_portCoronaUsedMask[slot >> 5] &= ~(1u << (slot & 31));
+    anPortFlareCheckedId[slot] = 0;
+    abPortFlareClear[slot] = false;
+}
+
+// Compute clipped screen-area fraction for an axis-aligned 2D lens-flare quad.
+static inline float PortCoronaFlareQuadScreens(float qx, float qy, float hw, float hh, float sw, float sh,
+                                               float invScreenArea)
+{
+    if (hw <= 0.0f || hh <= 0.0f)
+        return 0.0f;
+    float minX = qx - hw;
+    float maxX = qx + hw;
+    float minY = qy - hh;
+    float maxY = qy + hh;
+    if (maxX <= 0.0f || minX >= sw || maxY <= 0.0f || minY >= sh)
+        return 0.0f;
+    if (minX < 0.0f)
+        minX = 0.0f;
+    if (maxX > sw)
+        maxX = sw;
+    if (minY < 0.0f)
+        minY = 0.0f;
+    if (maxY > sh)
+        maxY = sh;
+    const float area = (maxX - minX) * (maxY - minY) * invScreenArea;
+    return area > 1.0f ? 1.0f : area;
+}
+
 // The corona's line to the camera blocked
 // - half rate: kept a frame after each test
 // - new coronas always tested
@@ -224,7 +426,6 @@ struct PortCoronaFlareItem
     float mult;
     Int16 index;
     Int16 intensity16;
-    bool bFlareClear;
     bool bDrawSpectrum;
 };
 #endif
@@ -236,7 +437,11 @@ void CRegisteredCorona::Update()
 
     if (bIsAttachedToEntity && !pEntityAttachedTo)
     {
+#ifdef PLATFORM_3DS
+        PortCoronaClearSlotId((Int32)(this - CCoronas::aCoronas));
+#else
         Identifier = 0;
+#endif
         CCoronas::NumCoronas--;
         return;
     }
@@ -299,7 +504,11 @@ void CRegisteredCorona::Update()
 
     if (FadedIntensity == 0 && !JustCreated)
     {
+#ifdef PLATFORM_3DS
+        PortCoronaClearSlotId((Int32)(this - CCoronas::aCoronas));
+#else
         Identifier = 0;
+#endif
         CCoronas::NumCoronas--;
     }
 
@@ -582,19 +791,23 @@ void CCoronas::Render()
 
 #ifdef PLATFORM_3DS
                             // Skip detached screen-plane lens flares during stereoscopic 3D rendering.
-                            if (!PortRenderStereoActive())
+                            if (pFlareDef && pFlareDef->Sprite && !PortRenderStereoActive())
                             {
-                                CColPoint colPoint;
-                                CEntity *pHitEntity;
-                                // All entries in a flare sequence share the same corona-to-camera ray.
-                                bool bFlareClear = !CWorld::ProcessLineOfSight(
-                                    coronaCoords, camPos, colPoint, pHitEntity, false, true, true, false, false, false,
-                                    false, true);
-                                bool bDrawSpectrum =
-                                    (aCoronas[Index].FlareType == FLARETYPE_HEADLIGHTS &&
-                                     CWeather::HeadLightsSpectrum != 0.0f && CGame::currArea == AREA_MAIN_MAP);
+                                // Refresh flare visibility when the slot ID changes or on staggered flicker steps.
+                                const UInt32 flareCheckStep = (FlickerStep + (UInt32)(Index & 1)) >> 1;
+                                if (anPortFlareCheckedId[Index] != aCoronas[Index].Identifier ||
+                                    anPortFlareCheckedStep[Index] != flareCheckStep)
+                                {
+                                    CColPoint colPoint;
+                                    CEntity *pHitEntity;
+                                    abPortFlareClear[Index] = !CWorld::ProcessLineOfSight(
+                                        coronaCoords, camPos, colPoint, pHitEntity, false, true, true, false, false,
+                                        false, false, true);
+                                    anPortFlareCheckedId[Index] = aCoronas[Index].Identifier;
+                                    anPortFlareCheckedStep[Index] = flareCheckStep;
+                                }
 
-                                if (pFlareDef && (bFlareClear || bDrawSpectrum) && pFlareDef->Sprite)
+                                if (abPortFlareClear[Index])
                                 {
                                     PortCoronaFlareItem &flare = drawFlares[countFlares++];
                                     flare.flareDef = pFlareDef;
@@ -603,8 +816,9 @@ void CCoronas::Render()
                                     flare.mult = Mult;
                                     flare.index = Index;
                                     flare.intensity16 = Intensity16;
-                                    flare.bFlareClear = bFlareClear;
-                                    flare.bDrawSpectrum = bDrawSpectrum;
+                                    flare.bDrawSpectrum =
+                                        (aCoronas[Index].FlareType == FLARETYPE_HEADLIGHTS &&
+                                         CWeather::HeadLightsSpectrum != 0.0f && CGame::currArea == AREA_MAIN_MAP);
                                 }
                             }
 #else
@@ -738,67 +952,135 @@ void CCoronas::Render()
     if (countFlares > 0 && !PortRenderStereoActive())
     {
         RwRaster *flareRaster = RwTextureGetRaster(gpCoronaTexture[CORONATYPE_SHINYSTAR]);
-        PortCoronaBatchActions actions = PortCoronaBatchTransition(batchState, flareRaster, false);
-        if (actions.flush)
-            CSprite::FlushSpriteBuffer();
-        if (actions.setZTest)
-            RwRenderStateSet(rwRENDERSTATEZTESTENABLE, actions.zTestValue ? (void *)TRUE : (void *)FALSE);
-        if (actions.setRaster)
-            RwRenderStateSet(rwRENDERSTATETEXTURERASTER, flareRaster);
+        bool flareBatchStarted = false;
+        const float fScreenW = (float)ScreenWidth;
+        const float fScreenH = (float)ScreenHeight;
+        const float invScreenArea = (fScreenW > 0.0f && fScreenH > 0.0f) ? (1.0f / (fScreenW * fScreenH)) : 0.0f;
+        const float maxFlareScreens = 1.4f;
+        float flareScreensUsed = 0.0f;
 
-        for (Int32 i = 0; i < countFlares; i++)
+        for (Int32 i = 0; i < countFlares && flareScreensUsed < maxFlareScreens; i++)
         {
             const PortCoronaFlareItem &item = drawFlares[i];
             const CRegisteredCorona &corona = aCoronas[item.index];
-            if (item.bFlareClear)
+            const float offsetX = item.screenX - HalfScreenWidth;
+            const float offsetY = item.screenY - HalfScreenHeight;
+
+            const CFlareDefinition *pFlareDef = item.flareDef;
+            while (pFlareDef->Sprite && flareScreensUsed < maxFlareScreens)
             {
-                const CFlareDefinition *pFlareDef = item.flareDef;
-                while (pFlareDef->Sprite)
+                RwRGBA TempCol;
+                TempCol.red = (RwUInt8)(corona.Red * pFlareDef->RedMult * item.mult);
+                TempCol.green = (RwUInt8)(corona.Green * pFlareDef->GreenMult * item.mult);
+                TempCol.blue = (RwUInt8)(corona.Blue * pFlareDef->BlueMult * item.mult);
+                TempCol.alpha = 255;
+
+                if (TempCol.red | TempCol.green | TempCol.blue)
                 {
-                    RwRGBA TempCol;
-                    TempCol.red = corona.Red * pFlareDef->RedMult * item.mult;
-                    TempCol.green = corona.Green * pFlareDef->GreenMult * item.mult;
-                    TempCol.blue = corona.Blue * pFlareDef->BlueMult * item.mult;
-                    TempCol.alpha = 255;
-
-                    CSprite::RenderBufferedOneXLUSprite2D(
-                        pFlareDef->Position * (item.screenX - HalfScreenWidth) + HalfScreenWidth,
-                        pFlareDef->Position * (item.screenY - HalfScreenHeight) + HalfScreenHeight,
-                        SCALE_HUD_X(pFlareDef->Size * 4.0f), SCALE_HUD_Y(pFlareDef->Size * 4.0f), TempCol, 255, 255);
-
-                    pFlareDef++;
+                    const float qx = pFlareDef->Position * offsetX + HalfScreenWidth;
+                    const float qy = pFlareDef->Position * offsetY + HalfScreenHeight;
+                    const float hw = SCALE_HUD_X(pFlareDef->Size * 4.0f);
+                    const float hh = SCALE_HUD_Y(pFlareDef->Size * 4.0f);
+                    const float quadScreens =
+                        PortCoronaFlareQuadScreens(qx, qy, hw, hh, fScreenW, fScreenH, invScreenArea);
+                    if (quadScreens > 0.0f && flareScreensUsed + quadScreens <= maxFlareScreens)
+                    {
+                        if (!flareBatchStarted)
+                        {
+                            PortCoronaBatchActions actions = PortCoronaBatchTransition(batchState, flareRaster, false);
+                            if (actions.flush)
+                                CSprite::FlushSpriteBuffer();
+                            if (actions.setZTest)
+                                RwRenderStateSet(rwRENDERSTATEZTESTENABLE,
+                                                 actions.zTestValue ? (void *)TRUE : (void *)FALSE);
+                            if (actions.setRaster)
+                                RwRenderStateSet(rwRENDERSTATETEXTURERASTER, flareRaster);
+                            flareBatchStarted = true;
+                        }
+                        flareScreensUsed += quadScreens;
+                        CSprite::RenderBufferedOneXLUSprite2D(qx, qy, hw, hh, TempCol, 255, 255);
+                    }
                 }
+
+                pFlareDef++;
             }
 
-            if (item.bDrawSpectrum)
+            if (item.bDrawSpectrum && flareScreensUsed < maxFlareScreens)
             {
-                const CFlareDefinition *pFlareDef = HeadLightsFlareDef;
-                while (pFlareDef->Sprite)
+                const CFlareDefinition *pSpecDef = HeadLightsFlareDef;
+                while (pSpecDef->Sprite && flareScreensUsed < maxFlareScreens)
                 {
-                    RwRGBA TempCol;
-                    TempCol.red = CWeather::HeadLightsSpectrum * (corona.Red * pFlareDef->RedMult) * (1.0f / 256.0f);
-                    TempCol.green = 0;
-                    TempCol.blue = 0;
-                    TempCol.alpha = 255;
+                    const Int16 specIntensity = (Int16)((pSpecDef->IntensityMult * item.intensity16) >> 8);
+                    if (specIntensity > 0)
+                    {
+                        const float hw = SCALE_HUD_X(pSpecDef->Size);
+                        const float hh = SCALE_HUD_Y(pSpecDef->Size);
 
-                    CSprite::RenderBufferedOneXLUSprite2D(
-                        (pFlareDef->Position + 0.05f) * (item.screenX - HalfScreenWidth) + HalfScreenWidth,
-                        (pFlareDef->Position + 0.05f) * (item.screenY - HalfScreenHeight) + HalfScreenHeight,
-                        SCALE_HUD_X(pFlareDef->Size), SCALE_HUD_Y(pFlareDef->Size), TempCol,
-                        (pFlareDef->IntensityMult * item.intensity16) >> 8, 255);
+                        RwRGBA TempCol;
+                        TempCol.red = (RwUInt8)(CWeather::HeadLightsSpectrum * (corona.Red * pSpecDef->RedMult) *
+                                                (1.0f / 256.0f));
+                        TempCol.green = 0;
+                        TempCol.blue = 0;
+                        TempCol.alpha = 255;
 
-                    TempCol.red = 0;
-                    TempCol.green = 0;
-                    TempCol.blue = CWeather::HeadLightsSpectrum * (corona.Blue * pFlareDef->BlueMult) * (1.0f / 256.0f);
-                    TempCol.alpha = 255;
+                        if (TempCol.red)
+                        {
+                            const float qx = (pSpecDef->Position + 0.05f) * offsetX + HalfScreenWidth;
+                            const float qy = (pSpecDef->Position + 0.05f) * offsetY + HalfScreenHeight;
+                            const float quadScreens =
+                                PortCoronaFlareQuadScreens(qx, qy, hw, hh, fScreenW, fScreenH, invScreenArea);
+                            if (quadScreens > 0.0f && flareScreensUsed + quadScreens <= maxFlareScreens)
+                            {
+                                if (!flareBatchStarted)
+                                {
+                                    PortCoronaBatchActions actions =
+                                        PortCoronaBatchTransition(batchState, flareRaster, false);
+                                    if (actions.flush)
+                                        CSprite::FlushSpriteBuffer();
+                                    if (actions.setZTest)
+                                        RwRenderStateSet(rwRENDERSTATEZTESTENABLE,
+                                                         actions.zTestValue ? (void *)TRUE : (void *)FALSE);
+                                    if (actions.setRaster)
+                                        RwRenderStateSet(rwRENDERSTATETEXTURERASTER, flareRaster);
+                                    flareBatchStarted = true;
+                                }
+                                flareScreensUsed += quadScreens;
+                                CSprite::RenderBufferedOneXLUSprite2D(qx, qy, hw, hh, TempCol, specIntensity, 255);
+                            }
+                        }
 
-                    CSprite::RenderBufferedOneXLUSprite2D(
-                        (pFlareDef->Position - 0.05f) * (item.screenX - HalfScreenWidth) + HalfScreenWidth,
-                        (pFlareDef->Position - 0.05f) * (item.screenY - HalfScreenHeight) + HalfScreenHeight,
-                        SCALE_HUD_X(pFlareDef->Size), SCALE_HUD_Y(pFlareDef->Size), TempCol,
-                        (pFlareDef->IntensityMult * item.intensity16) >> 8, 255);
+                        TempCol.red = 0;
+                        TempCol.blue = (RwUInt8)(CWeather::HeadLightsSpectrum * (corona.Blue * pSpecDef->BlueMult) *
+                                                 (1.0f / 256.0f));
 
-                    pFlareDef++;
+                        if (TempCol.blue)
+                        {
+                            const float qx = (pSpecDef->Position - 0.05f) * offsetX + HalfScreenWidth;
+                            const float qy = (pSpecDef->Position - 0.05f) * offsetY + HalfScreenHeight;
+                            const float quadScreens =
+                                PortCoronaFlareQuadScreens(qx, qy, hw, hh, fScreenW, fScreenH, invScreenArea);
+                            if (quadScreens > 0.0f && flareScreensUsed + quadScreens <= maxFlareScreens)
+                            {
+                                if (!flareBatchStarted)
+                                {
+                                    PortCoronaBatchActions actions =
+                                        PortCoronaBatchTransition(batchState, flareRaster, false);
+                                    if (actions.flush)
+                                        CSprite::FlushSpriteBuffer();
+                                    if (actions.setZTest)
+                                        RwRenderStateSet(rwRENDERSTATEZTESTENABLE,
+                                                         actions.zTestValue ? (void *)TRUE : (void *)FALSE);
+                                    if (actions.setRaster)
+                                        RwRenderStateSet(rwRENDERSTATETEXTURERASTER, flareRaster);
+                                    flareBatchStarted = true;
+                                }
+                                flareScreensUsed += quadScreens;
+                                CSprite::RenderBufferedOneXLUSprite2D(qx, qy, hw, hh, TempCol, specIntensity, 255);
+                            }
+                        }
+                    }
+
+                    pSpecDef++;
                 }
             }
         }
@@ -837,6 +1119,11 @@ void CCoronas::RenderReflections()
     RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void *)rwBLENDONE);
     RwRenderStateSet(rwRENDERSTATETEXTURERASTER, RwTextureGetRaster(gpCoronaTexture[CORONATYPE_REFLECTION]));
 
+#ifdef PLATFORM_3DS
+    const CVector &camPos = TheCamera.GetPosition();
+    const CVector &camFwd = TheCamera.GetForward();
+#endif
+
     for (int32 Index = 0; Index < MAX_NUM_CORONAS; Index++)
     {
         if (aCoronas[Index].Identifier && (aCoronas[Index].FadedIntensity > 0 || aCoronas[Index].Intensity > 0))
@@ -852,6 +1139,16 @@ void CCoronas::RenderReflections()
                 {
                     Coordinates = aCoronas[Index].Coordinates;
                 }
+
+#ifdef PLATFORM_3DS
+                // Reject out-of-range or behind-camera coronas before vertical ground raycasts.
+                RangeDist = MIN(CORONA_REFLECTION_MAX_RANGE, aCoronas[Index].Range * 0.75f);
+                const CVector delta = Coordinates - camPos;
+                if (delta.x * delta.x + delta.y * delta.y > RangeDist * RangeDist)
+                    continue;
+                if (DotProduct(camFwd, delta) < -aCoronas[Index].Size * 2.0f)
+                    continue;
+#endif
 
                 if (aCoronas[Index].bHasValidHeightAboveGround)
                 {
@@ -1129,6 +1426,40 @@ void CCoronas::RegisterCorona(u_native ID, CEntity *pAttachedToEntity, UInt8 R, 
             Intensity = (Dist - CORONA_NEON_FADE_NEAR_DIST) / 15.0f * Intensity;
     }
 
+#ifdef PLATFORM_3DS
+    if (ID == 0)
+        return;
+
+    Index = (UInt16)PortCoronaHashFind(ID);
+    if (Index == MAX_NUM_CORONAS)
+    {
+        if (Intensity == 0 || s_portCoronaActiveCount >= MAX_NUM_CORONAS)
+            return;
+
+        Index = (UInt16)PortCoronaFindFreeSlot();
+        if (Index == MAX_NUM_CORONAS)
+            return;
+
+        if (!bFullBrightAtStart)
+            aCoronas[Index].FadedIntensity = 0;
+        else
+            aCoronas[Index].FadedIntensity = 255;
+        aCoronas[Index].OffScreen = true;
+        aCoronas[Index].JustCreated = true;
+        aCoronas[Index].bHasValidHeightAboveGround = false;
+        PortCoronaSetSlotId(Index, ID);
+        NumCoronas++;
+    }
+    else
+    {
+        if (aCoronas[Index].FadedIntensity == 0 && Intensity == 0)
+        {
+            PortCoronaClearSlotId(Index);
+            NumCoronas--;
+            return;
+        }
+    }
+#else
     Index = 0;
     while (Index < MAX_NUM_CORONAS && aCoronas[Index].Identifier != ID)
         Index++;
@@ -1164,6 +1495,7 @@ void CCoronas::RegisterCorona(u_native ID, CEntity *pAttachedToEntity, UInt8 R, 
             return;
         }
     }
+#endif
 
     aCoronas[Index].Red = R;
     aCoronas[Index].Green = G;
@@ -1206,9 +1538,13 @@ void CCoronas::UpdateCoronaCoors(u_native ID, const CVector &Coors, float Range,
         Range * Range)
         return;
 
+#ifdef PLATFORM_3DS
+    Index = (UInt16)PortCoronaHashFind(ID);
+#else
     Index = 0;
     while (Index < MAX_NUM_CORONAS && aCoronas[Index].Identifier != ID)
         Index++;
+#endif
 
     if (Index != MAX_NUM_CORONAS)
     {

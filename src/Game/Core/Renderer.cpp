@@ -918,11 +918,16 @@ void CRenderer::RenderEverythingBarRoads()
 #ifdef PLATFORM_3DS
     PortVisibilitySpanEnd(PORT_SPAN_CAMERA, cameraSpan);
     // Render deferred GPU-skinned pedestrians while Core 2 builds the offloaded far list.
+    const bool deferPedWeapons = batchedPedCount > 1 && !CPostEffects::IsVisionFXActive();
+    if (deferPedWeapons)
+        CVisibilityPlugins::PortBeginDeferredPedWeapons();
     for (int32 i = 0; i < batchedPedCount; i++)
     {
         RenderOneNonRoad(batchedPeds[i]);
         PortRenderPartPoint();
     }
+    if (deferPedWeapons)
+        CVisibilityPlugins::PortEndAndRenderDeferredPedWeapons();
     PortRenderCollectFarList();
 #endif
 }
@@ -1150,7 +1155,14 @@ inline bool CRenderer::SetupVehiclePedLights(CPhysical *pEntity)
     {
         CVector Temp = pEntity->GetPosition();
         pEntity->m_lightingFromPointLights = 0.0f;
+#ifdef PLATFORM_3DS
+        float *pPointLightsTotal = (pEntity->GetIsTypePed() && ((CPed *)pEntity)->IsPlayer())
+                                       ? &pEntity->m_lightingFromPointLights
+                                       : NULL;
+        LightMult = CPointLights::GenerateLightsAffectingObject(&Temp, pPointLightsTotal, pEntity);
+#else
         LightMult = CPointLights::GenerateLightsAffectingObject(&Temp, &pEntity->m_lightingFromPointLights, pEntity);
+#endif
         LightMult = CMaths::MultNorm(LightMult, TEST_BASE_LIGHTING_VAL +
                                                     CMaths::MultNorm(pEntity->GetLightingFromCol(true),
                                                                      1.0f - TEST_BASE_LIGHTING_VAL));

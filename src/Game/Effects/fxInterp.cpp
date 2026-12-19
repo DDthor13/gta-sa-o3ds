@@ -137,6 +137,47 @@ FxInterpInfoU255_c::~FxInterpInfoU255_c()
 
 void FxInterpInfoU255_c::GetVal(float *values, float t)
 {
+#ifdef PLATFORM_3DS
+    const float invScale = 1.0f / FX_FIXED_SCALE;
+    if (m_numKeys == 1)
+    {
+        for (int32 v = 0; v < m_numAttribs; v++)
+            values[v] = (float)m_keys[v][0] * invScale;
+        return;
+    }
+
+    // Scale t into 8.8 time space once so keyframe search avoids per-step divisions.
+    float t256 = t * FX_FIXED_SCALE;
+    if (m_looped)
+    {
+        const float loopTime256 = (float)m_times[m_numKeys - 1];
+        if (loopTime256 > 0.0f)
+        {
+            const int32 numMults = (int32)(t256 / loopTime256);
+            t256 -= loopTime256 * (float)numMults;
+        }
+    }
+
+    for (int32 i = 1; i < m_numKeys; i++)
+    {
+        const float timeThis = (float)m_times[i];
+        if (t256 < timeThis)
+        {
+            const float timeLast = (float)m_times[i - 1];
+            const float d = (t256 - timeLast) / (timeThis - timeLast);
+            for (int32 v = 0; v < m_numAttribs; v++)
+            {
+                const float k0 = (float)m_keys[v][i - 1];
+                const float k1 = (float)m_keys[v][i];
+                values[v] = (k0 + d * (k1 - k0)) * invScale;
+            }
+            return;
+        }
+    }
+
+    for (int32 v = 0; v < m_numAttribs; v++)
+        values[v] = (float)m_keys[v][m_numKeys - 1] * invScale;
+#else
     if (m_numKeys == 1)
     {
         for (int32 v = 0; v < m_numAttribs; v++)
@@ -166,6 +207,7 @@ void FxInterpInfoU255_c::GetVal(float *values, float t)
 
     for (int32 v = 0; v < m_numAttribs; v++)
         values[v] = FX_DIV256(m_keys[v][m_numKeys - 1]);
+#endif
 }
 
 FxInterpInfo32_c::FxInterpInfo32_c()
@@ -184,24 +226,28 @@ void FxInterpInfo32_c::GetVal(float *values, float t)
     if (m_numKeys == 1)
     {
         for (int32 v = 0; v < m_numAttribs; v++)
-            values[v] = m_keys[v][0] * invScale;
+            values[v] = (float)m_keys[v][0] * invScale;
         return;
     }
 
+    float t256 = t * FX_FIXED_SCALE;
     if (m_looped)
     {
-        float loopTime = FX_DIV256(m_times[m_numKeys - 1]);
-        int32 numMults = (int32)(t / loopTime);
-        t -= loopTime * numMults;
+        const float loopTime256 = (float)m_times[m_numKeys - 1];
+        if (loopTime256 > 0.0f)
+        {
+            const int32 numMults = (int32)(t256 / loopTime256);
+            t256 -= loopTime256 * (float)numMults;
+        }
     }
 
     for (int32 i = 1; i < m_numKeys; i++)
     {
-        float timeThis = FX_DIV256(m_times[i]);
-        if (t < timeThis)
+        const float timeThis = (float)m_times[i];
+        if (t256 < timeThis)
         {
-            float timeLast = FX_DIV256(m_times[i - 1]);
-            float d = (t - timeLast) / (timeThis - timeLast);
+            const float timeLast = (float)m_times[i - 1];
+            const float d = (t256 - timeLast) / (timeThis - timeLast);
             for (int32 v = 0; v < m_numAttribs; v++)
             {
                 const float k0 = (float)m_keys[v][i - 1];
@@ -213,7 +259,7 @@ void FxInterpInfo32_c::GetVal(float *values, float t)
     }
 
     for (int32 v = 0; v < m_numAttribs; v++)
-        values[v] = m_keys[v][m_numKeys - 1] * invScale;
+        values[v] = (float)m_keys[v][m_numKeys - 1] * invScale;
 #else
     if (m_numKeys == 1)
     {
@@ -259,6 +305,47 @@ FxInterpInfo255_c::~FxInterpInfo255_c()
 
 void FxInterpInfo255_c::GetVal(float *values, float t)
 {
+#ifdef PLATFORM_3DS
+    const float invScale = 1.0f / FX_KEY255_SCALE;
+    if (m_numKeys == 1)
+    {
+        for (int32 v = 0; v < m_numAttribs; v++)
+            values[v] = (float)m_keys[v][0] * invScale;
+        return;
+    }
+
+    // Scale t into 8.8 time space once so keyframe search avoids per-step divisions.
+    float t256 = t * FX_FIXED_SCALE;
+    if (m_looped)
+    {
+        const float loopTime256 = (float)m_times[m_numKeys - 1];
+        if (loopTime256 > 0.0f)
+        {
+            const int32 numMults = (int32)(t256 / loopTime256);
+            t256 -= loopTime256 * (float)numMults;
+        }
+    }
+
+    for (int32 i = 1; i < m_numKeys; i++)
+    {
+        const float timeThis = (float)m_times[i];
+        if (t256 < timeThis)
+        {
+            const float timeLast = (float)m_times[i - 1];
+            const float d = (t256 - timeLast) / (timeThis - timeLast);
+            for (int32 v = 0; v < m_numAttribs; v++)
+            {
+                const float k0 = (float)m_keys[v][i - 1];
+                const float k1 = (float)m_keys[v][i];
+                values[v] = (k0 + d * (k1 - k0)) * invScale;
+            }
+            return;
+        }
+    }
+
+    for (int32 v = 0; v < m_numAttribs; v++)
+        values[v] = (float)m_keys[v][m_numKeys - 1] * invScale;
+#else
     if (m_numKeys == 1)
     {
         for (int32 v = 0; v < m_numAttribs; v++)
@@ -289,4 +376,5 @@ void FxInterpInfo255_c::GetVal(float *values, float t)
 
     for (int32 v = 0; v < m_numAttribs; v++)
         values[v] = m_keys[v][m_numKeys - 1] / FX_KEY255_SCALE;
+#endif
 }

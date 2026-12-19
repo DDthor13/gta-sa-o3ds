@@ -707,6 +707,9 @@ public:
         return CarAlarmState != 0 && CarAlarmState != CAR_ALARM_FITTED && GetStatus() != STATUS_WRECKED;
     }
     void DoHeadLightBeam(int32 lightId, CMatrix &matVehicle, bool8 isRight);
+#ifdef PLATFORM_3DS
+    static void FlushDeferredHeadLightBeams();
+#endif
     void ProcessCarAlarm();
     void DoFixedMachineGuns();
     void FireFixedMachineGuns();

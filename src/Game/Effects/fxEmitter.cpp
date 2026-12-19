@@ -349,7 +349,92 @@ void *FxEmitterPrt_c::operator new[](size_t nSize)
 FxEmitterBP_c::FxEmitterBP_c()
 {
     m_type = FX_PRIM_EMITTER;
+#ifdef PLATFORM_3DS
+    m_maxVisualRadius = 0.0f;
+    m_coarseBoundsReady = false;
+    m_canCoarseCull = false;
+    m_isSelfLit = false;
+#endif
 }
+
+#ifdef PLATFORM_3DS
+// Precompute a conservative billboard radius for coarse frustum culling before RenderInfo evaluation.
+void FxEmitterBP_c::ComputeCoarseBounds()
+{
+    m_coarseBoundsReady = true;
+    m_canCoarseCull = false;
+    m_isSelfLit = false;
+    m_maxVisualRadius = 0.0f;
+
+    bool hasSizeInfo = false;
+    bool hasSpriteRect = false;
+    float maxSizeX = 0.1f;
+    float maxSizeY = 0.1f;
+    float maxRectX = 0.5f;
+    float maxRectY = 0.5f;
+
+    for (int32 i = 0; i < m_fxInfoMan.m_numFxInfos; i++)
+    {
+        FxInfo_c *info = m_fxInfoMan.m_fxInfoPtrs[i];
+        if (!info)
+            continue;
+        const uint16 type = info->m_type;
+        if (!(type & FX_INFO_RENDER_GROUPS))
+            continue;
+
+        switch (type)
+        {
+        case FX_INFO_SIZE_DATA:
+        {
+            RenderInfo_t bounds;
+            info->GetValue(0.0f, 0.0f, -1.0f, 1.0f, false, &bounds);
+            const float sx = bounds.size.x + 0.5f * bounds.sizeBias.x;
+            const float sy = bounds.size.y + 0.5f * bounds.sizeBias.y;
+            if (!hasSizeInfo || sx > maxSizeX)
+                maxSizeX = sx;
+            if (!hasSizeInfo || sy > maxSizeY)
+                maxSizeY = sy;
+            hasSizeInfo = true;
+            break;
+        }
+        case FX_INFO_SPRITERECT_DATA:
+        {
+            RenderInfo_t bounds;
+            info->GetValue(0.0f, 0.0f, -1.0f, 1.0f, false, &bounds);
+            const float ry = bounds.spriteRect.x > bounds.spriteRect.y ? bounds.spriteRect.x : bounds.spriteRect.y;
+            const float rx = bounds.spriteRect.z > bounds.spriteRect.w ? bounds.spriteRect.z : bounds.spriteRect.w;
+            if (!hasSpriteRect || rx > maxRectX)
+                maxRectX = rx;
+            if (!hasSpriteRect || ry > maxRectY)
+                maxRectY = ry;
+            hasSpriteRect = true;
+            break;
+        }
+        case FX_INFO_SELFLIT_DATA:
+            m_isSelfLit = true;
+            break;
+        case FX_INFO_COLOUR_DATA:
+        case FX_INFO_ANIMTEX_DATA:
+        case FX_INFO_COLOURRANGE_DATA:
+        case FX_INFO_COLOURBRIGHT_DATA:
+            break;
+        default:
+            // Disable coarse culling for trail, smoke, flat, directional, or heat-haze emitters.
+            return;
+        }
+    }
+
+    if (!hasSizeInfo)
+        return;
+
+    const float radius = maxSizeX * maxRectX + maxSizeY * maxRectY;
+    if (radius > 0.0f)
+    {
+        m_maxVisualRadius = radius + 0.05f;
+        m_canCoarseCull = true;
+    }
+}
+#endif
 
 FxEmitterBP_c::~FxEmitterBP_c()
 {
@@ -449,6 +534,10 @@ void FxEmitterBP_c::Render(RwCamera *camPtr, uint32 txdHashKey, float brightness
     {
         return;
     }
+    if (!m_coarseBoundsReady)
+    {
+        ComputeCoarseBounds();
+    }
 #endif
 
     static RwImVertexIndex axisVertexIndices[4];
@@ -504,6 +593,19 @@ void FxEmitterBP_c::Render(RwCamera *camPtr, uint32 txdHashKey, float brightness
         {
             prtPos = prtPtr->m_pos;
         }
+
+#ifdef PLATFORM_3DS
+        const CVector toParticle = CVector(prtPos) - camPos;
+        const float depth = DotProduct(toParticle, camFwd);
+        const float sideMargin = 0.06f * (depth > 0.0f ? depth : 0.0f) + 0.3f;
+        if (m_canCoarseCull && IsParticleOutsideFrustum(frustumPlanes, prtPos, m_maxVisualRadius, sideMargin))
+        {
+            if (!m_isSelfLit && prtPtr->m_brightness <= FX_PRT_FULL_BRIGHTNESS)
+                brightness = prtPtr->m_brightness * 0.01f;
+            prtPtr = (FxEmitterPrt_c *)m_particleList.GetNext(prtPtr);
+            continue;
+        }
+#endif
 
         RenderInfo_t renderInfo;
         m_fxInfoMan.ProcessRenderInfo(prtPtr->m_fxSysPtr->m_currTime, prtPtr->m_currLife / prtPtr->m_life, 0.0f,
@@ -619,9 +721,6 @@ void FxEmitterBP_c::Render(RwCamera *camPtr, uint32 txdHashKey, float brightness
         float maxRadius = maxX + maxY;
 
 #ifdef PLATFORM_3DS
-        CVector toParticle = CVector(prtPos) - camPos;
-        float depth = DotProduct(toParticle, camFwd);
-        float sideMargin = 0.06f * (depth > 0.0f ? depth : 0.0f) + 0.3f;
         if (IsParticleOutsideFrustum(frustumPlanes, prtPos, maxRadius, sideMargin))
         {
             if (!renderInfo.isSelfLit && prtPtr->m_brightness <= FX_PRT_FULL_BRIGHTNESS)

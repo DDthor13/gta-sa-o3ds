@@ -57,6 +57,13 @@ class FxEmitterBP_c : public FxPrimBP_c
     uint16 m_lodEnd_ui16;
     bool8 m_hasFlatFxInfo;
     bool8 m_hasHeatHazeFxInfo;
+#ifdef PLATFORM_3DS
+    float m_maxVisualRadius;
+    bool8 m_coarseBoundsReady;
+    bool8 m_canCoarseCull;
+    bool8 m_isSelfLit;
+    void ComputeCoarseBounds();
+#endif
 public:
     FxEmitterBP_c();
     virtual ~FxEmitterBP_c();

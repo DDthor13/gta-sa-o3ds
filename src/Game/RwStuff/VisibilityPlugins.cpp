@@ -255,6 +255,36 @@ void CVisibilityPlugins::RenderWeaponForPed(CPed *pPed, bool bWeapon, bool bMuzz
     RwFrame *pWeaponFrame = RpClumpGetFrame(pPed->m_pWeaponClump);
     RwMatrix *pWeaponMatrix = RwFrameGetMatrix(pWeaponFrame);
 
+#ifdef PLATFORM_3DS
+    if (bWeapon || pPed->m_nGunFlashBlendAmount > 0)
+    {
+        *pWeaponMatrix = RpHAnimHierarchyGetMatrixArray(pHierarchy)[RpHAnimIDGetIndex(pHierarchy, boneTag)];
+
+        if (pPed->GetWeapon()->GetWeaponType() == WEAPONTYPE_PARACHUTE)
+        {
+            RwV3d parachuteOffset = {0.1f, -0.15f, 0.0f};
+            RwMatrixTranslate(pWeaponMatrix, &parachuteOffset, rwCOMBINEPRECONCAT);
+            RwMatrixRotate(pWeaponMatrix, &CPedIK::YaxisIK, 90.0f, rwCOMBINEPRECONCAT);
+        }
+
+        RenderOneWeapon(pPed, pWeaponFrame, bWeapon, bMuzzleFlash, false);
+    }
+
+    if ((bWeapon || pPed->m_nGunFlashBlendAmount2 > 0) &&
+        CWeaponInfo::GetWeaponInfo(pPed->GetWeapon()->GetWeaponType(), pPed->GetWeaponSkill())
+            ->IsWeaponFlagSet(WEAPONINFO_TWIN_PISTOL))
+    {
+        *pWeaponMatrix = RpHAnimHierarchyGetMatrixArray(pHierarchy)[RpHAnimIDGetIndex(pHierarchy, BONETAG_L_HAND)];
+
+        RwV3d axis = {1.0f, 0.0f, 0.0f};
+        RwMatrixRotate(pWeaponMatrix, &axis, 180.0f, rwCOMBINEPRECONCAT);
+
+        RwV3d trans = {0.04f, -0.05f, 0.0f};
+        RwMatrixTranslate(pWeaponMatrix, &trans, rwCOMBINEPRECONCAT);
+
+        RenderOneWeapon(pPed, pWeaponFrame, bWeapon, bMuzzleFlash, true);
+    }
+#else
     *pWeaponMatrix = RpHAnimHierarchyGetMatrixArray(pHierarchy)[RpHAnimIDGetIndex(pHierarchy, boneTag)];
 
     if (pPed->GetWeapon()->GetWeaponType() == WEAPONTYPE_PARACHUTE)
@@ -279,10 +309,88 @@ void CVisibilityPlugins::RenderWeaponForPed(CPed *pPed, bool bWeapon, bool bMuzz
 
         RenderOneWeapon(pPed, pWeaponFrame, bWeapon, bMuzzleFlash, true);
     }
+#endif
 
     if (bMuzzleFlash)
         pPed->ResetGunFlashAlpha();
 }
+
+#ifdef PLATFORM_3DS
+struct PortDeferredPedWeapon
+{
+    CPed *ped;
+    PortCapturedWorldLights lights;
+    bool disableBackfaceCull;
+};
+
+static const int32 PORT_MAX_DEFERRED_PED_WEAPONS = 128;
+static PortDeferredPedWeapon gPortDeferredPedWeapons[PORT_MAX_DEFERRED_PED_WEAPONS];
+static int32 gPortDeferredPedWeaponCount = 0;
+static bool gPortDeferPedWeaponsActive = false;
+
+void CVisibilityPlugins::PortBeginDeferredPedWeapons()
+{
+    gPortDeferredPedWeaponCount = 0;
+    gPortDeferPedWeaponsActive = true;
+}
+
+bool CVisibilityPlugins::PortDeferPedWeapon(CPed *pPed)
+{
+    if (!gPortDeferPedWeaponsActive || gPortDeferredPedWeaponCount >= PORT_MAX_DEFERRED_PED_WEAPONS)
+        return false;
+
+    PortDeferredPedWeapon &entry = gPortDeferredPedWeapons[gPortDeferredPedWeaponCount++];
+    entry.ped = pPed;
+    PortCaptureWorldLights(&entry.lights);
+    entry.disableBackfaceCull = !pPed->m_nFlags.bBackfaceCulled;
+    return true;
+}
+
+// Draw deferred ped weapons consecutively after opaque ped bodies to minimize GPU shader switches.
+void CVisibilityPlugins::PortEndAndRenderDeferredPedWeapons()
+{
+    gPortDeferPedWeaponsActive = false;
+    const int32 count = gPortDeferredPedWeaponCount;
+    gPortDeferredPedWeaponCount = 0;
+    if (count <= 0)
+        return;
+
+    for (int32 i = 0; i < count; i++)
+    {
+        const PortDeferredPedWeapon &entry = gPortDeferredPedWeapons[i];
+        CPed *pPed = entry.ped;
+        if (!pPed || !pPed->m_pWeaponClump)
+            continue;
+
+        PortEntityScope outerEntity = PortEnterEntity(pPed);
+        PortApplyCapturedWorldLights(&entry.lights);
+
+        UInt32 savedAlphaTestRef = 1;
+        const bool isPlayer = pPed->IsPlayer();
+        if (isPlayer)
+        {
+            RwRenderStateGet(rwRENDERSTATEALPHATESTFUNCTIONREF, &savedAlphaTestRef);
+            RwRenderStateSet(rwRENDERSTATEALPHATESTFUNCTIONREF, (void *)1);
+        }
+        if (entry.disableBackfaceCull)
+            RwRenderStateSet(rwRENDERSTATECULLMODE, (void *)rwCULLMODECULLNONE);
+
+        RenderWeaponForPed(pPed, true, false);
+
+        if (entry.disableBackfaceCull)
+            RwRenderStateSet(rwRENDERSTATECULLMODE, (void *)rwCULLMODECULLBACK);
+        if (isPlayer)
+            RwRenderStateSet(rwRENDERSTATEALPHATESTFUNCTIONREF, (void *)savedAlphaTestRef);
+
+        PortVisibilityLeave(outerEntity);
+        PortRenderPartPoint();
+    }
+
+    RemoveExtraDirectionalLights(NULL);
+    SetAmbientColours();
+    DeActivateDirectional();
+}
+#endif
 
 void CVisibilityPlugins::RenderWeaponPedsForPC()
 {
@@ -300,6 +408,10 @@ void CVisibilityPlugins::RenderWeaponPedsForPC()
         CPed *pPed = pLink->item;
         if (!pPed || !pPed->m_pWeaponClump)
             continue;
+#ifdef PLATFORM_3DS
+        if (!pPed->m_pWeaponFlashFrame || (pPed->m_nGunFlashBlendAmount <= 0 && pPed->m_nGunFlashBlendAmount2 <= 0))
+            continue;
+#endif
 
         bool bResetLighting = pPed->SetupLighting();
         RenderWeaponForPed(pPed, false, true);

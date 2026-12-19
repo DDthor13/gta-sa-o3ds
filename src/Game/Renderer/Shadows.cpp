@@ -139,6 +139,23 @@ static inline bool PortIsCastStaticShadow(const CStaticShadow &shadow)
     const u_native permEnd = (u_native)&CShadows::aPermanentShadows[MAX_PERMANENT_SHADOWS];
     return shadow.ID < permStart || shadow.ID >= permEnd;
 }
+
+// Test whether a shadow's 3D projection volume intersects the active camera frustum.
+static inline bool PortIsShadowVisible(const CVector &coors, float forwardX, float forwardY, float sideX, float sideY,
+                                       float shadowDepth)
+{
+    const float sumX = forwardX + sideX;
+    const float sumY = forwardY + sideY;
+    const float diffX = forwardX - sideX;
+    const float diffY = forwardY - sideY;
+    const float sumSq = sumX * sumX + sumY * sumY;
+    const float diffSq = diffX * diffX + diffY * diffY;
+    const float horizSq = sumSq > diffSq ? sumSq : diffSq;
+    const float halfDepth = shadowDepth > 0.0f ? shadowDepth * 0.5f : 0.0f;
+    const float radius = CMaths::Sqrt(horizSq + halfDepth * halfDepth) + 0.5f;
+    const CVector center(coors.x, coors.y, coors.z - halfDepth);
+    return TheCamera.IsSphereVisible(center, radius);
+}
 #endif
 
 // Convert float bounds into conservative 1/128-unit integers so boundary rounding never false-rejects.
@@ -782,6 +799,10 @@ void CShadows::StoreCarLightShadow(CVehicle *pCar, s_native ID, RwTexture *pText
                                    (pShadowPos->y - TheCamera.GetPosition().y) * TheCamera.CamFrontYNorm >
                                -Radius)
         {
+#ifdef PLATFORM_3DS
+            if (!bRenderAlways && !PortIsShadowVisible(*pShadowPos, ForwardX, ForwardY, SideX, SideY, 6.0f))
+                return;
+#endif
             float Dist = CMaths::Sqrt(DistSqr);
             if (!(Dist < 27.0f * 0.75f) && !bRenderAlways)
             {
@@ -797,13 +818,25 @@ void CShadows::StoreCarLightShadow(CVehicle *pCar, s_native ID, RwTexture *pText
             // pools trailed them by up to 0.4 m and moved in steps. Here the test is on a frame of PC's 25 fps (2.0 of
             // time step), so at 25 fps nothing changes
 #ifdef PLATFORM_3DS
-            if (pCar == FindPlayerVehicle() ||
+            const bool isPlayerCar = (pCar == FindPlayerVehicle());
+            const bool isMovingFast =
                 pCar->m_vecMoveSpeed.MagnitudeSqr() *
-                        (SHADOW_MOVING_FRAME_TIME_STEP * SHADOW_MOVING_FRAME_TIME_STEP) >
-                    (0.4f * 0.4f))
+                    (SHADOW_MOVING_FRAME_TIME_STEP * SHADOW_MOVING_FRAME_TIME_STEP) >
+                (0.4f * 0.4f);
+            // Cache distant traffic headlights as static shadows to avoid re-clipping every frame.
+            if (isPlayerCar || (isMovingFast && Dist < 18.0f))
+            {
+                StoreShadowToBeRendered(SHAD_TYPE_ADDITIVE, pTexture, pShadowPos, ForwardX, ForwardY, SideX, SideY,
+                                        128, Red, Green, Blue, 6.0f, false, 1.0f, NULL, isPlayerCar);
+            }
+            else
+            {
+                const float margin = (!isPlayerCar && Dist >= 18.0f) ? 0.6f : 0.4f;
+                StoreStaticShadow((u_native)pCar + ID, SHAD_TYPE_ADDITIVE, pTexture, pShadowPos, ForwardX, ForwardY,
+                                  SideX, SideY, 128, Red, Green, Blue, 6.0f, 1.0f, 0.0f, false, margin);
+            }
 #else
             if (pCar->m_vecMoveSpeed.Magnitude() * SHADOW_MOVING_FRAME_TIME_STEP > 0.4f || pCar == FindPlayerVehicle())
-#endif
             {
                 StoreShadowToBeRendered(SHAD_TYPE_ADDITIVE, pTexture, pShadowPos, ForwardX, ForwardY, SideX, SideY,
                                         128, Red, Green, Blue, 6.0f, false, 1.0f, NULL,
@@ -814,6 +847,7 @@ void CShadows::StoreCarLightShadow(CVehicle *pCar, s_native ID, RwTexture *pText
                 StoreStaticShadow((u_native)pCar + ID, SHAD_TYPE_ADDITIVE, pTexture, pShadowPos, ForwardX, ForwardY,
                                   SideX, SideY, 128, Red, Green, Blue, 6.0f, 1.0f, 0.0f, false, 0.4f);
             }
+#endif
         }
     }
 }
@@ -1109,6 +1143,30 @@ void CShadows::RenderStoredShadows()
     {
         if (asShadowsStored[ShadowNum].bRendered == false)
         {
+#ifdef PLATFORM_3DS
+            if (!asShadowsStored[ShadowNum].OnWater)
+            {
+                if (stereoActive && !asShadowsStored[ShadowNum].bIsPlayer &&
+                    asShadowsStored[ShadowNum].pTex != gpShadowHeliTex &&
+                    asShadowsStored[ShadowNum].pTex != gpShadowBaronTex)
+                {
+                    const float dx = asShadowsStored[ShadowNum].Coors.x - stereoCamPos.x;
+                    const float dy = asShadowsStored[ShadowNum].Coors.y - stereoCamPos.y;
+                    if (dx * dx + dy * dy > stereoMaxDistSqr)
+                    {
+                        asShadowsStored[ShadowNum].bRendered = true;
+                        continue;
+                    }
+                }
+                if (!PortIsShadowVisible(asShadowsStored[ShadowNum].Coors, asShadowsStored[ShadowNum].ForwardX,
+                                         asShadowsStored[ShadowNum].ForwardY, asShadowsStored[ShadowNum].SideX,
+                                         asShadowsStored[ShadowNum].SideY, asShadowsStored[ShadowNum].ShadowDepth))
+                {
+                    asShadowsStored[ShadowNum].bRendered = true;
+                    continue;
+                }
+            }
+#endif
             SetRenderModeForShadowType(asShadowsStored[ShadowNum].Type);
 
             RwRenderStateSet(rwRENDERSTATETEXTURERASTER, RwTextureGetRaster(asShadowsStored[ShadowNum].pTex));
@@ -1119,13 +1177,26 @@ void CShadows::RenderStoredShadows()
                     asShadowsStored[ShadowNum].pTex == asShadowsStored[RenderShadowNum].pTex)
                 {
 #ifdef PLATFORM_3DS
-                    if (stereoActive && !asShadowsStored[RenderShadowNum].bIsPlayer &&
-                        asShadowsStored[RenderShadowNum].pTex != gpShadowHeliTex &&
-                        asShadowsStored[RenderShadowNum].pTex != gpShadowBaronTex)
+                    if (asShadowsStored[RenderShadowNum].bRendered)
+                        continue;
+                    if (RenderShadowNum != ShadowNum && !asShadowsStored[RenderShadowNum].OnWater)
                     {
-                        const float dx = asShadowsStored[RenderShadowNum].Coors.x - stereoCamPos.x;
-                        const float dy = asShadowsStored[RenderShadowNum].Coors.y - stereoCamPos.y;
-                        if (dx * dx + dy * dy > stereoMaxDistSqr)
+                        if (stereoActive && !asShadowsStored[RenderShadowNum].bIsPlayer &&
+                            asShadowsStored[RenderShadowNum].pTex != gpShadowHeliTex &&
+                            asShadowsStored[RenderShadowNum].pTex != gpShadowBaronTex)
+                        {
+                            const float dx = asShadowsStored[RenderShadowNum].Coors.x - stereoCamPos.x;
+                            const float dy = asShadowsStored[RenderShadowNum].Coors.y - stereoCamPos.y;
+                            if (dx * dx + dy * dy > stereoMaxDistSqr)
+                            {
+                                asShadowsStored[RenderShadowNum].bRendered = true;
+                                continue;
+                            }
+                        }
+                        if (!PortIsShadowVisible(
+                                asShadowsStored[RenderShadowNum].Coors, asShadowsStored[RenderShadowNum].ForwardX,
+                                asShadowsStored[RenderShadowNum].ForwardY, asShadowsStored[RenderShadowNum].SideX,
+                                asShadowsStored[RenderShadowNum].SideY, asShadowsStored[RenderShadowNum].ShadowDepth))
                         {
                             asShadowsStored[RenderShadowNum].bRendered = true;
                             continue;
@@ -1302,6 +1373,23 @@ void CShadows::RenderStaticShadows()
             aStaticShadows[ShadowNum].bRendered = true;
             continue;
         }
+        if (stereoActive)
+        {
+            const float dx = aStaticShadows[ShadowNum].Coors.x - stereoCamPos.x;
+            const float dy = aStaticShadows[ShadowNum].Coors.y - stereoCamPos.y;
+            if (dx * dx + dy * dy > stereoMaxDistSqr)
+            {
+                aStaticShadows[ShadowNum].bRendered = true;
+                continue;
+            }
+        }
+        if (!PortIsShadowVisible(aStaticShadows[ShadowNum].Coors, aStaticShadows[ShadowNum].ForwardX,
+                                 aStaticShadows[ShadowNum].ForwardY, aStaticShadows[ShadowNum].SideX,
+                                 aStaticShadows[ShadowNum].SideY, aStaticShadows[ShadowNum].ShadowDepth))
+        {
+            aStaticShadows[ShadowNum].bRendered = true;
+            continue;
+        }
 #endif
 
         SetRenderModeForShadowType(aStaticShadows[ShadowNum].Type);
@@ -1313,16 +1401,29 @@ void CShadows::RenderStaticShadows()
                 aStaticShadows[ShadowNum].pTex != aStaticShadows[RenderShadowNum].pTex)
                 continue;
 #ifdef PLATFORM_3DS
-            if (!shadowsEnabled && PortIsCastStaticShadow(aStaticShadows[RenderShadowNum]))
-            {
-                aStaticShadows[RenderShadowNum].bRendered = true;
+            if (aStaticShadows[RenderShadowNum].bRendered)
                 continue;
-            }
-            if (stereoActive)
+            if (RenderShadowNum != ShadowNum)
             {
-                const float dx = aStaticShadows[RenderShadowNum].Coors.x - stereoCamPos.x;
-                const float dy = aStaticShadows[RenderShadowNum].Coors.y - stereoCamPos.y;
-                if (dx * dx + dy * dy > stereoMaxDistSqr)
+                if (!shadowsEnabled && PortIsCastStaticShadow(aStaticShadows[RenderShadowNum]))
+                {
+                    aStaticShadows[RenderShadowNum].bRendered = true;
+                    continue;
+                }
+                if (stereoActive)
+                {
+                    const float dx = aStaticShadows[RenderShadowNum].Coors.x - stereoCamPos.x;
+                    const float dy = aStaticShadows[RenderShadowNum].Coors.y - stereoCamPos.y;
+                    if (dx * dx + dy * dy > stereoMaxDistSqr)
+                    {
+                        aStaticShadows[RenderShadowNum].bRendered = true;
+                        continue;
+                    }
+                }
+                if (!PortIsShadowVisible(aStaticShadows[RenderShadowNum].Coors, aStaticShadows[RenderShadowNum].ForwardX,
+                                         aStaticShadows[RenderShadowNum].ForwardY, aStaticShadows[RenderShadowNum].SideX,
+                                         aStaticShadows[RenderShadowNum].SideY,
+                                         aStaticShadows[RenderShadowNum].ShadowDepth))
                 {
                     aStaticShadows[RenderShadowNum].bRendered = true;
                     continue;
@@ -2674,6 +2775,96 @@ void CShadows::RenderExtraPlayerShadows()
         pVeh->GetBaseVehicleType() == VEHICLE_TYPE_BOAT)
         return;
 
+#ifdef PLATFORM_3DS
+    // Cast extra player vehicle shadows from at most the two strongest nearby lights.
+    static const int32 MAX_EXTRA_PLAYER_SHADOWS = 2;
+    int32 bestIdx[MAX_EXTRA_PLAYER_SHADOWS] = {-1, -1};
+    float bestScore[MAX_EXTRA_PLAYER_SHADOWS] = {-1.0f, -1.0f};
+    float bestDistSqr[MAX_EXTRA_PLAYER_SHADOWS] = {0.0f, 0.0f};
+    CVector bestDiff[MAX_EXTRA_PLAYER_SHADOWS];
+    const CVector playerCoors = FindPlayerCoors();
+
+    for (int32 Light = 0; Light < CPointLights::NumLights; Light++)
+    {
+        const CRegisteredPointLight &pl = CPointLights::aLights[Light];
+        if (pl.Type != 0 || !pl.bCastsShadowFromPlayerCarAndPed)
+            continue;
+        if (pl.Red == 0.0f && pl.Green == 0.0f && pl.Blue == 0.0f)
+            continue;
+        const float Range = pl.Range;
+        if (Range <= 0.0f)
+            continue;
+
+        const CVector Diff = pl.Coors - playerCoors;
+        const float DistSqr = Diff.MagnitudeSqr();
+        const float RangeSqr = Range * Range;
+        if (DistSqr <= 0.0f || DistSqr >= RangeSqr)
+            continue;
+
+        const float closeness = 1.0f - DistSqr / RangeSqr;
+        const float intensity = pl.Red + pl.Green + pl.Blue;
+        const float clampedIntensity = intensity > 0.0f ? intensity : 0.0f;
+        const float score = closeness * (0.5f + clampedIntensity) / (1.0f + DistSqr * 0.05f);
+        if (score > bestScore[0])
+        {
+            bestIdx[1] = bestIdx[0];
+            bestScore[1] = bestScore[0];
+            bestDistSqr[1] = bestDistSqr[0];
+            bestDiff[1] = bestDiff[0];
+
+            bestIdx[0] = Light;
+            bestScore[0] = score;
+            bestDistSqr[0] = DistSqr;
+            bestDiff[0] = Diff;
+        }
+        else if (score > bestScore[1])
+        {
+            bestIdx[1] = Light;
+            bestScore[1] = score;
+            bestDistSqr[1] = DistSqr;
+            bestDiff[1] = Diff;
+        }
+    }
+
+    if (bestIdx[0] < 0)
+        return;
+
+    const CColModel &colModel = pVeh->GetColModel();
+    const float ShadowLength = colModel.GetBoundBoxMax().y - colModel.GetBoundBoxMin().y;
+    const float ShadowWidth = colModel.GetBoundBoxMax().x - colModel.GetBoundBoxMin().x;
+    const float Displace = ShadowLength * 0.5f - colModel.GetBoundBoxMax().y;
+    const CMatrix &vehMat = pVeh->GetMatrix();
+    const CVector &vehFwd = vehMat.GetForward();
+    const CVector &vehRight = vehMat.GetRight();
+    const bool rightSideUp = vehMat.GetUp().z > 0.0f;
+    const float fwdX = (ShadowLength * 0.5f) * vehFwd.x;
+    const float fwdY = (ShadowLength * 0.5f) * vehFwd.y;
+    const float sideX = (rightSideUp ? (ShadowWidth * 0.5f) : -(ShadowWidth * 0.5f)) * vehRight.x;
+    const float sideY = (rightSideUp ? (ShadowWidth * 0.5f) : -(ShadowWidth * 0.5f)) * vehRight.y;
+    const CVector basePos = pVeh->GetPosition();
+    const Int16 maxDarkness = 5 * CTimeCycle::GetLightShadowStrength() / 8;
+
+    for (int32 Slot = 0; Slot < MAX_EXTRA_PLAYER_SHADOWS; Slot++)
+    {
+        if (bestIdx[Slot] < 0)
+            break;
+        const float Range = CPointLights::aLights[bestIdx[Slot]].Range;
+        const float Distance = CMaths::Sqrt(bestDistSqr[Slot]);
+        Int16 Darkness;
+        if (Distance < Range * 0.5f)
+            Darkness = maxDarkness;
+        else
+            Darkness = (Int16)((1.0f - (Distance * 2.0f - Range) / Range) * maxDarkness);
+
+        const float invDist = 1.0f / Distance;
+        CVector ShadowPos = basePos;
+        ShadowPos.x -= bestDiff[Slot].x * invDist * 1.2f + vehFwd.x * Displace;
+        ShadowPos.y -= bestDiff[Slot].y * invDist * 1.2f + vehFwd.y * Displace;
+
+        StoreShadowToBeRendered(SHAD_TYPE_DARK, gpShadowCarTex, &ShadowPos, fwdX, fwdY, sideX, sideY, Darkness, 0, 0,
+                                0, 4.5f, false, 1.0f, NULL, false);
+    }
+#else
     for (int32 Light = 0; Light < CPointLights::NumLights; Light++)
     {
         if (CPointLights::aLights[Light].Type == 0 && CPointLights::aLights[Light].bCastsShadowFromPlayerCarAndPed)
@@ -2682,13 +2873,6 @@ void CShadows::RenderExtraPlayerShadows()
                 CPointLights::aLights[Light].Blue != 0.0f)
             {
                 CVector Diff = CPointLights::aLights[Light].Coors - FindPlayerCoors();
-#ifdef PLATFORM_3DS
-                const float Range = CPointLights::aLights[Light].Range;
-                const float DistSqr = Diff.MagnitudeSqr();
-                if (Range > 0.0f && DistSqr > 0.0f && DistSqr < Range * Range)
-                {
-                    const float Distance = CMaths::Sqrt(DistSqr);
-#else
                 const float Distance = Diff.Magnitude();
                 // PC tests only the range: a light exactly at the player's car (HEIST2: the plane wrecked with the
                 // player in it) has a Distance of 0, so Diff below became NaN and the shadow was stored at
@@ -2697,7 +2881,6 @@ void CShadows::RenderExtraPlayerShadows()
                 // (#4427, msnSan: UBSan, HEIST2). Such a light casts no shadow of the car, as PC drew none
                 if (Distance > 0.0f && Distance < CPointLights::aLights[Light].Range)
                 {
-#endif
                     Int16 Darkness;
                     if (Distance < CPointLights::aLights[Light].Range * 0.5f)
                         Darkness = 5 * CTimeCycle::GetLightShadowStrength() / 8;
@@ -2743,6 +2926,7 @@ void CShadows::RenderExtraPlayerShadows()
             }
         }
     }
+#endif
 }
 
 void CShadows::TidyUpShadows()

@@ -95,6 +95,8 @@
 #include "../Animation/AnimBlendSequence.h"
 #ifdef PLATFORM_3DS
 #include "../Control/cheat.h"
+#include "../Core/Renderer.h"
+#include "../Renderer/specialfx.h"
 #include "fx_fill_3ds.h"
 #include "special_stick_3ds.h"
 #include "update_stage_3ds.h"
@@ -7182,8 +7184,22 @@ bool8 CVehicle::DoHeadLightEffect(int32 lightId, CMatrix &matVehicle, bool8 isRi
     return !forcedOff;
 }
 
+#ifdef PLATFORM_3DS
+// Batch vehicle headlight beam geometry across the scene into one immediate-mode draw call.
+static const int32 PORT_MAX_DEFERRED_HEADLIGHT_BEAMS = 64;
+static const int32 PORT_MAX_DEFERRED_HEADLIGHT_VERTS = PORT_MAX_DEFERRED_HEADLIGHT_BEAMS * HEADLIGHT_BEAM_NUM_VERTICES;
+static const int32 PORT_MAX_DEFERRED_HEADLIGHT_INDICES =
+    PORT_MAX_DEFERRED_HEADLIGHT_BEAMS * HEADLIGHT_BEAM_NUM_INDICES;
+static RwIm3DVertex s_deferredHeadLightVerts[PORT_MAX_DEFERRED_HEADLIGHT_VERTS];
+static RwImVertexIndex s_deferredHeadLightIndices[PORT_MAX_DEFERRED_HEADLIGHT_INDICES];
+static int32 s_deferredHeadLightVertsStored = 0;
+static int32 s_deferredHeadLightIndicesStored = 0;
+static UInt32 s_deferredHeadLightFrame = 0;
+#endif
+
 static void AppendHeadLightBeam(const CVector &lightPosOrig, const CVector &camPos, const CVector &vehicleForward,
-                                const CVector &lightForward, int32 &vertsStored, int32 &indicesStored)
+                                const CVector &lightForward, RwIm3DVertex *pVertBuf, RwImVertexIndex *pIdxBuf,
+                                int32 &vertsStored, int32 &indicesStored)
 {
     CVector lightToCam = camPos - lightPosOrig;
     lightToCam.Normalise();
@@ -7208,23 +7224,23 @@ static void AppendHeadLightBeam(const CVector &lightPosOrig, const CVector &camP
     verts[4] = lightPos + lightForward * 0.2f;
 
     const RwImVertexIndex base = (RwImVertexIndex)vertsStored;
-    TempBufferRenderIndexList[indicesStored + 0] = base + 0;
-    TempBufferRenderIndexList[indicesStored + 1] = base + 1;
-    TempBufferRenderIndexList[indicesStored + 2] = base + 4;
+    pIdxBuf[indicesStored + 0] = base + 0;
+    pIdxBuf[indicesStored + 1] = base + 1;
+    pIdxBuf[indicesStored + 2] = base + 4;
 
-    TempBufferRenderIndexList[indicesStored + 3] = base + 1;
-    TempBufferRenderIndexList[indicesStored + 4] = base + 3;
-    TempBufferRenderIndexList[indicesStored + 5] = base + 4;
+    pIdxBuf[indicesStored + 3] = base + 1;
+    pIdxBuf[indicesStored + 4] = base + 3;
+    pIdxBuf[indicesStored + 5] = base + 4;
 
-    TempBufferRenderIndexList[indicesStored + 6] = base + 2;
-    TempBufferRenderIndexList[indicesStored + 7] = base + 3;
-    TempBufferRenderIndexList[indicesStored + 8] = base + 4;
+    pIdxBuf[indicesStored + 6] = base + 2;
+    pIdxBuf[indicesStored + 7] = base + 3;
+    pIdxBuf[indicesStored + 8] = base + 4;
 
-    TempBufferRenderIndexList[indicesStored + 9] = base + 0;
-    TempBufferRenderIndexList[indicesStored + 10] = base + 2;
-    TempBufferRenderIndexList[indicesStored + 11] = base + 4;
+    pIdxBuf[indicesStored + 9] = base + 0;
+    pIdxBuf[indicesStored + 10] = base + 2;
+    pIdxBuf[indicesStored + 11] = base + 4;
 
-    RwIm3DVertex *pVerts = &TempVertexBuffer.m_3d[vertsStored];
+    RwIm3DVertex *pVerts = &pVertBuf[vertsStored];
     for (int32 i = 0; i < HEADLIGHT_BEAM_NUM_VERTICES; i++)
     {
         // Accepted as readable (maintainer, 2026-11-24; was FAKEMATCH #2165).
@@ -7241,45 +7257,14 @@ static void AppendHeadLightBeam(const CVector &lightPosOrig, const CVector &camP
     indicesStored += HEADLIGHT_BEAM_NUM_INDICES;
 }
 
-// Render left and right headlight beams together to share render state transitions.
-void DoVehicleHeadLightBeams(CVehicle *pVehicle, int32 lightId, CMatrix &matVehicle, bool8 doRight, bool8 doLeft)
+static void DrawHeadLightBeamBatch(RwIm3DVertex *pVerts, int32 numVerts, RwImVertexIndex *pIndices, int32 numIndices)
 {
-    if (!doRight && !doLeft)
+    if (numIndices <= 0 || numVerts <= 0)
         return;
 
 #ifdef PLATFORM_3DS
     PortFxClassScope portFxClass(PORT_FX_BEAM);
 #endif
-    CVector lightPosLcl = ((CVehicleModelInfo *)CModelInfo::GetModelInfo(pVehicle->GetModelIndex()))
-                              ->GetPosnOnVehicle((VehiclePartPosn)(VEHICLE_HEADLIGHTS_POSN + lightId * 2));
-    if (lightId == 1 && lightPosLcl.x == 0.0f && lightPosLcl.y == 0.0f && lightPosLcl.z == 0.0f)
-        return;
-
-    const CVector &camPos = TheCamera.GetPosition();
-    const CVector &vehicleForward = matVehicle.GetForward();
-    const CVector rightLightPos = matVehicle * lightPosLcl;
-
-    float tilt = 0.15f;
-    if (pVehicle->GetModelIndex() == MODEL_FORKLIFT)
-        tilt = 0.5f;
-
-    CVector lightForward = vehicleForward - tilt * matVehicle.GetUp();
-    lightForward.Normalise();
-
-    int32 vertsStored = 0;
-    int32 indicesStored = 0;
-
-    if (doRight)
-        AppendHeadLightBeam(rightLightPos, camPos, vehicleForward, lightForward, vertsStored, indicesStored);
-    if (doLeft)
-    {
-        CVector leftLightPos = rightLightPos - 2.0f * lightPosLcl.x * matVehicle.GetRight();
-        AppendHeadLightBeam(leftLightPos, camPos, vehicleForward, lightForward, vertsStored, indicesStored);
-    }
-
-    TempBufferIndicesStored = indicesStored;
-    TempBufferVerticesStored = vertsStored;
-
     // Fix from SilentPatch (MIT, by Silent): car lights no longer make the windows invisible from inside. The beam is
     // drawn from CAutomobile::Render (and CBike::Render), before RenderOneNonRoad draws the car's alpha atomics, and
     // the original ends it by setting fixed states, the cull mode back to rwCULLMODECULLBACK among them: the windows
@@ -7310,9 +7295,9 @@ void DoVehicleHeadLightBeams(CVehicle *pVehicle, int32 lightId, CMatrix &matVehi
     RwRenderStateSet(rwRENDERSTATEALPHATESTFUNCTION, (void *)rwALPHATESTFUNCTIONGREATER);
     RwRenderStateSet(rwRENDERSTATEALPHATESTFUNCTIONREF, (void *)0);
 
-    if (RwIm3DTransform(TempVertexBuffer.m_3d, TempBufferVerticesStored, NULL, rwIM3D_VERTEXXYZ | rwIM3D_VERTEXRGBA))
+    if (RwIm3DTransform(pVerts, numVerts, NULL, rwIM3D_VERTEXXYZ | rwIM3D_VERTEXRGBA))
     {
-        RwIm3DRenderIndexedPrimitive(rwPRIMTYPETRILIST, TempBufferRenderIndexList, TempBufferIndicesStored);
+        RwIm3DRenderIndexedPrimitive(rwPRIMTYPETRILIST, pIndices, numIndices);
         RwIm3DEnd();
     }
 
@@ -7326,6 +7311,101 @@ void DoVehicleHeadLightBeams(CVehicle *pVehicle, int32 lightId, CMatrix &matVehi
     RwRenderStateSet(rwRENDERSTATECULLMODE, savedCullMode);
     RwRenderStateSet(rwRENDERSTATEALPHATESTFUNCTION, savedAlphaFunction);
     RwRenderStateSet(rwRENDERSTATEALPHATESTFUNCTIONREF, savedAlphaRef);
+}
+
+#ifdef PLATFORM_3DS
+void CVehicle::FlushDeferredHeadLightBeams()
+{
+    if (s_deferredHeadLightIndicesStored <= 0)
+        return;
+
+    const int32 numVerts = s_deferredHeadLightVertsStored;
+    const int32 numIndices = s_deferredHeadLightIndicesStored;
+    s_deferredHeadLightVertsStored = 0;
+    s_deferredHeadLightIndicesStored = 0;
+    DrawHeadLightBeamBatch(s_deferredHeadLightVerts, numVerts, s_deferredHeadLightIndices, numIndices);
+}
+#endif
+
+// Render left and right headlight beams together to share render state transitions.
+void DoVehicleHeadLightBeams(CVehicle *pVehicle, int32 lightId, CMatrix &matVehicle, bool8 doRight, bool8 doLeft)
+{
+    if (!doRight && !doLeft)
+        return;
+
+    CVector lightPosLcl = ((CVehicleModelInfo *)CModelInfo::GetModelInfo(pVehicle->GetModelIndex()))
+                              ->GetPosnOnVehicle((VehiclePartPosn)(VEHICLE_HEADLIGHTS_POSN + lightId * 2));
+    if (lightId == 1 && lightPosLcl.x == 0.0f && lightPosLcl.y == 0.0f && lightPosLcl.z == 0.0f)
+        return;
+
+    const CVector &camPos = TheCamera.GetPosition();
+    const CVector &vehicleForward = matVehicle.GetForward();
+    const CVector rightLightPos = matVehicle * lightPosLcl;
+
+    float tilt = 0.15f;
+    if (pVehicle->GetModelIndex() == MODEL_FORKLIFT)
+        tilt = 0.5f;
+
+    CVector lightForward = vehicleForward - tilt * matVehicle.GetUp();
+    lightForward.Normalise();
+
+#ifdef PLATFORM_3DS
+    // Defer main-scene vehicle beams into a shared batch while drawing mirror and first-person beams immediately.
+    if (!CRenderer::PortIsFirstPersonVehicle(pVehicle) && !CMirrors::bRenderingReflection)
+    {
+        if (s_deferredHeadLightFrame != CTimer::m_FrameCounter)
+        {
+            s_deferredHeadLightFrame = CTimer::m_FrameCounter;
+            s_deferredHeadLightVertsStored = 0;
+            s_deferredHeadLightIndicesStored = 0;
+        }
+
+        const int32 beamCount = (doRight ? 1 : 0) + (doLeft ? 1 : 0);
+        if (s_deferredHeadLightVertsStored + beamCount * HEADLIGHT_BEAM_NUM_VERTICES >
+                PORT_MAX_DEFERRED_HEADLIGHT_VERTS ||
+            s_deferredHeadLightIndicesStored + beamCount * HEADLIGHT_BEAM_NUM_INDICES >
+                PORT_MAX_DEFERRED_HEADLIGHT_INDICES)
+        {
+            CVehicle::FlushDeferredHeadLightBeams();
+        }
+
+        if (doRight)
+        {
+            AppendHeadLightBeam(rightLightPos, camPos, vehicleForward, lightForward, s_deferredHeadLightVerts,
+                                s_deferredHeadLightIndices, s_deferredHeadLightVertsStored,
+                                s_deferredHeadLightIndicesStored);
+        }
+        if (doLeft)
+        {
+            CVector leftLightPos = rightLightPos - 2.0f * lightPosLcl.x * matVehicle.GetRight();
+            AppendHeadLightBeam(leftLightPos, camPos, vehicleForward, lightForward, s_deferredHeadLightVerts,
+                                s_deferredHeadLightIndices, s_deferredHeadLightVertsStored,
+                                s_deferredHeadLightIndicesStored);
+        }
+        return;
+    }
+#endif
+
+    int32 vertsStored = 0;
+    int32 indicesStored = 0;
+
+    if (doRight)
+    {
+        AppendHeadLightBeam(rightLightPos, camPos, vehicleForward, lightForward, TempVertexBuffer.m_3d,
+                            TempBufferRenderIndexList, vertsStored, indicesStored);
+    }
+    if (doLeft)
+    {
+        CVector leftLightPos = rightLightPos - 2.0f * lightPosLcl.x * matVehicle.GetRight();
+        AppendHeadLightBeam(leftLightPos, camPos, vehicleForward, lightForward, TempVertexBuffer.m_3d,
+                            TempBufferRenderIndexList, vertsStored, indicesStored);
+    }
+
+    TempBufferIndicesStored = indicesStored;
+    TempBufferVerticesStored = vertsStored;
+
+    DrawHeadLightBeamBatch(TempVertexBuffer.m_3d, TempBufferVerticesStored, TempBufferRenderIndexList,
+                           TempBufferIndicesStored);
 }
 
 void CVehicle::DoHeadLightBeam(int32 lightId, CMatrix &matVehicle, bool8 isRight)

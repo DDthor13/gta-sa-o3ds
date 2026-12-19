@@ -31,6 +31,8 @@
 #include "vfx_settings_3ds.h"
 #include "visibility_3ds.h"
 #include "Pipes/MBR/CustomPipelinesCommon.h"
+#include "RwStuff/lights.h"
+#include "RwStuff/setup.h"
 
 using namespace PortPipeInternal;
 
@@ -152,11 +154,38 @@ void FillPackedVertices(void *storage, const InstanceSource &source, const PortW
 // Global lights, RenderWare D3D9 rules
 // - ambient lights sum, directionals by frame
 // - local lights use sector ties
+struct CachedGlobalLights {
+    bool valid;
+    bool lit;
+    RpWorld *world;
+    RwUInt32 flag;
+    uint32 generation;
+    PortWorldLights lights;
+};
+CachedGlobalLights cachedGlobalLights;
+
 bool CollectLights(RwUInt32 flag, PortWorldLights *lights)
 {
     RpWorld *world = (RpWorld *)RWSRCGLOBAL(curWorld);
     if (!world)
         return false;
+    // Cache global Scene.world lights across draws until light state or local light membership changes.
+    const bool canCache = (world == Scene.world) && rwLinkListEmpty(&world->lightList);
+    const uint32 generation = canCache ? PortLightsGeneration() : 0u;
+    if (canCache && cachedGlobalLights.valid && cachedGlobalLights.world == world &&
+        cachedGlobalLights.flag == flag && cachedGlobalLights.generation == generation) {
+        const PortWorldLights &src = cachedGlobalLights.lights;
+        lights->ambient = src.ambient;
+        lights->directionals = src.directionals;
+        for (int i = 0; i < src.directionals; i++) {
+            lights->direction[i] = src.direction[i];
+            lights->color[i] = src.color[i];
+        }
+        lights->locals = 0;
+        lights->directionalsDropped = src.directionalsDropped;
+        lights->localsDropped = 0;
+        return cachedGlobalLights.lit;
+    }
     lights->ambient.red = 0.0f;
     lights->ambient.green = 0.0f;
     lights->ambient.blue = 0.0f;
@@ -191,6 +220,24 @@ bool CollectLights(RwUInt32 flag, PortWorldLights *lights)
             lighting = true;
         }
         current = rwLLLinkGetNext(current);
+    }
+    if (canCache) {
+        cachedGlobalLights.valid = true;
+        cachedGlobalLights.lit = lighting;
+        cachedGlobalLights.world = world;
+        cachedGlobalLights.flag = flag;
+        cachedGlobalLights.generation = generation;
+        cachedGlobalLights.lights.ambient = lights->ambient;
+        cachedGlobalLights.lights.directionals = lights->directionals;
+        for (int i = 0; i < lights->directionals; i++) {
+            cachedGlobalLights.lights.direction[i] = lights->direction[i];
+            cachedGlobalLights.lights.color[i] = lights->color[i];
+        }
+        cachedGlobalLights.lights.locals = 0;
+        cachedGlobalLights.lights.directionalsDropped = lights->directionalsDropped;
+        cachedGlobalLights.lights.localsDropped = 0;
+    } else {
+        cachedGlobalLights.valid = false;
     }
     return lighting;
 }

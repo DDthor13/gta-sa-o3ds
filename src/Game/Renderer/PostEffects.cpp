@@ -1,12 +1,15 @@
 #include "PostEffects.h"
 #ifdef PLATFORM_3DS
 #include <sys/stat.h>
+#include <3ds/gpu/enums.h>
 #include "command_parts_3ds.h"
 #include "fx_fill_3ds.h"
 #include "paths_public_3ds.h"
 #include "raster_texels_3ds.h"
 #include "render_hooks_3ds.h"
+#include "render_post_3ds.h"
 #include "repeatable_3ds.h"
+#include "stencil_shadow_3ds.h"
 #include "vfx_settings_3ds.h"
 #endif
 #include "../RwStuff/handy.h"
@@ -166,6 +169,18 @@ int32 CPostEffects::m_defScreenYPosn;
 RwRaster *CPostEffects::pRasterFrontBuffer = NULL;
 #ifdef PLATFORM_3DS
 static bool s_frontBufferCopiedThisFrame;
+
+static void CaptureFrontBuffer(RwRaster *frontBuffer)
+{
+    if (s_frontBufferCopiedThisFrame || !frontBuffer)
+        return;
+    RwCameraEndUpdate(Scene.camera);
+    RwRasterPushContext(frontBuffer);
+    RwRasterRenderFast(RwCameraGetRaster(Scene.camera), 0, 0);
+    RwRasterPopContext();
+    RsCameraBeginUpdate(Scene.camera);
+    s_frontBufferCopiedThisFrame = true;
+}
 #endif
 
 // the filters' screen quad: two triangles. Real names unknown: Android has the literals
@@ -621,37 +636,11 @@ void CPostEffects::Render()
     bool stereoActive = PortRenderStereoActive();
     bool bloomActive = (m_bRadiosity || (PortVfxGetBloom() && !m_bNightVision && !m_bInfraredVision)) &&
                        !m_bDarknessFilter;
-    bool needPerEyeFrontBuffer = (m_bDarknessFilter && !m_bNightVision && !m_bInfraredVision) ||
-                                 m_waterEnable || CWeather::UnderWaterness >= GetWaterFXStartUnderWaterness();
+    bool waterActive = m_waterEnable || CWeather::UnderWaterness >= GetWaterFXStartUnderWaterness();
+    bool needPerEyeFrontBuffer = (m_bDarknessFilter && !m_bNightVision && !m_bInfraredVision) || waterActive;
     if (!needPerEyeFrontBuffer && (m_bNightVision || m_bInfraredVision) &&
         !CCutsceneMgr::IsCutsceneRunning() && !CCutsceneMgr::IsCutsceneProcessing())
         needPerEyeFrontBuffer = true;
-    if (!needPerEyeFrontBuffer && !stereoActive && m_bSpeedFX && m_bSpeedFXUserFlag && m_bSpeedFXUserFlagCurrentFrame)
-    {
-        if (m_bSpeedFXTestMode || m_fSpeedFXManualSpeedCurrentFrame >= FX_SPEED_VARS[0].fSpeedThreshHold)
-            needPerEyeFrontBuffer = true;
-        else if (m_fSpeedFXManualSpeedCurrentFrame == 0.0f && !CCutsceneMgr::IsCutsceneRunning())
-        {
-            CVehicle *pVehicle = FindPlayerVehicle();
-            if (pVehicle)
-            {
-                Int32 vehicleType = pVehicle->GetVehicleType();
-                if (vehicleType != VEHICLE_TYPE_PLANE && vehicleType != VEHICLE_TYPE_HELI &&
-                    vehicleType != VEHICLE_TYPE_BOAT && vehicleType != VEHICLE_TYPE_TRAIN)
-                {
-                    if (FindPlayerSpeed().Magnitude() >= FX_SPEED_VARS[0].fSpeedThreshHold)
-                        needPerEyeFrontBuffer = true;
-                    else if (vehicleType == VEHICLE_TYPE_CAR)
-                    {
-                        CAutomobile *pCar = (CAutomobile *)pVehicle;
-                        if ((pVehicle->hFlagsLocal & HF_NOS_INSTALLED) && pCar->m_fTyreTemp < 0.0f)
-                            needPerEyeFrontBuffer = true;
-                    }
-                }
-            }
-        }
-    }
-    bool needFrontBuffer = needPerEyeFrontBuffer || bloomActive;
     bool heatHazeActive = !stereoActive && (m_bHeatHazeFX || CWeather::HeatHaze > 0.0f || g_fxMan.m_foundHeatHazeInfo ||
                           CWeather::UnderWaterness >= GetWaterFXStartUnderWaterness());
     bool cctvTinted = m_bCCTV && (m_CCTVcol.red | m_CCTVcol.green | m_CCTVcol.blue) != 0;
@@ -737,24 +726,17 @@ void CPostEffects::Render()
         bool grainUpdate = (eye == 0);
         s_frontBufferCopiedThisFrame = false;
         RwRenderStateSet(rwRENDERSTATETEXTUREADDRESS, (void *)rwTEXTUREADDRESSCLAMP);
-        if (needFrontBuffer)
-        {
-            RwCameraEndUpdate(Scene.camera);
-            RwRasterPushContext(pRasterFrontBuffer);
-            RwRasterRenderFast(RwCameraGetRaster(Scene.camera), 0, 0);
-            RwRasterPopContext();
-            RsCameraBeginUpdate(Scene.camera);
-            s_frontBufferCopiedThisFrame = true;
-        }
         if (stereoDualBloom)
         {
             // Composite shared stereo bloom before 2D overlays so both eyes match ColourFilter order.
+            CaptureFrontBuffer(pRasterFrontBuffer);
             if (!m_bRadiosityBypassTimeCycleIntensityLimit)
                 Radiosity(CTimeCycle::GetHighLightMinIntensity(), m_RadiosityFilterPasses, m_RadiosityRenderPasses,
                           m_RadiosityIntensity);
             else
                 Radiosity(m_RadiosityIntensityLimit, m_RadiosityFilterPasses, m_RadiosityRenderPasses,
                           m_RadiosityIntensity);
+            s_frontBufferCopiedThisFrame = false;
         }
 #else
     RwCameraEndUpdate(Scene.camera);
@@ -858,6 +840,9 @@ void CPostEffects::Render()
 
     if (m_bDarknessFilter && !m_bNightVision && !m_bInfraredVision)
     {
+#ifdef PLATFORM_3DS
+        CaptureFrontBuffer(pRasterFrontBuffer);
+#endif
         DarknessFilter(m_DarknessFilterAlpha);
         Radiosity(m_DarknessFilterRadiosityIntensityLimit, 0, 2, 255);
 #ifdef PLATFORM_3DS
@@ -954,11 +939,29 @@ void CPostEffects::Render()
     }
 
 #ifdef PLATFORM_3DS
+    bool heatHazeDone = false;
+    // Run heat haze before bloom on land so both passes share one copy.
+    if (!waterActive && !stereoDualBloom && bloomActive && heatHazeActive)
+    {
+        if (m_bHeatHazeFX)
+            HeatHazeFX(1.0f, false);
+        else if (CWeather::HeatHaze > 0.0f)
+            HeatHazeFX(CWeather::HeatHazeFXControl, false);
+        else if (g_fxMan.m_foundHeatHazeInfo)
+            HeatHazeFX(1.0f, true);
+        heatHazeDone = true;
+    }
+#endif
+
+#ifdef PLATFORM_3DS
     if (!stereoDualBloom && bloomActive)
 #else
     if (m_bRadiosity && !m_bDarknessFilter)
 #endif
     {
+#ifdef PLATFORM_3DS
+        CaptureFrontBuffer(pRasterFrontBuffer);
+#endif
         if (!m_bRadiosityBypassTimeCycleIntensityLimit)
             Radiosity(CTimeCycle::GetHighLightMinIntensity(), m_RadiosityFilterPasses, m_RadiosityRenderPasses,
                       m_RadiosityIntensity);
@@ -986,9 +989,7 @@ void CPostEffects::Render()
         Grain(m_grainStrength, grainUpdate);
 
 #ifdef PLATFORM_3DS
-    if (!stereoActive &&
-        (m_bHeatHazeFX || CWeather::HeatHaze > 0.0f || g_fxMan.m_foundHeatHazeInfo ||
-         CWeather::UnderWaterness >= GetWaterFXStartUnderWaterness()))
+    if (!heatHazeDone && heatHazeActive)
 #else
     if (m_bHeatHazeFX || CWeather::HeatHaze > 0.0f || g_fxMan.m_foundHeatHazeInfo ||
         CWeather::UnderWaterness >= GetWaterFXStartUnderWaterness())
@@ -1002,6 +1003,10 @@ void CPostEffects::Render()
             HeatHazeFX(CWeather::HeatHazeFXControl, false);
         else if (g_fxMan.m_foundHeatHazeInfo)
             HeatHazeFX(1.0f, true);
+#ifdef PLATFORM_3DS
+        if (!waterActive)
+            s_frontBufferCopiedThisFrame = false;
+#endif
     }
 
     float fWaterGreenMax = 24.0f;
@@ -1055,6 +1060,9 @@ void CPostEffects::Render()
         UnderWaterRipple(col, m_xoffset * fXoffsetFactor * HUD_MULT_X,
                          m_yoffset * HUD_MULT_Y, m_waterStrength, m_waterSpeed,
                          m_waterFreq / (SCREEN_HEIGHT / DEFAULT_SCREEN_HEIGHT));
+#ifdef PLATFORM_3DS
+        s_frontBufferCopiedThisFrame = false;
+#endif
     }
     else
         gfWaterGreen = 0.0f;
@@ -1142,27 +1150,39 @@ void CPostEffects::NightVision(RwRGBA colour)
         if (m_fNightVisionSwitchOnFXCount <= 0.0f)
             m_fNightVisionSwitchOnFXCount = 0.0f;
 
+#ifdef PLATFORM_3DS
+        Int32 fxLoop = m_fNightVisionSwitchOnFXCount;
+        if (fxLoop > 0)
+        {
+            CaptureFrontBuffer(pRasterFrontBuffer);
+            ImmediateModeRenderStatesStore();
+            ImmediateModeRenderStatesSet();
+            RwRenderStateSet(rwRENDERSTATESRCBLEND, (void *)rwBLENDONE);
+            RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void *)rwBLENDONE);
+
+            Int32 total = fxLoop * 8;
+            for (Int32 pass = 0; pass < 2 && total > 0; pass++)
+            {
+                RwUInt8 intensity = (RwUInt8)(total > 255 ? 255 : total);
+                DrawQuad(0.0f, 0.0f, ms_imf.sizeDrawBufferX, ms_imf.sizeDrawBufferY, intensity, intensity, intensity,
+                         255, pDrawBuffer);
+                total -= intensity;
+            }
+
+            ImmediateModeRenderStatesReStore();
+        }
+#else
         ImmediateModeRenderStatesStore();
         ImmediateModeRenderStatesSet();
         RwRenderStateSet(rwRENDERSTATESRCBLEND, (void *)rwBLENDONE);
         RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void *)rwBLENDONE);
 
         Int32 fxLoop = m_fNightVisionSwitchOnFXCount;
-#ifdef PLATFORM_3DS
-        Int32 total = fxLoop * 8;
-        for (Int32 pass = 0; pass < 2 && total > 0; pass++)
-        {
-            RwUInt8 intensity = (RwUInt8)(total > 255 ? 255 : total);
-            DrawQuad(0.0f, 0.0f, ms_imf.sizeDrawBufferX, ms_imf.sizeDrawBufferY, intensity, intensity, intensity, 255,
-                     pDrawBuffer);
-            total -= intensity;
-        }
-#else
         for (Int32 i = 0; i < fxLoop; i++)
             DrawQuad(0.0f, 0.0f, ms_imf.sizeDrawBufferX, ms_imf.sizeDrawBufferY, 8, 8, 8, 255, pDrawBuffer);
-#endif
 
         ImmediateModeRenderStatesReStore();
+#endif
     }
 
     ImmediateModeRenderStatesStore();
@@ -1183,6 +1203,9 @@ void CPostEffects::InfraredVision(RwRGBA colour, RwRGBA colourMain)
 {
     RwRaster *pDrawBuffer = ms_imf.pRasterDrawBuffer;
 
+#ifdef PLATFORM_3DS
+    CaptureFrontBuffer(pRasterFrontBuffer);
+#endif
     ImmediateModeRenderStatesStore();
     ImmediateModeRenderStatesSet();
 
@@ -1354,6 +1377,12 @@ void CPostEffects::HeatHazeFX(float fIntensity, bool bAlphaMaskMode)
     float heatMinY = 0.0f;
     float heatMaxX = 1.0f;
     float heatMaxY = 1.0f;
+    // Skip the mask pass when the frame particle fill budget is already exhausted.
+    if (bAlphaMaskMode && !m_bHeatHazeMaskModeTest && PortFxFillExhausted())
+    {
+        g_fxMan.m_foundHeatHazeInfo = false;
+        return;
+    }
 #endif
 
     if (RwRasterGetDepth(RwCameraGetRaster(Scene.camera)) == 16)
@@ -1379,22 +1408,46 @@ void CPostEffects::HeatHazeFX(float fIntensity, bool bAlphaMaskMode)
             RwRenderStateSet(rwRENDERSTATESTENCILFAIL, (void *)rwSTENCILOPERATIONKEEP);
             RwRenderStateSet(rwRENDERSTATESTENCILZFAIL, (void *)rwSTENCILOPERATIONKEEP);
             RwRenderStateSet(rwRENDERSTATESTENCILPASS, (void *)rwSTENCILOPERATIONREPLACE);
-            RwRenderStateSet(rwRENDERSTATESTENCILFUNCTIONREF, (void *)0);
             RwRenderStateSet(rwRENDERSTATESTENCILFUNCTION, (void *)rwSTENCILFUNCTIONALWAYS);
         }
-        DrawQuad(0.0f, 0.0f, RsGlobal.screenWidth, RsGlobal.screenHeight, 0, 0, 0, 255, NULL);
+#ifdef PLATFORM_3DS
+        if (bStencil)
+            PortRenderSetColorWriteMask(0);
+        // Skip the full-screen stencil clear quad when stencil shadows are disabled.
+        if (!bStencil || PortVfxGetStencilShadows())
+        {
+            if (bStencil)
+            {
+                RwRenderStateSet(rwRENDERSTATESTENCILFUNCTIONREF, (void *)0);
+                RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void *)FALSE);
+            }
+            DrawQuad(0.0f, 0.0f, RsGlobal.screenWidth, RsGlobal.screenHeight, 0, 0, 0, 255, NULL);
+            if (bStencil)
+                RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void *)TRUE);
+        }
         if (bStencil)
             RwRenderStateSet(rwRENDERSTATESTENCILFUNCTIONREF, (void *)1);
-#ifdef PLATFORM_3DS
         PortFxHeatHazeBegin();
-#endif
         g_fx.Render(TheCamera.m_pRwCamera, true);
+        if (bStencil)
+            PortRenderSetColorWriteMask(GPU_WRITE_COLOR);
         ImmediateModeRenderStatesReStore();
-#ifdef PLATFORM_3DS
         // Skip the buffer copy and shimmer pass when no heat-haze quads appeared on screen.
         hasHeatBounds = PortFxHeatHazeGetBounds(&heatMinX, &heatMinY, &heatMaxX, &heatMaxY);
         if (!hasHeatBounds && !m_bHeatHazeMaskModeTest)
+        {
+            if (bStencil)
+                RwRenderStateSet(rwRENDERSTATESTENCILENABLE, (void *)FALSE);
             return;
+        }
+#else
+        if (bStencil)
+            RwRenderStateSet(rwRENDERSTATESTENCILFUNCTIONREF, (void *)0);
+        DrawQuad(0.0f, 0.0f, RsGlobal.screenWidth, RsGlobal.screenHeight, 0, 0, 0, 255, NULL);
+        if (bStencil)
+            RwRenderStateSet(rwRENDERSTATESTENCILFUNCTIONREF, (void *)1);
+        g_fx.Render(TheCamera.m_pRwCamera, true);
+        ImmediateModeRenderStatesReStore();
 #endif
     }
     else
@@ -1407,18 +1460,18 @@ void CPostEffects::HeatHazeFX(float fIntensity, bool bAlphaMaskMode)
 
     HeatHazeFXInit();
 
-    RwRenderStateSet(rwRENDERSTATETEXTUREADDRESS, (void *)rwTEXTUREADDRESSCLAMP);
 #ifdef PLATFORM_3DS
-    if (!s_frontBufferCopiedThisFrame)
+    // Skip the buffer copy and shimmer quads when effective haze alpha is zero.
+    if (!m_bHeatHazeMaskModeTest && (Int32)(m_HeatHazeFXIntensity * fIntensity) <= 0)
     {
-        RwCameraEndUpdate(Scene.camera);
-        RwRasterPushContext(pRasterFrontBuffer);
-        RwRasterRenderFast(RwCameraGetRaster(Scene.camera), 0, 0);
-        RwRasterPopContext();
-        RsCameraBeginUpdate(Scene.camera);
-        s_frontBufferCopiedThisFrame = true;
+        if (bAlphaMaskMode && bStencil)
+            RwRenderStateSet(rwRENDERSTATESTENCILENABLE, (void *)FALSE);
+        return;
     }
-#else
+#endif
+
+    RwRenderStateSet(rwRENDERSTATETEXTUREADDRESS, (void *)rwTEXTUREADDRESSCLAMP);
+#ifndef PLATFORM_3DS
     RwCameraEndUpdate(Scene.camera);
     RwRasterPushContext(pRasterFrontBuffer);
     RwRasterRenderFast(RwCameraGetRaster(Scene.camera), 0, 0);
@@ -1444,7 +1497,9 @@ void CPostEffects::HeatHazeFX(float fIntensity, bool bAlphaMaskMode)
 
     RwRenderStateSet(rwRENDERSTATEZTESTENABLE, (void *)FALSE);
     RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, (void *)FALSE);
+#ifndef PLATFORM_3DS
     RwRenderStateSet(rwRENDERSTATETEXTURERASTER, pRasterFrontBuffer);
+#endif
     RwRenderStateSet(rwRENDERSTATETEXTUREFILTER, (void *)rwFILTERLINEAR);
     RwRenderStateSet(rwRENDERSTATESRCBLEND, (void *)rwBLENDSRCALPHA);
     RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void *)rwBLENDINVSRCALPHA);
@@ -1648,10 +1703,20 @@ void CPostEffects::HeatHazeFX(float fIntensity, bool bAlphaMaskMode)
         TempBufferIndicesStored += 6;
     }
 
+#ifdef PLATFORM_3DS
+    if (TempBufferVerticesStored)
+    {
+        CaptureFrontBuffer(pRasterFrontBuffer);
+        RwRenderStateSet(rwRENDERSTATETEXTURERASTER, pRasterFrontBuffer);
+        RwIm2DRenderIndexedPrimitive_BUGFIX(rwPRIMTYPETRILIST, TempVertexBuffer.m_2d, TempBufferVerticesStored,
+                                            TempBufferRenderIndexList, TempBufferIndicesStored);
+    }
+#else
     RwRenderStateSet(rwRENDERSTATETEXTURERASTER, pRasterFrontBuffer);
     if (TempBufferVerticesStored)
         RwIm2DRenderIndexedPrimitive_BUGFIX(rwPRIMTYPETRILIST, TempVertexBuffer.m_2d, TempBufferVerticesStored,
                                             TempBufferRenderIndexList, TempBufferIndicesStored);
+#endif
     TempBufferVerticesStored = 0;
 
     RwRenderStateSet(rwRENDERSTATEFOGENABLE, (void *)FALSE);
@@ -1899,14 +1964,7 @@ void CPostEffects::CCTV()
 #ifdef PLATFORM_3DS
     bool hasTint = (m_CCTVcol.red | m_CCTVcol.green | m_CCTVcol.blue) != 0;
     if (hasTint)
-    {
-        RwCameraEndUpdate(Scene.camera);
-        RwRasterPushContext(pRasterFrontBuffer);
-        RwRasterRenderFast(RwCameraGetRaster(Scene.camera), 0, 0);
-        RwRasterPopContext();
-        RsCameraBeginUpdate(Scene.camera);
-        s_frontBufferCopiedThisFrame = true;
-    }
+        CaptureFrontBuffer(pRasterFrontBuffer);
 #else
     RwCameraEndUpdate(Scene.camera);
     RwRasterPushContext(pRasterFrontBuffer);
@@ -2124,6 +2182,7 @@ void CPostEffects::SpeedFX(float speed)
         return;
 
 #ifdef PLATFORM_3DS
+    CaptureFrontBuffer(pRasterFrontBuffer);
     Int32 speedAlpha = m_SpeedFXAlpha;
     float shiftScale = 1.0f;
     if (fxLoop > 2)
@@ -2287,23 +2346,11 @@ void CPostEffects::ColourFilter(RwRGBA col1, RwRGBA col2)
 #endif
 
     // Emulate PS2-style ColourFilter with untextured quads to avoid copying the front buffer.
-    RwInt32 r1 = ((RwInt32)col1.red * col1.alpha) / 255;
-    RwInt32 g1 = ((RwInt32)col1.green * col1.alpha) / 255;
-    RwInt32 b1 = ((RwInt32)col1.blue * col1.alpha) / 255;
-    RwInt32 r2 = ((RwInt32)col2.red * col2.alpha) / 255;
-    RwInt32 g2 = ((RwInt32)col2.green * col2.alpha) / 255;
-    RwInt32 b2 = ((RwInt32)col2.blue * col2.alpha) / 255;
-
-    RwInt32 sumR = r1 + r2;
-    RwInt32 sumG = g1 + g2;
-    RwInt32 sumB = b1 + b2;
-    RwUInt8 liftR = (RwUInt8)((sumR * 3) / 4 > 255 ? 255 : (sumR * 3) / 4);
-    RwUInt8 liftG = (RwUInt8)((sumG * 3) / 4 > 255 ? 255 : (sumG * 3) / 4);
-    RwUInt8 liftB = (RwUInt8)((sumB * 3) / 4 > 255 ? 255 : (sumB * 3) / 4);
-    RwUInt8 tintR = (RwUInt8)(sumR > 255 ? 255 : sumR);
-    RwUInt8 tintG = (RwUInt8)(sumG > 255 ? 255 : sumG);
-    RwUInt8 tintB = (RwUInt8)(sumB > 255 ? 255 : sumB);
-    RwUInt8 tintA = (RwUInt8)(((RwInt32)col1.alpha + col2.alpha) / 32);
+    const PortPostColourFilterParams filter = PortPostComputeColourFilter(
+        col1.red, col1.green, col1.blue, col1.alpha, col2.red, col2.green, col2.blue, col2.alpha,
+        PortRenderStereoActive());
+    if (!filter.drawLift && !filter.drawTint)
+        return;
 
     RwRenderStateSet(rwRENDERSTATEFOGENABLE, (void *)FALSE);
     RwRenderStateSet(rwRENDERSTATEZTESTENABLE, (void *)FALSE);
@@ -2311,26 +2358,25 @@ void CPostEffects::ColourFilter(RwRGBA col1, RwRGBA col2)
     RwRenderStateSet(rwRENDERSTATETEXTURERASTER, NULL);
     RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void *)TRUE);
 
-    bool drawLift = (liftR || liftG || liftB) && (!PortRenderStereoActive() || liftR >= 12 || liftG >= 12 || liftB >= 12);
-    if (drawLift)
+    if (filter.drawLift)
     {
         RwRenderStateSet(rwRENDERSTATESRCBLEND, (void *)rwBLENDDESTCOLOR);
         RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void *)rwBLENDONE);
-        RwIm2DVertexSetIntRGBA(&pe_vertex[0], liftR, liftG, liftB, 255);
-        RwIm2DVertexSetIntRGBA(&pe_vertex[1], liftR, liftG, liftB, 255);
-        RwIm2DVertexSetIntRGBA(&pe_vertex[2], liftR, liftG, liftB, 255);
-        RwIm2DVertexSetIntRGBA(&pe_vertex[3], liftR, liftG, liftB, 255);
+        RwIm2DVertexSetIntRGBA(&pe_vertex[0], filter.liftR, filter.liftG, filter.liftB, 255);
+        RwIm2DVertexSetIntRGBA(&pe_vertex[1], filter.liftR, filter.liftG, filter.liftB, 255);
+        RwIm2DVertexSetIntRGBA(&pe_vertex[2], filter.liftR, filter.liftG, filter.liftB, 255);
+        RwIm2DVertexSetIntRGBA(&pe_vertex[3], filter.liftR, filter.liftG, filter.liftB, 255);
         RwIm2DRenderIndexedPrimitive(rwPRIMTYPETRILIST, pe_vertex, PE_QUAD_NUM_VERTICES, pe_index, PE_QUAD_NUM_INDICES);
     }
 
-    if (tintA)
+    if (filter.drawTint)
     {
         RwRenderStateSet(rwRENDERSTATESRCBLEND, (void *)rwBLENDSRCALPHA);
         RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void *)rwBLENDINVSRCALPHA);
-        RwIm2DVertexSetIntRGBA(&pe_vertex[0], tintR, tintG, tintB, tintA);
-        RwIm2DVertexSetIntRGBA(&pe_vertex[1], tintR, tintG, tintB, tintA);
-        RwIm2DVertexSetIntRGBA(&pe_vertex[2], tintR, tintG, tintB, tintA);
-        RwIm2DVertexSetIntRGBA(&pe_vertex[3], tintR, tintG, tintB, tintA);
+        RwIm2DVertexSetIntRGBA(&pe_vertex[0], filter.tintR, filter.tintG, filter.tintB, filter.tintA);
+        RwIm2DVertexSetIntRGBA(&pe_vertex[1], filter.tintR, filter.tintG, filter.tintB, filter.tintA);
+        RwIm2DVertexSetIntRGBA(&pe_vertex[2], filter.tintR, filter.tintG, filter.tintB, filter.tintA);
+        RwIm2DVertexSetIntRGBA(&pe_vertex[3], filter.tintR, filter.tintG, filter.tintB, filter.tintA);
         RwIm2DRenderIndexedPrimitive(rwPRIMTYPETRILIST, pe_vertex, PE_QUAD_NUM_VERTICES, pe_index, PE_QUAD_NUM_INDICES);
     }
 
@@ -2489,8 +2535,18 @@ void CPostEffects::UnderWaterRipple(RwRGBA col, float xoffset, float yoffset, in
     Int32 g = col.green;
     Int32 b = col.blue;
 
+#ifdef PLATFORM_3DS
+    if (!s_frontBufferCopiedThisFrame)
+        CaptureFrontBuffer(pRasterFrontBuffer);
+    else
+    {
+        RwCameraEndUpdate(Scene.camera);
+        RsCameraBeginUpdate(Scene.camera);
+    }
+#else
     RwCameraEndUpdate(Scene.camera);
     RsCameraBeginUpdate(Scene.camera);
+#endif
 
     TempBufferVerticesStored = 0;
     TempBufferIndicesStored = 0;

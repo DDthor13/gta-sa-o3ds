@@ -29,6 +29,42 @@ RwRGBAReal FullLight = {1.0f, 1.0f, 1.0f, 1.0f};
 static RwRGBAReal AmbientLightColour;
 static RwRGBAReal DirectionalLightColour;
 
+#ifdef PLATFORM_3DS
+static uint32 gPortLightsGeneration = 1;
+
+uint32 PortLightsGeneration()
+{
+    return gPortLightsGeneration;
+}
+
+// Update a standalone directional light frame LTM directly without dirtying dirtyFrameList.
+static inline void PortSyncExtraDirLightFrame(RwFrame *pFrame, float atX, float atY, float atZ)
+{
+    RwMatrix *pMatrix = RwFrameGetMatrix(pFrame);
+    pMatrix->at.x = atX;
+    pMatrix->at.y = atY;
+    pMatrix->at.z = atZ;
+    RwMatrixUpdate(pMatrix);
+
+    const RwUInt32 dirtyFlags = rwFRAMEPRIVATEHIERARCHYSYNCLTM | rwFRAMEPRIVATEHIERARCHYSYNCOBJ;
+    const RwUInt32 privFlags = rwObjectGetPrivateFlags(pFrame);
+    if (privFlags & dirtyFlags)
+    {
+        pFrame->ltm = *pMatrix;
+        rwLinkListRemoveLLLink(&pFrame->inDirtyListLink);
+        rwObjectSetPrivateFlags(
+            pFrame, privFlags & ~(dirtyFlags | rwFRAMEPRIVATESUBTREESYNCLTM | rwFRAMEPRIVATESUBTREESYNCOBJ));
+    }
+    else
+    {
+        pFrame->ltm.at.x = atX;
+        pFrame->ltm.at.y = atY;
+        pFrame->ltm.at.z = atZ;
+        RwMatrixUpdate(&pFrame->ltm);
+    }
+}
+#endif
+
 void SetLightsWithTimeOfDayColour(RpWorld *world)
 {
     RwMatrix Matrix;
@@ -86,6 +122,9 @@ void SetLightsWithTimeOfDayColour(RpWorld *world)
         Matrix.up.z = OtherVec2.z;
         RwFrameTransform(RpLightGetFrame(pDirect), &Matrix, rwCOMBINEREPLACE);
     }
+#ifdef PLATFORM_3DS
+    gPortLightsGeneration++;
+#endif
 }
 
 void LightsEnable(RwBool enable)
@@ -123,6 +162,10 @@ RpWorld *LightsDestroy(RpWorld *world)
                 pExtraDirectionals[ExtraDirNum] = NULL;
             }
         }
+#ifdef PLATFORM_3DS
+        NumExtraDirLightsInWorld = 0;
+        gPortLightsGeneration++;
+#endif
     }
 
     return world;
@@ -137,12 +180,18 @@ void WorldReplaceNormalLightsWithScorched(RpWorld *world, float Darkness)
     color.blue = Darkness;
     RpLightSetColor(pAmbient, &color);
     RpLightSetFlags(pDirect, 0);
+#ifdef PLATFORM_3DS
+    gPortLightsGeneration++;
+#endif
 }
 
 void WorldReplaceScorchedLightsWithNormal(RpWorld *world)
 {
     RpLightSetColor(pAmbient, &AmbientLightColourForFrame);
     RpLightSetFlags(pDirect, rpLIGHTLIGHTATOMICS);
+#ifdef PLATFORM_3DS
+    gPortLightsGeneration++;
+#endif
 }
 
 // The numbers left bare in this file (#4452), Android's literals too: the flashing colours' 256 ms bit of the clock,
@@ -194,6 +243,9 @@ void AddAnExtraDirectionalLight(RpWorld *world, float DirX, float DirY, float Di
         RpLightSetColor(pExtraDirectionals[SlotToBeAdded], &color);
 
         pFrame = RpLightGetFrame(pExtraDirectionals[SlotToBeAdded]);
+#ifdef PLATFORM_3DS
+        PortSyncExtraDirLightFrame(pFrame, -DirX, -DirY, -DirZ);
+#else
         pMatrix = RwFrameGetMatrix(pFrame);
 
         pMatrix->at.x = -DirX;
@@ -202,12 +254,16 @@ void AddAnExtraDirectionalLight(RpWorld *world, float DirX, float DirY, float Di
 
         RwMatrixUpdate(pMatrix);
         RwFrameUpdateObjects(pFrame);
+#endif
 
         RpLightSetFlags(pExtraDirectionals[SlotToBeAdded], rpLIGHTLIGHTATOMICS);
 
         LightStrengths[SlotToBeAdded] = OurStrength;
 
         NumExtraDirLightsInWorld = MIN(NumExtraDirLightsInWorld + 1, NumExtraDirectionalsWeCanHave);
+#ifdef PLATFORM_3DS
+        gPortLightsGeneration++;
+#endif
     }
 }
 
@@ -215,11 +271,113 @@ void RemoveExtraDirectionalLights(RpWorld *world)
 {
     Int32 C;
 
+#ifdef PLATFORM_3DS
+    if (NumExtraDirLightsInWorld == 0)
+        return;
+
+    for (C = 0; C < NumExtraDirLightsInWorld; C++)
+        RpLightSetFlags(pExtraDirectionals[C], 0);
+
+    NumExtraDirLightsInWorld = 0;
+    gPortLightsGeneration++;
+#else
     for (C = 0; C < NUM_EXTRA_DIRECTIONALS; C++)
         RpLightSetFlags(pExtraDirectionals[C], 0);
 
     NumExtraDirLightsInWorld = 0;
+#endif
 }
+
+#ifdef PLATFORM_3DS
+void PortSetExtraDirectionalLights(const PortExtraDirectionalLight *lights, Int32 count)
+{
+    if (count > NUM_EXTRA_DIRECTIONALS)
+        count = NUM_EXTRA_DIRECTIONALS;
+    if (count == 0 && NumExtraDirLightsInWorld == 0)
+        return;
+
+    RwRGBAReal color;
+    color.alpha = 1.0f;
+    for (Int32 i = 0; i < count; i++)
+    {
+        color.red = lights[i].red;
+        color.green = lights[i].green;
+        color.blue = lights[i].blue;
+        RpLightSetColor(pExtraDirectionals[i], &color);
+        PortSyncExtraDirLightFrame(RpLightGetFrame(pExtraDirectionals[i]), -lights[i].dirX, -lights[i].dirY,
+                                   -lights[i].dirZ);
+        RpLightSetFlags(pExtraDirectionals[i], rpLIGHTLIGHTATOMICS);
+        LightStrengths[i] = lights[i].strength;
+    }
+    for (Int32 i = count; i < NumExtraDirLightsInWorld; i++)
+        RpLightSetFlags(pExtraDirectionals[i], 0);
+
+    NumExtraDirLightsInWorld = count;
+    gPortLightsGeneration++;
+}
+
+void PortCaptureWorldLights(PortCapturedWorldLights *out)
+{
+    if (pAmbient)
+    {
+        out->ambient = pAmbient->color;
+    }
+    else
+    {
+        out->ambient.red = 0.0f;
+        out->ambient.green = 0.0f;
+        out->ambient.blue = 0.0f;
+        out->ambient.alpha = 0.0f;
+    }
+    if (pDirect)
+    {
+        out->direct = pDirect->color;
+        out->directFlags = RpLightGetFlags(pDirect);
+    }
+    else
+    {
+        out->direct.red = 0.0f;
+        out->direct.green = 0.0f;
+        out->direct.blue = 0.0f;
+        out->direct.alpha = 0.0f;
+        out->directFlags = 0;
+    }
+    Int32 count = NumExtraDirLightsInWorld;
+    if (count > NUM_EXTRA_DIRECTIONALS)
+        count = NUM_EXTRA_DIRECTIONALS;
+    out->numExtra = count;
+    for (Int32 i = 0; i < count; i++)
+    {
+        out->extraColor[i] = pExtraDirectionals[i]->color;
+        out->extraAt[i] = *RwMatrixGetAt(RwFrameGetLTM(RpLightGetFrame(pExtraDirectionals[i])));
+    }
+}
+
+void PortApplyCapturedWorldLights(const PortCapturedWorldLights *in)
+{
+    if (pAmbient)
+        RpLightSetColor(pAmbient, &in->ambient);
+    if (pDirect)
+    {
+        RpLightSetColor(pDirect, &in->direct);
+        RpLightSetFlags(pDirect, in->directFlags);
+    }
+    Int32 count = in->numExtra;
+    if (count > NUM_EXTRA_DIRECTIONALS)
+        count = NUM_EXTRA_DIRECTIONALS;
+    for (Int32 i = 0; i < count; i++)
+    {
+        RpLightSetColor(pExtraDirectionals[i], &in->extraColor[i]);
+        PortSyncExtraDirLightFrame(RpLightGetFrame(pExtraDirectionals[i]), in->extraAt[i].x, in->extraAt[i].y,
+                                   in->extraAt[i].z);
+        RpLightSetFlags(pExtraDirectionals[i], rpLIGHTLIGHTATOMICS);
+    }
+    for (Int32 i = count; i < NumExtraDirLightsInWorld; i++)
+        RpLightSetFlags(pExtraDirectionals[i], 0);
+    NumExtraDirLightsInWorld = count;
+    gPortLightsGeneration++;
+}
+#endif
 
 void SetAmbientAndDirectionalColours(float Mult)
 {
@@ -232,6 +390,9 @@ void SetAmbientAndDirectionalColours(float Mult)
 
     RpLightSetColor(pAmbient, &AmbientLightColour);
     RpLightSetColor(pDirect, &DirectionalLightColour);
+#ifdef PLATFORM_3DS
+    gPortLightsGeneration++;
+#endif
 }
 
 void SetFlashyColours(float Mult)
@@ -247,6 +408,9 @@ void SetFlashyColours(float Mult)
 
         RpLightSetColor(pAmbient, &AmbientLightColour);
         RpLightSetColor(pDirect, &DirectionalLightColour);
+#ifdef PLATFORM_3DS
+        gPortLightsGeneration++;
+#endif
     }
     else
     {
@@ -267,6 +431,9 @@ void SetFlashyColours_Mild(float Mult)
 
         RpLightSetColor(pAmbient, &AmbientLightColour);
         RpLightSetColor(pDirect, &DirectionalLightColour);
+#ifdef PLATFORM_3DS
+        gPortLightsGeneration++;
+#endif
     }
     else
     {
@@ -286,22 +453,44 @@ void SetBrightMarkerColours(float Mult)
 
     RpLightSetColor(pAmbient, &AmbientLightColour);
     RpLightSetColor(pDirect, &DirectionalLightColour);
+#ifdef PLATFORM_3DS
+    gPortLightsGeneration++;
+#endif
 }
 
 void ReSetAmbientAndDirectionalColours()
 {
     RpLightSetColor(pAmbient, &AmbientLightColourForFrame);
     RpLightSetColor(pDirect, &DirectionalLightColourForFrame);
+#ifdef PLATFORM_3DS
+    gPortLightsGeneration++;
+#endif
 }
 
 void DeActivateDirectional()
 {
+#ifdef PLATFORM_3DS
+    if (RpLightGetFlags(pDirect) != 0)
+    {
+        RpLightSetFlags(pDirect, 0);
+        gPortLightsGeneration++;
+    }
+#else
     RpLightSetFlags(pDirect, 0);
+#endif
 }
 
 void ActivateDirectional()
 {
+#ifdef PLATFORM_3DS
+    if (RpLightGetFlags(pDirect) != rpLIGHTLIGHTATOMICS)
+    {
+        RpLightSetFlags(pDirect, rpLIGHTLIGHTATOMICS);
+        gPortLightsGeneration++;
+    }
+#else
     RpLightSetFlags(pDirect, rpLIGHTLIGHTATOMICS);
+#endif
 }
 
 UInt8 IndicateR[NUM_ROAD_GROUP_COLOURS] = {0, 255, 0, 0, 255, 255, 0};
@@ -315,26 +504,41 @@ void SetAmbientColoursToIndicateRoadGroup(Int32 Number)
     AmbientLightColour.blue = IndicateB[Number % NUM_ROAD_GROUP_COLOURS] / 255.0f;
 
     RpLightSetColor(pAmbient, &AmbientLightColour);
+#ifdef PLATFORM_3DS
+    gPortLightsGeneration++;
+#endif
 }
 
 void SetFullAmbient()
 {
     RpLightSetColor(pAmbient, &FullLight);
+#ifdef PLATFORM_3DS
+    gPortLightsGeneration++;
+#endif
 }
 
 void SetAmbientColours()
 {
     RpLightSetColor(pAmbient, &AmbientLightColourForFrame);
+#ifdef PLATFORM_3DS
+    gPortLightsGeneration++;
+#endif
 }
 
 void SetAmbientColours(RwRGBAReal *pRgba)
 {
     RpLightSetColor(pAmbient, pRgba);
+#ifdef PLATFORM_3DS
+    gPortLightsGeneration++;
+#endif
 }
 
 void SetDirectionalColours(RwRGBAReal *pRgba)
 {
     RpLightSetColor(pDirect, pRgba);
+#ifdef PLATFORM_3DS
+    gPortLightsGeneration++;
+#endif
 }
 
 void SetLightColoursForPedsCarsAndObjects(float Mult)
@@ -353,12 +557,18 @@ void SetLightColoursForPedsCarsAndObjects(float Mult)
 
     RpLightSetColor(pAmbient, &AmbientLightColour);
     RpLightSetColor(pDirect, &DirectionalLightColour);
+#ifdef PLATFORM_3DS
+    gPortLightsGeneration++;
+#endif
 }
 
 void SetLightsForInfraredVisionHeatObjects()
 {
     RpLightSetColor(pAmbient, &CPostEffects::m_fInfraredVisionHeatObjectCol);
     RpLightSetColor(pDirect, &CPostEffects::m_fInfraredVisionHeatObjectCol);
+#ifdef PLATFORM_3DS
+    gPortLightsGeneration++;
+#endif
 }
 
 static RwRGBAReal originalAmbientColour;
@@ -376,6 +586,9 @@ void RestoreLightsForInfraredVisionHeatObjects()
 {
     RpLightSetColor(pAmbient, &originalAmbientColour);
     RpLightSetColor(pDirect, &originalDirectionalColour);
+#ifdef PLATFORM_3DS
+    gPortLightsGeneration++;
+#endif
 }
 
 void SetLightsForInfraredVisionDefaultObjects()
@@ -384,6 +597,9 @@ void SetLightsForInfraredVisionDefaultObjects()
 
     RpLightSetColor(pAmbient, &InfraredVisionFXColorDefault);
     RpLightSetColor(pDirect, &InfraredVisionFXColorDefault);
+#ifdef PLATFORM_3DS
+    gPortLightsGeneration++;
+#endif
 }
 
 void SetLightsForNightVision()
@@ -392,4 +608,7 @@ void SetLightsForNightVision()
 
     RpLightSetColor(pAmbient, &NightVisionFXColor);
     RpLightSetColor(pDirect, &NightVisionFXColor);
+#ifdef PLATFORM_3DS
+    gPortLightsGeneration++;
+#endif
 }

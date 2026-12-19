@@ -640,6 +640,7 @@ void RenderScene()
     PORT_RENDER(PORT_RENDER_ALPHA, CRenderer::RenderFadingInEntities());
 
 #ifdef PLATFORM_3DS
+    PORT_RENDER(PORT_RENDER_ALPHA, CVehicle::FlushDeferredHeadLightBeams());
     PortRenderPartTail(PORT_PART_AFTER_ALPHA);
 #endif
 

@@ -1058,12 +1058,6 @@ void UpdatePedLightEnv(const RenderContext &c, RwRGBA color, RwReal surfaceAmbie
         float lx = c.view.rotation[0][0] * d.x + c.view.rotation[0][1] * d.y + c.view.rotation[0][2] * d.z;
         float ly = c.view.rotation[1][0] * d.x + c.view.rotation[1][1] * d.y + c.view.rotation[1][2] * d.z;
         float lz = c.view.rotation[2][0] * d.x + c.view.rotation[2][1] * d.y + c.view.rotation[2][2] * d.z;
-        float len = sqrtf(lx * lx + ly * ly + lz * lz);
-        if (len > 1e-6f) {
-            lx /= len;
-            ly /= len;
-            lz /= len;
-        }
         C3D_FVec pos = FVec4_New(lx, ly, -lz, 0.0f);
         C3D_LightEnable(&pedLights[i], true);
         C3D_LightPosition(&pedLights[i], &pos);
@@ -5079,12 +5073,6 @@ bool PortRenderDrawSkinMesh(const PortSkinMesh &mesh)
                                    mainContext.view.rotation[1][2] * d.z;
                         float lz = mainContext.view.rotation[2][0] * d.x + mainContext.view.rotation[2][1] * d.y +
                                    mainContext.view.rotation[2][2] * d.z;
-                        float len = sqrtf(lx * lx + ly * ly + lz * lz);
-                        if (len > 1e-6f) {
-                            lx /= len;
-                            ly /= len;
-                            lz /= len;
-                        }
                         directions[i] = FVec4_New(lx, ly, lz, 0.0f);
                         colors[i] = FVec4_New(lights.color[i].red, lights.color[i].green, lights.color[i].blue, 0.0f);
                     }
