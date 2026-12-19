@@ -5,6 +5,9 @@
 #include "../RwStuff/handy.h"
 #include "../Text/text.h"
 #include "../skeleton/skeleton.h"
+#ifdef PLATFORM_3DS
+#include "font_snap_3ds.h"
+#endif
 
 // The numbers left bare in this file (#4452): the text's colours, as CRGBA literals (black shadows, white headers, grey
 // names)
@@ -23,8 +26,16 @@ void CCredits::RenderCredits()
     CFont::SetOrientation(FO_CENTRE);
     CFont::SetProportional(true);
     CFont::SetFontStyle(FO_FONT_STYLE_STANDARD);
+#ifdef PLATFORM_3DS
+    // Reset slant and fade so snapped drop shadows stay crisp across scrolling lines.
+    CFont::SetSlant(0.0f);
+    CFont::SetAlphaFade(255.0f);
+    CFont::SetDropColor(CRGBA(0, 0, 0, 255));
+    CFont::SetDropShadowPosition(1);
+#else
     CFont::SetEdge(0);
     CFont::SetDropColor(CRGBA(0, 0, 0, 255));
+#endif
 
     PrintCreditText(CREDIT_TEXT_SCALE, CREDIT_TEXT_SCALE, TheText.Get("CRED000"), PixelsDown, PixelsScrolled, true);
     PrintCreditSpace(CREDIT_SECTION_SPACE, PixelsDown);
@@ -735,6 +746,9 @@ void CCredits::RenderCredits()
     PrintCreditText(CREDIT_TEXT_SCALE, CREDIT_TEXT_SCALE, TheText.Get("CRED716"), PixelsDown, PixelsScrolled, false);
 
     RenderFontBuffer();
+#ifdef PLATFORM_3DS
+    CFont::SetDropShadowPosition(0);
+#endif
     if (TheCamera.m_WideScreenOn)
         TheCamera.DrawBordersForWideScreen();
     // done once the last line has scrolled off the top
@@ -756,6 +770,15 @@ void CCredits::PrintCreditText(float ScaleX, float ScaleY, char *pString, UInt32
     if (OnScreenY > 1.0f && OnScreenY < DEFAULT_HUD_HEIGHT + CREDIT_SCREEN_MARGIN)
     {
         CFont::SetScale(SCALE_HUD_X(ScaleX), SCALE_HUD_Y(ScaleY));
+#ifdef PLATFORM_3DS
+        float lineY = PortFontSnapScrollLineY(HUD_Y(DEFAULT_HUD_HEIGHT + PixelsDown + CREDIT_START_BELOW_SCREEN - 1.0f),
+                                              HUD_Y(PixelsScrolled));
+        if (bHeader)
+            CFont::SetColor(CRGBA(255, 255, 255, 255));
+        else
+            CFont::SetColor(CRGBA(210, 210, 210, 210));
+        CFont::PrintString(RsGlobal.screenWidth / 2 - HUD_MULT_X, lineY, pString);
+#else
         CFont::SetColor(CRGBA(0, 0, 0, 255));
         CFont::PrintString(RsGlobal.screenWidth / 2, HUD_Y(OnScreenY), pString);
         if (bHeader)
@@ -763,6 +786,7 @@ void CCredits::PrintCreditText(float ScaleX, float ScaleY, char *pString, UInt32
         else
             CFont::SetColor(CRGBA(210, 210, 210, 210));
         CFont::PrintString(RsGlobal.screenWidth / 2 - HUD_MULT_X, HUD_Y(OnScreenY - 1.0f), pString);
+#endif
     }
     PixelsDown += ScaleY * CREDIT_LINE_HEIGHT;
 }

@@ -24,6 +24,12 @@ inline float PortFontSnapToPixelGrid(float value, float scale, float origin)
     return snapped / scale + origin;
 }
 
+// Snap base layout and scroll offset separately so scrolling lines move in rigid lockstep.
+inline float PortFontSnapScrollLineY(float baseLineY, float scrollY)
+{
+    return PortFontSnapToPixelGrid(baseLineY, 1.0f, 0.0f) - PortFontSnapToPixelGrid(scrollY, 1.0f, 0.0f);
+}
+
 // Snap a positive monospace glyph width or advance to an integer pixel span.
 inline float PortFontSnapMonospaceSpan(float span, float scale)
 {
