@@ -1,7 +1,7 @@
 #ifndef GTASA_3DS_GYRO_H
 #define GTASA_3DS_GYRO_H
 
-// Gyroscope aiming driver, signal filtering, and sensor power lifecycle for New 3DS.
+// Gyroscope aiming driver, gravity-projected yaw filtering, and sensor power lifecycle for New 3DS.
 
 enum {
     PORT_GYRO_OFF = 0,
@@ -22,10 +22,16 @@ struct PortGyroConfig {
 
 struct PortGyroState {
     bool hardwareEnabled;
+    bool accelEnabled;
     bool suspended;
+    bool upValid;
     int settleFrames;
+    float biasX;
     float biasY;
     float biasZ;
+    float upX;
+    float upY;
+    float upZ;
     float pendingYawRad;
     float pendingPitchRad;
 };
@@ -49,12 +55,12 @@ inline int PortGyroSanitizeSensitivity(int sensitivity)
 // Validate the raw-to-dps calibration coefficient and fall back when out of range.
 float PortGyroSanitizeCoeff(float coeff);
 
-// Reset gyroscope filter, bias, pending deltas, and hardware tracking state.
+// Reset gyroscope filter, gravity reference, bias, pending deltas, and hardware tracking state.
 void PortGyroStateReset(PortGyroState *state);
 
-// Filter one gyroscope sample into incremental yaw and pitch angles in radians.
-bool PortGyroStep(PortGyroState *state, const PortGyroConfig &cfg, int rawX, int rawY, int rawZ, float dtSec,
-                  float *outYawRad, float *outPitchRad);
+// Filter one 3DS hardware gyro and accelerometer sample into world-yaw and pitch radians.
+bool PortGyroStep(PortGyroState *state, const PortGyroConfig &cfg, int hwGyroX, int hwGyroY, int hwGyroZ, int hwAccelX,
+                  int hwAccelY, int hwAccelZ, float dtSec, float *outYawRad, float *outPitchRad);
 
 // Compute the refcount-safe gyroscope hardware transition for the requested runtime state.
 int PortGyroDesiredHardwareTransition(bool currentlyEnabled, int mode, bool inGameplay, bool suspended, bool exiting);
@@ -75,12 +81,18 @@ void PortGyroShutdown();
 struct PortGyroHostBackend {
     int enableCalls;
     int disableCalls;
+    int accelEnableCalls;
+    int accelDisableCalls;
     bool enableShouldFail;
+    bool accelEnableShouldFail;
     bool coeffShouldFail;
     float rawToDpsCoeff;
-    int rawX;
-    int rawY;
-    int rawZ;
+    int hwGyroX;
+    int hwGyroY;
+    int hwGyroZ;
+    int hwAccelX;
+    int hwAccelY;
+    int hwAccelZ;
 };
 
 // Reset runtime gyroscope state and attach an optional host test backend.

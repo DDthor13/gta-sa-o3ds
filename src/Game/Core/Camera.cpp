@@ -110,14 +110,12 @@
 #include "gyro_3ds.h"
 #include "special_stick_3ds.h"
 
-// Consume pending gyroscope aiming deltas using the active look inversion settings.
+// Consume pending gyroscope aiming deltas with natural non-inverted physical motion.
 static inline bool PortConsumeCameraGyro(float fovDeg, float *outBeta, float *outAlpha)
 {
     if (CPad::GetPad(0)->DisablePlayerControls)
         return false;
-    const bool invertX = FrontEndMenuManager.m_PrefsJoyRightXInvert;
-    const bool invertY = (FrontEndMenuManager.m_PrefsJoyRightYInvert != (CPad::bInvertLook4Pad != 0));
-    return PortGyroConsumeAimDelta(fovDeg, invertX, invertY, outBeta, outAlpha);
+    return PortGyroConsumeAimDelta(fovDeg, false, false, outBeta, outAlpha);
 }
 #endif
 

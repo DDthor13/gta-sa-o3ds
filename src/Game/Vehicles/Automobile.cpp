@@ -7514,9 +7514,7 @@ void CAutomobile::TankControl()
                 {
                     float gyroYaw = 0.0f;
                     float gyroPitch = 0.0f;
-                    const bool invertX = FrontEndMenuManager.m_PrefsJoyRightXInvert;
-                    const bool invertY = (FrontEndMenuManager.m_PrefsJoyRightYInvert != (CPad::bInvertLook4Pad != 0));
-                    if (PortGyroConsumeTurretDelta(invertX, invertY, &gyroYaw, &gyroPitch))
+                    if (PortGyroConsumeTurretDelta(false, false, &gyroYaw, &gyroPitch))
                     {
                         GunOrientation += gyroYaw;
                         GunElevation += gyroPitch;

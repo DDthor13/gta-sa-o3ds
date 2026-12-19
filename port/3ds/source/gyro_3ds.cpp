@@ -21,8 +21,19 @@ const float kMinFovDeg = 5.0f;
 const float kMaxFovDeg = 120.0f;
 const float kReferenceFovDeg = 70.0f;
 
+// Accelerometer raw counts (~512 = 1 g) accepted for updating the world-up direction.
+const float kAccelMinMag = 256.0f;
+const float kAccelMaxMag = 922.0f;
+const float kGravityEmaAlpha = 0.15f;
+
+// Fallback world-up vector in 3DS hardware axes (~60 degrees upright handheld tilt).
+const float kDefaultUpX = 0.0f;
+const float kDefaultUpY = 0.5f;
+const float kDefaultUpZ = 0.8660254f;
+
 PortGyroConfig g_config = {PORT_GYRO_OFF, PORT_GYRO_SENS_DEFAULT, PORT_GYRO_DEFAULT_COEFF};
-PortGyroState g_state = {false, false, 0, 0.0f, 0.0f, 0.0f, 0.0f};
+PortGyroState g_state = {false, false, false, false, 0, 0.0f, 0.0f, 0.0f, kDefaultUpX, kDefaultUpY, kDefaultUpZ, 0.0f,
+                         0.0f};
 bool g_exiting = false;
 
 #ifndef __3DS__
@@ -56,6 +67,49 @@ float ClampFovDeg(float fovDeg)
     return fovDeg;
 }
 
+void ResetGravityReference(PortGyroState *state)
+{
+    state->upValid = false;
+    state->upX = kDefaultUpX;
+    state->upY = kDefaultUpY;
+    state->upZ = kDefaultUpZ;
+}
+
+void UpdateGravityReference(PortGyroState *state, int hwAccelX, int hwAccelY, int hwAccelZ)
+{
+    const float ax = (float)hwAccelX;
+    const float ay = (float)hwAccelY;
+    const float az = (float)hwAccelZ;
+    const float magSq = ax * ax + ay * ay + az * az;
+    if (!(magSq >= kAccelMinMag * kAccelMinMag && magSq <= kAccelMaxMag * kAccelMaxMag))
+        return;
+
+    const float invMag = 1.0f / sqrtf(magSq);
+    // 3DS accelerometer reports downward gravity, so negating yields world-up.
+    const float sampleUpX = -ax * invMag;
+    const float sampleUpY = -ay * invMag;
+    const float sampleUpZ = -az * invMag;
+
+    if (!state->upValid) {
+        state->upX = sampleUpX;
+        state->upY = sampleUpY;
+        state->upZ = sampleUpZ;
+        state->upValid = true;
+        return;
+    }
+
+    const float blendX = state->upX + kGravityEmaAlpha * (sampleUpX - state->upX);
+    const float blendY = state->upY + kGravityEmaAlpha * (sampleUpY - state->upY);
+    const float blendZ = state->upZ + kGravityEmaAlpha * (sampleUpZ - state->upZ);
+    const float normSq = blendX * blendX + blendY * blendY + blendZ * blendZ;
+    if (normSq > 1e-6f) {
+        const float invNorm = 1.0f / sqrtf(normSq);
+        state->upX = blendX * invNorm;
+        state->upY = blendY * invNorm;
+        state->upZ = blendZ * invNorm;
+    }
+}
+
 void ClearPending()
 {
     g_state.pendingYawRad = 0.0f;
@@ -67,6 +121,7 @@ void EnableHardware()
     if (g_state.hardwareEnabled)
         return;
 
+    bool accelOk = false;
 #ifdef __3DS__
     if (R_FAILED(HIDUSER_EnableGyroscope()))
         return;
@@ -75,6 +130,7 @@ void EnableHardware()
         g_config.rawToDpsCoeff = PortGyroSanitizeCoeff(coeff);
     else
         g_config.rawToDpsCoeff = PORT_GYRO_DEFAULT_COEFF;
+    accelOk = R_SUCCEEDED(HIDUSER_EnableAccelerometer());
 #else
     if (g_hostBackend) {
         g_hostBackend->enableCalls++;
@@ -84,15 +140,20 @@ void EnableHardware()
             g_config.rawToDpsCoeff = PORT_GYRO_DEFAULT_COEFF;
         else
             g_config.rawToDpsCoeff = PortGyroSanitizeCoeff(g_hostBackend->rawToDpsCoeff);
+        g_hostBackend->accelEnableCalls++;
+        accelOk = !g_hostBackend->accelEnableShouldFail;
     } else {
         g_config.rawToDpsCoeff = PORT_GYRO_DEFAULT_COEFF;
     }
 #endif
 
     g_state.hardwareEnabled = true;
+    g_state.accelEnabled = accelOk;
     g_state.settleFrames = PORT_GYRO_SETTLE_FRAMES;
+    g_state.biasX = 0.0f;
     g_state.biasY = 0.0f;
     g_state.biasZ = 0.0f;
+    ResetGravityReference(&g_state);
     ClearPending();
 }
 
@@ -105,14 +166,21 @@ void DisableHardware()
     }
 
 #ifdef __3DS__
+    if (g_state.accelEnabled)
+        HIDUSER_DisableAccelerometer();
     HIDUSER_DisableGyroscope();
 #else
-    if (g_hostBackend)
+    if (g_hostBackend) {
+        if (g_state.accelEnabled)
+            g_hostBackend->accelDisableCalls++;
         g_hostBackend->disableCalls++;
+    }
 #endif
 
     g_state.hardwareEnabled = false;
+    g_state.accelEnabled = false;
     g_state.settleFrames = 0;
+    ResetGravityReference(&g_state);
     ClearPending();
 }
 
@@ -140,18 +208,20 @@ void PortGyroStateReset(PortGyroState *state)
     if (!state)
         return;
     state->hardwareEnabled = false;
+    state->accelEnabled = false;
     state->suspended = false;
     state->settleFrames = 0;
+    state->biasX = 0.0f;
     state->biasY = 0.0f;
     state->biasZ = 0.0f;
+    ResetGravityReference(state);
     state->pendingYawRad = 0.0f;
     state->pendingPitchRad = 0.0f;
 }
 
-bool PortGyroStep(PortGyroState *state, const PortGyroConfig &cfg, int rawX, int rawY, int rawZ, float dtSec,
-                  float *outYawRad, float *outPitchRad)
+bool PortGyroStep(PortGyroState *state, const PortGyroConfig &cfg, int hwGyroX, int hwGyroY, int hwGyroZ, int hwAccelX,
+                  int hwAccelY, int hwAccelZ, float dtSec, float *outYawRad, float *outPitchRad)
 {
-    (void)rawX;
     if (outYawRad)
         *outYawRad = 0.0f;
     if (outPitchRad)
@@ -166,22 +236,31 @@ bool PortGyroStep(PortGyroState *state, const PortGyroConfig &cfg, int rawX, int
     else if (dtSec > kMaxDtSec)
         dtSec = kMaxDtSec;
 
-    const float coeff = PortGyroSanitizeCoeff(cfg.rawToDpsCoeff);
-    float yawDps = (float)rawZ / coeff;
-    float pitchDps = (float)rawY / coeff;
+    UpdateGravityReference(state, hwAccelX, hwAccelY, hwAccelZ);
 
-    if (fabsf(yawDps) < kBiasTrackLimitDps)
-        state->biasZ += kBiasEmaAlpha * (yawDps - state->biasZ);
-    if (fabsf(pitchDps) < kBiasTrackLimitDps)
-        state->biasY += kBiasEmaAlpha * (pitchDps - state->biasY);
+    const float coeff = PortGyroSanitizeCoeff(cfg.rawToDpsCoeff);
+    const float gxDps = (float)hwGyroX / coeff;
+    const float gyDps = (float)hwGyroY / coeff;
+    const float gzDps = (float)hwGyroZ / coeff;
+
+    if (fabsf(gxDps) < kBiasTrackLimitDps && fabsf(gyDps) < kBiasTrackLimitDps && fabsf(gzDps) < kBiasTrackLimitDps) {
+        state->biasX += kBiasEmaAlpha * (gxDps - state->biasX);
+        state->biasY += kBiasEmaAlpha * (gyDps - state->biasY);
+        state->biasZ += kBiasEmaAlpha * (gzDps - state->biasZ);
+    }
 
     if (state->settleFrames > 0) {
         state->settleFrames--;
         return false;
     }
 
-    yawDps -= state->biasZ;
-    pitchDps -= state->biasY;
+    const float wx = gxDps - state->biasX;
+    const float wy = gyDps - state->biasY;
+    const float wz = gzDps - state->biasZ;
+
+    // Project angular rate onto world-up for holding-angle-independent yaw; -hwGyroX pitches up.
+    float yawDps = wx * state->upX + wy * state->upY + wz * state->upZ;
+    float pitchDps = -wx;
 
     yawDps = ApplySoftDeadband(yawDps, kDeadbandDps);
     pitchDps = ApplySoftDeadband(pitchDps, kDeadbandDps);
@@ -246,27 +325,44 @@ void PortGyroSample(float dtSec)
         return;
     }
 
-    int rawX = 0;
-    int rawY = 0;
-    int rawZ = 0;
+    int hwGyroX = 0;
+    int hwGyroY = 0;
+    int hwGyroZ = 0;
+    int hwAccelX = 0;
+    int hwAccelY = 0;
+    int hwAccelZ = 0;
 #ifdef __3DS__
     angularRate rate;
     hidGyroRead(&rate);
-    rawX = rate.x;
-    rawY = rate.y;
-    rawZ = rate.z;
+    // libctru declares angularRate fields in x, z, y order over hardware x, y, z slots.
+    hwGyroX = rate.x;
+    hwGyroY = rate.z;
+    hwGyroZ = rate.y;
+    if (g_state.accelEnabled) {
+        accelVector accel;
+        hidAccelRead(&accel);
+        hwAccelX = accel.x;
+        hwAccelY = accel.y;
+        hwAccelZ = accel.z;
+    }
 #else
     if (g_hostBackend) {
-        rawX = g_hostBackend->rawX;
-        rawY = g_hostBackend->rawY;
-        rawZ = g_hostBackend->rawZ;
+        hwGyroX = g_hostBackend->hwGyroX;
+        hwGyroY = g_hostBackend->hwGyroY;
+        hwGyroZ = g_hostBackend->hwGyroZ;
+        if (g_state.accelEnabled) {
+            hwAccelX = g_hostBackend->hwAccelX;
+            hwAccelY = g_hostBackend->hwAccelY;
+            hwAccelZ = g_hostBackend->hwAccelZ;
+        }
     }
 #endif
 
     // Overwrite pending deltas every frame so idle frames never stockpile motion.
     float yawRad = 0.0f;
     float pitchRad = 0.0f;
-    PortGyroStep(&g_state, g_config, rawX, rawY, rawZ, dtSec, &yawRad, &pitchRad);
+    PortGyroStep(&g_state, g_config, hwGyroX, hwGyroY, hwGyroZ, hwAccelX, hwAccelY, hwAccelZ, dtSec, &yawRad,
+                 &pitchRad);
     g_state.pendingYawRad = yawRad;
     g_state.pendingPitchRad = pitchRad;
 }
