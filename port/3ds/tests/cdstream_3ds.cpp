@@ -4,6 +4,7 @@
 #include "diagnostics_3ds.h"
 #include "geocache_3ds.h"
 #include "memory_3ds.h"
+#include "stream_tuning_3ds.h"
 #include "threads_3ds.h"
 #include "IOP/cdstream/CdStream.h"
 
@@ -814,6 +815,51 @@ void WaitTimeoutAndCompletion()
     CheckFreed();
 }
 
+// Verify PortCdStreamIsReady reports failed channels ready without erasing their read errors.
+void ReadyCheckPreservesErrors()
+{
+    CHECK(!PortCdStreamIsReady(-1));
+    CHECK(!PortCdStreamIsReady(0));
+
+    CdStreamInit(2);
+    CHECK(!PortCdStreamIsReady(-1));
+    CHECK(!PortCdStreamIsReady(2));
+    CHECK(PortCdStreamIsReady(0));
+    CHECK(PortCdStreamIsReady(1));
+
+    PortCdStreamSetHighPressure(true);
+    PortCdStreamSetHighPressure(true);
+    PortCdStreamSetHighPressure(false);
+
+    CHECK(CdStreamOpen(imagePath.c_str(), false) == 0);
+    const char *delegatePath = "ready-error.cache";
+    delegateReadCalls = 0;
+    delegateFailReads = true;
+    PortCdStreamRegisterDelegate(delegatePath, TestGeoDelegateRead);
+    int errHandle = CdStreamOpen(delegatePath, false);
+    CHECK(errHandle == (1 << CDSTREAM_IMAGE_SHIFT));
+
+    std::vector<unsigned char> buf(2 * CDSTREAM_SECTOR_SIZE, 0xaa);
+    waitExitOnBroadcast = false;
+    PortCdStreamSuspend();
+    CHECK(CdStreamRead(0, &buf[0], (unsigned int)errHandle + 1u, 1) == 1);
+    CHECK(!PortCdStreamIsReady(0));
+    CHECK(PortCdStreamIsReady(1));
+
+    PortCdStreamResume();
+    CHECK(CdStreamWait(0, 2000000) == 1);
+    CHECK(PortCdStreamIsReady(0));
+    CHECK(PortCdStreamIsReady(0));
+    CHECK(CdStreamGetStatus(0) == CDSTREAM_STATUS_READ_ERROR);
+    CHECK(CdStreamGetStatus(0) == 0);
+    CHECK(PortCdStreamIsReady(0));
+
+    waitExitOnBroadcast = true;
+    PortCdStreamClearDelegates();
+    CdStreamShutdown();
+    CheckFreed();
+}
+
 }  // namespace
 
 int main()
@@ -829,6 +875,7 @@ int main()
     UnbufferedTailAndReopenReads();
     OpenErrorsReturnMinusOne();
     WaitTimeoutAndCompletion();
+    ReadyCheckPreservesErrors();
     remove(imagePath.c_str());
     if (failures) {
         printf("%d failure(s)\n", failures);

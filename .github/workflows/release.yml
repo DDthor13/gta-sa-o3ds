@@ -143,7 +143,13 @@ jobs:
               "int mbedtls_hardware_poll(void *data, unsigned char *output, size_t len, size_t *olen)\n"
               "{\n"
               "    (void) data;\n"
-              "    sslcGenerateRandomData(output, len);\n"
+              "    Result res = sslcGenerateRandomData(output, len);\n"
+              "    if (R_FAILED(res)) {\n"
+              "        if (olen) {\n"
+              "            *olen = 0;\n"
+              "        }\n"
+              "        return MBEDTLS_ERR_ENTROPY_SOURCE_FAILED;\n"
+              "    }\n"
               "    if (olen) {\n"
               "        *olen = len;\n"
               "    }\n"
@@ -197,7 +203,7 @@ jobs:
           echo "DEVKITARM=/opt/devkitpro/devkitARM" >> "$GITHUB_ENV"
           echo "/opt/devkitpro/tools/bin" >> "$GITHUB_PATH"
 
-      - name: Install makerom and bannertool
+      - name: Install makerom
         run: |
           tmpdir=$(mktemp -d)
           trap 'rm -rf "$tmpdir"' EXIT
@@ -207,17 +213,10 @@ jobs:
           echo "287b809dec064e0ad597e3d272c49ecb7eed41693d5ee6fef9d8a8aa24c2497e  $tmpdir/makerom.zip" | sha256sum -c -
           unzip -oj "$tmpdir/makerom.zip" makerom -d "$DEVKITPRO/tools/bin"
 
-          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$tmpdir/bannertool.tar.gz" \
-            "https://github.com/carstene1ns/3ds-bannertool/releases/download/1.2.3/bannertool-1.2.3-linux.tar.gz"
-          echo "748519d200519db18e9fd00c332ac32f5411e41230258291e89953a76c1f7155  $tmpdir/bannertool.tar.gz" | sha256sum -c -
-          tar -xzf "$tmpdir/bannertool.tar.gz" -C "$DEVKITPRO/tools/bin" \
-            --strip-components=1 bannertool-1.2.3-linux/bannertool
-
-          chmod +x "$DEVKITPRO/tools/bin/makerom" "$DEVKITPRO/tools/bin/bannertool"
+          chmod +x "$DEVKITPRO/tools/bin/makerom"
           # makerom prints usage with a non-zero exit code under pipefail.
           makerom_help=$("$DEVKITPRO/tools/bin/makerom" -help 2>&1 || true)
           grep -q "CTR MAKEROM" <<< "$makerom_help"
-          "$DEVKITPRO/tools/bin/bannertool" --help >/dev/null
 
       - name: Configure production build
         run: |

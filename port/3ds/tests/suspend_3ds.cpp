@@ -405,6 +405,59 @@ void TestPrepareHomeBeforeAptHook()
     CHECK(hookCount == 0);
 }
 
+void TestSleepUpgradeToHome()
+{
+    ResetLog();
+    PortSuspendInit();
+    CHECK(hookCount == 1);
+
+    // Sleep suspend leaves homeSuspended unset until a HOME transition upgrades display teardown.
+    TriggerHook(APTHOOK_ONSLEEP);
+    CHECK(PortSuspendActive());
+    CHECK(!lastRenderHomeSuspend);
+    CHECK(gyroSuspendCalls == 1);
+    CHECK(callCount == 12);
+    CHECK(strcmp(callLog[0], "render:suspend:sleep") == 0);
+
+    // Duplicate sleep hooks stay idempotent without calling render suspend again.
+    TriggerHook(APTHOOK_ONSLEEP);
+    CHECK(callCount == 12);
+
+    // Jumping to HOME after sleep wakeup before a resume frame upgrades only render teardown.
+    TriggerHook(APTHOOK_ONWAKEUP);
+    PortSuspendPrepareHome();
+    CHECK(PortSuspendActive());
+    CHECK(lastRenderHomeSuspend);
+    CHECK(gyroSuspendCalls == 1);
+    CHECK(callCount == 13);
+    CHECK(strcmp(callLog[12], "render:suspend:home") == 0);
+
+    // Later ONSUSPEND hook after upgrade stays idempotent.
+    TriggerHook(APTHOOK_ONSUSPEND);
+    CHECK(callCount == 13);
+    CHECK(gyroSuspendCalls == 1);
+
+    TriggerHook(APTHOOK_ONRESTORE);
+    ResetLog();
+    CHECK(PortSuspendOnResumeFrame());
+    CHECK(!PortSuspendActive());
+    CHECK(callCount == 10);
+    CHECK(renderResumeCalls == 1);
+
+    // Verify homeSuspended resets on resume so a later sleep-to-HOME cycle upgrades again.
+    ResetLog();
+    TriggerHook(APTHOOK_ONSLEEP);
+    CHECK(callCount == 12);
+    CHECK(!lastRenderHomeSuspend);
+    TriggerHook(APTHOOK_ONSUSPEND);
+    CHECK(callCount == 13);
+    CHECK(lastRenderHomeSuspend);
+    CHECK(strcmp(callLog[12], "render:suspend:home") == 0);
+
+    PortSuspendShutdown();
+    CHECK(hookCount == 0);
+}
+
 }  // namespace
 
 int main()
@@ -415,6 +468,7 @@ int main()
     TestMainLoopExitWithoutHook();
     TestDirectExitWithoutSuspend();
     TestPrepareHomeBeforeAptHook();
+    TestSleepUpgradeToHome();
     if (failures) {
         printf("%d failure(s)\n", failures);
         return 1;

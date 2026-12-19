@@ -535,13 +535,16 @@ void RunInstall()
         return;
     }
     SetProgress(0, fileSink.written);
+    error[0] = '\0';
     if (PortUpdateNetInstallCia(finalPath, OnCiaInstallProgress, CheckCancelled, NULL, error, sizeof(error)) == 0) {
         unlink(finalPath);
+        const bool cancelledLate = CheckCancelled(NULL) != 0;
         PortDiagEvent("updater installed cia", rel.tag);
         LockState();
-        readyRestartAtMs = osGetTime();
+        readyRestartAtMs = cancelledLate ? 0 : osGetTime();
         currentStatus.state = PORT_UPDATE_READY_RESTART;
-        snprintf(currentStatus.detail, sizeof(currentStatus.detail), "Update installed - restarting...");
+        snprintf(currentStatus.detail, sizeof(currentStatus.detail), "%s",
+                 cancelledLate ? "Update installed - restart to apply" : "Update installed - restarting...");
         UnlockState();
         return;
     }
@@ -550,6 +553,7 @@ void RunInstall()
         SetState(PORT_UPDATE_AVAILABLE, "Install cancelled");
         return;
     }
+    PortDiagEvent("updater cia install failed", error[0] ? error : "unknown");
     PortDiagEvent("updater cia staged", finalPath);
     SetState(PORT_UPDATE_STAGED_CIA, "Saved CIA in /cias");
 }
@@ -761,7 +765,18 @@ extern "C" void PortUpdateCancel()
     __atomic_store_n(&cancelFlag, 1, __ATOMIC_RELEASE);
     LockState();
     readyRestartAtMs = 0;
+    if (currentStatus.state == PORT_UPDATE_READY_RESTART)
+        snprintf(currentStatus.detail, sizeof(currentStatus.detail), "Update installed - restart to apply");
     UnlockState();
+    ReapWorkerIfDone();
+}
+
+// Reap finished updater workers so APT locks and worker threads release outside the screen.
+extern "C" void PortUpdatePoll()
+{
+    if (!stateInitialized)
+        return;
+    ReapWorkerIfDone();
 }
 
 extern "C" void PortUpdateShutdown()

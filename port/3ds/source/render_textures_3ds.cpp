@@ -899,17 +899,29 @@ void DrainGxQueueNow()
     gxCmdQueueClear(queue);
 }
 
-// Drain queued GX commands with a bounded timeout so suspend never stalls.
+// Drain queued GX commands within one shared timeout so suspend never stalls.
 void DrainGxQueueTimeout(s64 timeoutNs)
 {
     if (!gspHasGpuRight() || PortSuspendExiting())
         return;
     gxCmdQueue_s *queue = &__C3D_Context.gxQueue;
+    const u64 startTick = svcGetSystemTick();
     if (queue->lastEntry < queue->numEntries) {
         if (gxCmdQueueWait(queue, timeoutNs) && queue->lastEntry < queue->numEntries)
             gxCmdQueueRun(queue);
     }
-    gxCmdQueueWait(queue, timeoutNs);
+    s64 remainingNs = 0;
+    if (timeoutNs < 0) {
+        remainingNs = -1;
+    } else if (timeoutNs > 0) {
+        const u64 elapsedTicks = svcGetSystemTick() - startTick;
+        const u64 elapsedNs = (elapsedTicks / (u64)SYSCLOCK_ARM11) * 1000000000ULL +
+                              ((elapsedTicks % (u64)SYSCLOCK_ARM11) * 1000000000ULL) / (u64)SYSCLOCK_ARM11;
+        if (elapsedNs < (u64)timeoutNs)
+            remainingNs = (s64)((u64)timeoutNs - elapsedNs);
+    }
+    if (remainingNs != 0)
+        gxCmdQueueWait(queue, remainingNs);
     gxCmdQueueStop(queue);
     gxCmdQueueClear(queue);
 }

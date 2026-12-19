@@ -83,35 +83,56 @@ static void CheckRingOffsetXY()
     float dy = 99.0f;
 
     // Stationary and on-foot speeds keep the streaming ring centered on the camera.
-    PortStreamRingOffsetXY(0.0f, 0.0f, &dx, &dy);
+    PortStreamRingOffsetXY(0.0f, 0.0f, 80.0f, &dx, &dy);
     CHECK(dx == 0.0f && dy == 0.0f);
 
-    PortStreamRingOffsetXY(3.0f, 4.0f, &dx, &dy);
+    PortStreamRingOffsetXY(3.0f, 4.0f, 80.0f, &dx, &dy);
     CHECK(dx == 0.0f && dy == 0.0f);
 
-    PortStreamRingOffsetXY(12.0f, 0.0f, &dx, &dy);
+    PortStreamRingOffsetXY(12.0f, 0.0f, 80.0f, &dx, &dy);
     CHECK(dx == 0.0f && dy == 0.0f);
 
-    PortStreamRingOffsetXY(0.0f, -12.0f, &dx, &dy);
+    PortStreamRingOffsetXY(0.0f, -12.0f, 80.0f, &dx, &dy);
     CHECK(dx == 0.0f && dy == 0.0f);
 
-    // Driving speeds above 12 m/s shift one second ahead along velocity.
-    PortStreamRingOffsetXY(12.5f, 0.0f, &dx, &dy);
-    CHECK(NearFloat(dx, 12.5f, 1e-4f) && NearFloat(dy, 0.0f, 1e-4f));
+    // Driving speeds ramp smoothly from zero above 12 m/s without a jump discontinuity.
+    PortStreamRingOffsetXY(12.5f, 0.0f, 80.0f, &dx, &dy);
+    CHECK(NearFloat(dx, 0.5f, 1e-4f) && NearFloat(dy, 0.0f, 1e-4f));
 
-    PortStreamRingOffsetXY(18.0f, -24.0f, &dx, &dy);
-    CHECK(NearFloat(dx, 18.0f, 1e-4f) && NearFloat(dy, -24.0f, 1e-4f));
+    PortStreamRingOffsetXY(18.0f, -24.0f, 80.0f, &dx, &dy);
+    CHECK(NearFloat(dx, 10.8f, 1e-4f) && NearFloat(dy, -14.4f, 1e-4f));
+    CHECK(NearFloat(sqrtf(dx * dx + dy * dy), 18.0f, 1e-4f));
 
-    // Aircraft speeds clamp the ring offset magnitude to 45 m while preserving heading.
-    PortStreamRingOffsetXY(60.0f, 80.0f, &dx, &dy);
+    // Shift clamps to half of streamingRadius at reduced 0.3x and 0.5x draw scales.
+    PortStreamRingOffsetXY(60.0f, 80.0f, 24.0f, &dx, &dy);
+    CHECK(NearFloat(dx, 7.2f, 1e-4f) && NearFloat(dy, 9.6f, 1e-4f));
+    CHECK(NearFloat(sqrtf(dx * dx + dy * dy), 12.0f, 1e-4f));
+
+    PortStreamRingOffsetXY(60.0f, 80.0f, 40.0f, &dx, &dy);
+    CHECK(NearFloat(dx, 12.0f, 1e-4f) && NearFloat(dy, 16.0f, 1e-4f));
+    CHECK(NearFloat(sqrtf(dx * dx + dy * dy), 20.0f, 1e-4f));
+
+    // Default 80 m radius clamps to 40 m; larger radii cap at 45 m.
+    PortStreamRingOffsetXY(60.0f, 80.0f, 80.0f, &dx, &dy);
+    CHECK(NearFloat(dx, 24.0f, 1e-4f) && NearFloat(dy, 32.0f, 1e-4f));
+    CHECK(NearFloat(sqrtf(dx * dx + dy * dy), 40.0f, 1e-4f));
+
+    PortStreamRingOffsetXY(60.0f, 80.0f, 100.0f, &dx, &dy);
     CHECK(NearFloat(dx, 27.0f, 1e-4f) && NearFloat(dy, 36.0f, 1e-4f));
     CHECK(NearFloat(sqrtf(dx * dx + dy * dy), 45.0f, 1e-4f));
 
-    PortStreamRingOffsetXY(-90.0f, 0.0f, &dx, &dy);
+    PortStreamRingOffsetXY(-90.0f, 0.0f, 100.0f, &dx, &dy);
     CHECK(NearFloat(dx, -45.0f, 1e-4f) && NearFloat(dy, 0.0f, 1e-4f));
 
+    // Non-positive radii keep the streaming ring centered on the camera.
+    PortStreamRingOffsetXY(60.0f, 80.0f, 0.0f, &dx, &dy);
+    CHECK(dx == 0.0f && dy == 0.0f);
+
+    PortStreamRingOffsetXY(60.0f, 80.0f, -10.0f, &dx, &dy);
+    CHECK(dx == 0.0f && dy == 0.0f);
+
     // Null output pointers are ignored safely.
-    PortStreamRingOffsetXY(60.0f, 80.0f, NULL, NULL);
+    PortStreamRingOffsetXY(60.0f, 80.0f, 80.0f, NULL, NULL);
 }
 
 static void CheckHintShift()

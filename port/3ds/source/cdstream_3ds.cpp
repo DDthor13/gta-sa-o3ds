@@ -62,6 +62,12 @@ uint32_t gta3ImgSizeBytes = 0;
 int activeReaderImage = -1;
 LightLock filesLock;
 
+// Isolate the atomic pressure flag on its own 32-byte ARM11 cache line.
+struct __attribute__((aligned(32))) PressureState {
+    volatile int value;
+    unsigned char pad[32 - sizeof(volatile int)];
+};
+
 int numChannels;
 Channel channels[MAX_STREAM_CHANNELS];
 int lastPosnRead;
@@ -70,7 +76,7 @@ bool readerRunning;
 bool readerStopping;
 bool readerPaused = false;
 bool readerBusy = false;
-volatile int highPressure = 0;
+PressureState highPressure;
 LightLock lock;
 CondVar queued;
 CondVar done;
@@ -232,7 +238,7 @@ void ReaderMain(void *)
 #ifdef __3DS__
                         if (total < bytes && PortAudioStreamReading()) {
                             // Yield briefly between chunks so audio refills win the SD channel.
-                            bool pressured = __atomic_load_n(&highPressure, __ATOMIC_RELAXED) != 0;
+                            bool pressured = __atomic_load_n(&highPressure.value, __ATOMIC_RELAXED) != 0;
                             int maxWaits = PortStreamAudioYieldMaxWaits(AUDIO_YIELD_MAX_WAITS, pressured);
                             for (int waits = 0; waits < maxWaits && PortAudioStreamReading(); waits++)
                                 svcSleepThread(AUDIO_YIELD_STEP_NS);
@@ -320,7 +326,7 @@ void CdStreamInit(int count)
     readerStopping = false;
     readerPaused = false;
     readerBusy = false;
-    __atomic_store_n(&highPressure, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&highPressure.value, 0, __ATOMIC_RELAXED);
     LightLock_Init(&lock);
     CondVar_Init(&queued);
     CondVar_Init(&done);
@@ -625,5 +631,19 @@ bool PortCdStreamIsOpen(int slot)
 
 void PortCdStreamSetHighPressure(bool high)
 {
-    __atomic_store_n(&highPressure, high ? 1 : 0, __ATOMIC_RELAXED);
+    int next = high ? 1 : 0;
+    if (__atomic_load_n(&highPressure.value, __ATOMIC_RELAXED) == next)
+        return;
+    __atomic_store_n(&highPressure.value, next, __ATOMIC_RELAXED);
+}
+
+bool PortCdStreamIsReady(int cid)
+{
+    if (!ValidChannel(cid))
+        return false;
+    LightLock_Lock(&lock);
+    const Channel &channel = channels[cid];
+    bool ready = !channel.loading && channel.size == 0;
+    LightLock_Unlock(&lock);
+    return ready;
 }

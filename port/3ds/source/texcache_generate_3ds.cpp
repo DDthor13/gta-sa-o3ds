@@ -833,7 +833,7 @@ bool PortTexCacheRun()
         if (plan.Item(i).action != TexCache::GENERATE_KEEP)
             totals.textures += plan.CountTextures(i);
         if (osGetTime() - drawnMs >= DRAW_MS) {
-            if (!aptMainLoop()) {
+            if (!PortSuspendPumpApt()) {
                 PortSuspendOnExit();
                 exitRequested = true;
                 break;
@@ -889,7 +889,7 @@ bool PortTexCacheRun()
         drawnMs = osGetTime();
     }
     while (started && !ThreadsFinished()) {
-        if (!aptMainLoop()) {
+        if (!PortSuspendPumpApt()) {
             PortSuspendOnExit();
             exitRequested = true;
             break;
@@ -967,7 +967,7 @@ bool PortTexCacheRun()
     return true;
 }
 
-// Quiesce texture cache I/O and worker threads between slices before suspend.
+// Quiesce texture cache I/O and worker threads within a bounded deadline before suspend.
 void PortTexCacheGenerateSuspend()
 {
     if (!__atomic_load_n(&generationActive, __ATOMIC_ACQUIRE))
@@ -975,8 +975,15 @@ void PortTexCacheGenerateSuspend()
     LightLock_Lock(&lock);
     suspendRequested = true;
     CondVar_Broadcast(&changed);
-    while (ioBusy || workersBusy > 0)
-        CondVar_Wait(&idle, &lock);
+    const u64 startedMs = osGetTime();
+    while (ioBusy || workersBusy > 0) {
+        u64 elapsedMs = osGetTime() - startedMs;
+        if (elapsedMs >= 1500u)
+            break;
+        s64 remainingNs = (s64)((1500u - elapsedMs) * 1000000ULL);
+        if (CondVar_WaitTimeout(&idle, &lock, remainingNs) != 0)
+            break;
+    }
     LightLock_Unlock(&lock);
 }
 

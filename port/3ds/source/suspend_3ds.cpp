@@ -36,6 +36,7 @@ namespace {
 bool initialized;
 bool workersPaused;
 volatile bool suspended;
+volatile bool homeSuspended;
 volatile bool resumePending;
 volatile bool exiting;
 aptHookCookie hookCookie;
@@ -57,12 +58,19 @@ void ResumeWorkers()
 // Quiesce background workers before libctru suspends graphics, audio, and GSP rights.
 void HandleSuspend(bool isHomeSuspend)
 {
-    if (__atomic_load_n(&suspended, __ATOMIC_ACQUIRE))
+    if (__atomic_load_n(&suspended, __ATOMIC_ACQUIRE)) {
+        if (isHomeSuspend && !__atomic_load_n(&homeSuspended, __ATOMIC_ACQUIRE)) {
+            // Upgrade a sleep suspend so wide display output tears down before HOME capture.
+            __atomic_store_n(&homeSuspended, true, __ATOMIC_RELEASE);
+            PortRenderSuspend(true);
+        }
         return;
+    }
 #ifdef __3DS__
     const u64 startedMs = osGetTime();
 #endif
     __atomic_store_n(&suspended, true, __ATOMIC_RELEASE);
+    __atomic_store_n(&homeSuspended, isHomeSuspend, __ATOMIC_RELEASE);
     __atomic_store_n(&resumePending, true, __ATOMIC_RELEASE);
     workersPaused = true;
     PortRenderSuspend(isHomeSuspend);
@@ -133,6 +141,7 @@ void PortSuspendInit()
         return;
     workersPaused = false;
     __atomic_store_n(&suspended, false, __ATOMIC_RELEASE);
+    __atomic_store_n(&homeSuspended, false, __ATOMIC_RELEASE);
     __atomic_store_n(&resumePending, false, __ATOMIC_RELEASE);
     __atomic_store_n(&exiting, false, __ATOMIC_RELEASE);
     aptHook(&hookCookie, SuspendHook, NULL);
@@ -146,6 +155,7 @@ void PortSuspendShutdown()
     HandleExit();
     aptUnhook(&hookCookie);
     __atomic_store_n(&suspended, false, __ATOMIC_RELEASE);
+    __atomic_store_n(&homeSuspended, false, __ATOMIC_RELEASE);
     initialized = false;
 }
 
@@ -187,6 +197,7 @@ bool PortSuspendOnResumeFrame()
     }
     __atomic_store_n(&resumePending, false, __ATOMIC_RELEASE);
     __atomic_store_n(&suspended, false, __ATOMIC_RELEASE);
+    __atomic_store_n(&homeSuspended, false, __ATOMIC_RELEASE);
     if (workersPaused) {
         workersPaused = false;
         ResumeWorkers();

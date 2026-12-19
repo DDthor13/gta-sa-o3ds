@@ -44,17 +44,23 @@ inline uint32_t PortStreamBudgetUs(int32_t leftUs, uint32_t restUs, uint32_t fra
     return (uint32_t)spareUs;
 }
 
-// Shift the streaming ring ahead along horizontal travel velocity once driving or flying.
-inline void PortStreamRingOffsetXY(float velX, float velY, float *outDx, float *outDy)
+// Shift the streaming ring smoothly ahead along velocity, clamped to half the streaming radius.
+inline void PortStreamRingOffsetXY(float velX, float velY, float streamingRadius, float *outDx, float *outDy)
 {
     const float minSpeed = 12.0f;
-    const float maxShift = 45.0f;
+    const float absMaxShift = 45.0f;
     float dx = 0.0f;
     float dy = 0.0f;
+    float maxShift = streamingRadius > 0.0f ? streamingRadius * 0.5f : 0.0f;
+    if (maxShift > absMaxShift)
+        maxShift = absMaxShift;
     float speedSq = velX * velX + velY * velY;
-    if (speedSq > minSpeed * minSpeed) {
+    if (maxShift > 0.0f && speedSq > minSpeed * minSpeed) {
         float speed = sqrtf(speedSq);
-        float scale = speed > maxShift ? (maxShift / speed) : 1.0f;
+        float shift = speed - minSpeed;
+        if (shift > maxShift)
+            shift = maxShift;
+        float scale = shift / speed;
         dx = velX * scale;
         dy = velY * scale;
     }
@@ -103,5 +109,8 @@ inline int PortStreamAudioYieldMaxWaits(int defaultWaits, bool highPressure)
 
 // Signal whether the streaming request queue is under heavy load for SD scheduling.
 void PortCdStreamSetHighPressure(bool high);
+
+// Return whether a valid streaming channel is idle or errored without clearing errors.
+bool PortCdStreamIsReady(int cid);
 
 #endif

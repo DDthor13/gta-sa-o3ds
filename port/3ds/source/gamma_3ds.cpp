@@ -18,6 +18,7 @@ const u32 BOTTOM_TABLE_INDEX = 0x400580;
 const u32 BOTTOM_TABLE_ELEMENT = 0x400584;
 const u32 COLOUR_BITS = 0x00FFFFFF;
 const int ENTRIES = 256;
+const int LCD_REOPEN_MAX_ATTEMPTS = 8;
 
 u32 foundTable[ENTRIES];
 u32 ownTable[ENTRIES];
@@ -40,6 +41,7 @@ int bottomWantedLevel = PORT_BOTTOM_BRIGHTNESS_DEFAULT;
 bool lcdInitialized;
 bool lcdHaveSaved;
 bool lcdReopenPending;
+int lcdReopenAttempts;
 bool bottomBacklightModified;
 u32 savedBottomBacklight;
 aptHookCookie hookCookie;
@@ -119,6 +121,30 @@ void Restore()
         return;
     WriteTable(TOP_TABLE_INDEX, TOP_TABLE_ELEMENT, foundTable);
     loaded = false;
+}
+
+// Reopen gsp::Lcd across a few frames after wakeup to tolerate transient brightness readback failures.
+bool TryReopenLcd()
+{
+    if (!started || !lcdReopenPending || lcdInitialized)
+        return false;
+    if (R_SUCCEEDED(gspLcdInit())) {
+        u32 current = 0;
+        if (R_SUCCEEDED(GSPLCD_GetBrightness(GSPLCD_SCREEN_BOTTOM, &current)) && current > 0) {
+            lcdInitialized = true;
+            lcdHaveSaved = true;
+            savedBottomBacklight = current;
+            lcdReopenPending = false;
+            lcdReopenAttempts = 0;
+            return true;
+        }
+        gspLcdExit();
+    }
+    lcdHaveSaved = false;
+    savedBottomBacklight = 0;
+    if (++lcdReopenAttempts >= LCD_REOPEN_MAX_ATTEMPTS)
+        lcdReopenPending = false;
+    return false;
 }
 
 // Refresh the unmodified bottom LCD backlight reading before dimming from stock brightness.
@@ -250,6 +276,7 @@ void Hook(APT_HookType type, void *)
         bottomReloadPending = false;
         bottomForceReload = false;
         lcdReopenPending = false;
+        lcdReopenAttempts = 0;
         Restore();
         RestoreBottom();
         break;
@@ -299,6 +326,7 @@ void PortGammaStart()
     lcdInitialized = false;
     lcdHaveSaved = false;
     lcdReopenPending = false;
+    lcdReopenAttempts = 0;
     savedBottomBacklight = 0;
     Result lcdResult = gspLcdInit();
     if (R_SUCCEEDED(lcdResult)) {
@@ -339,6 +367,7 @@ void PortGammaStop()
         }
         lcdHaveSaved = false;
         lcdReopenPending = false;
+        lcdReopenAttempts = 0;
         savedBottomBacklight = 0;
         started = false;
         haveFound = false;
@@ -372,24 +401,24 @@ void PortGammaSuspend()
         // Release gsp::Lcd across HOME Menu so system brightness never contends.
         gspLcdExit();
         lcdInitialized = false;
+        lcdHaveSaved = false;
+        savedBottomBacklight = 0;
         lcdReopenPending = true;
+        lcdReopenAttempts = 0;
+    } else if (lcdReopenPending) {
+        lcdHaveSaved = false;
+        savedBottomBacklight = 0;
+        lcdReopenAttempts = 0;
     }
 }
 
 void PortGammaOnResumeFrame()
 {
-    if (started && lcdReopenPending && !lcdInitialized) {
-        lcdReopenPending = false;
-        if (R_SUCCEEDED(gspLcdInit())) {
-            u32 current = 0;
-            if (R_SUCCEEDED(GSPLCD_GetBrightness(GSPLCD_SCREEN_BOTTOM, &current)) && current > 0) {
-                lcdInitialized = true;
-                lcdHaveSaved = true;
-                savedBottomBacklight = current;
-            } else {
-                gspLcdExit();
-            }
-        }
+    if (!started || PortSuspendActive())
+        return;
+    if (lcdReopenPending && !lcdInitialized) {
+        if (TryReopenLcd() && bottomWanted && bottomWantedLevel < PORT_BOTTOM_BRIGHTNESS_MAX)
+            bottomReloadPending = true;
     }
     if (reloadPending) {
         reloadPending = false;
@@ -400,11 +429,21 @@ void PortGammaOnResumeFrame()
         bottomReloadPending = false;
         bottomForceReload = false;
         LoadBottom(false, forceBottom);
+        if (lcdReopenPending && bottomWanted && bottomWantedLevel < PORT_BOTTOM_BRIGHTNESS_MAX)
+            bottomReloadPending = true;
     }
 }
 
 void PortGammaSet(float gamma, bool apply)
 {
+    if (started && lcdReopenPending && !lcdInitialized && !PortSuspendActive()) {
+        if (TryReopenLcd() && bottomWanted && bottomWantedLevel < PORT_BOTTOM_BRIGHTNESS_MAX) {
+            const bool forceBottom = bottomForceReload;
+            bottomReloadPending = false;
+            bottomForceReload = false;
+            LoadBottom(false, forceBottom);
+        }
+    }
     float exponent = PortGammaExponent(gamma);
     // As on the PC: an equal value loads once
     if (wanted && loaded && exponent == wantedExponent && !apply)
@@ -437,6 +476,8 @@ extern "C" void PortBottomBrightnessSet(int level, bool apply)
             bottomForceReload = true;
         return;
     }
+    if (lcdReopenPending && !lcdInitialized)
+        TryReopenLcd();
     LoadBottom(true, apply);
 }
 

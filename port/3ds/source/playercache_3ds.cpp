@@ -602,8 +602,11 @@ void PortPlayerCacheFlush()
 #ifdef __3DS__
     EnsureSaveState();
     Thread thread = saveThread;
-    if (!thread)
+    if (!thread) {
+        __atomic_store_n(&deferEvict, false, __ATOMIC_RELEASE);
+        __atomic_store_n(&suppressWorkerReport, false, __ATOMIC_RELEASE);
         return;
+    }
     while (!__atomic_load_n(&saveDone, __ATOMIC_ACQUIRE))
         LightEvent_Wait(&saveDoneEvent);
     __sync_synchronize();
@@ -617,6 +620,8 @@ void PortPlayerCacheFlush()
         PortMemoryWorkerStackFree(SAVE_STACK_BYTES);
         saveStackReserved = false;
     }
+    __atomic_store_n(&deferEvict, false, __ATOMIC_RELEASE);
+    __atomic_store_n(&suppressWorkerReport, false, __ATOMIC_RELEASE);
 #else
     PendingSave *job = pendingJob;
     if (!job)
@@ -646,8 +651,10 @@ void PortPlayerCacheSuspend()
         if (__atomic_load_n(&saveDone, __ATOMIC_ACQUIRE))
             PortPlayerCacheFlush();
     }
-    __atomic_store_n(&deferEvict, false, __ATOMIC_RELEASE);
-    __atomic_store_n(&suppressWorkerReport, false, __ATOMIC_RELEASE);
+    if (__atomic_load_n(&saveDone, __ATOMIC_ACQUIRE)) {
+        __atomic_store_n(&deferEvict, false, __ATOMIC_RELEASE);
+        __atomic_store_n(&suppressWorkerReport, false, __ATOMIC_RELEASE);
+    }
 #else
     PortPlayerCacheFlush();
 #endif

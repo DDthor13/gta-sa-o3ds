@@ -40,6 +40,7 @@ void PortUpdateStartBackgroundCheck();
 void PortUpdateCheckNow();
 void PortUpdateStartInstall();
 void PortUpdateCancel();
+void PortUpdatePoll();
 void PortUpdateShutdown();
 void PortUpdateGetStatus(PortUpdateStatus *out);
 bool PortUpdateHasAvailable();

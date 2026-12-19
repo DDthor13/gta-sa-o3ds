@@ -645,6 +645,15 @@ int PortUpdateNetInstallCia(const char *ciaPath, PortUpdateProgressFn onProgress
 
     u64 ownTitleId = 0;
     const bool haveOwnTitleId = R_SUCCEEDED(APT_GetProgramID(&ownTitleId)) && ownTitleId != 0;
+    if (haveOwnTitleId) {
+        /* Clear any orphaned pending title left by an interrupted earlier install. */
+        Result delRes = AM_DeletePendingTitle(MEDIATYPE_SD, ownTitleId);
+        if (R_FAILED(delRes) && R_SUMMARY(delRes) != RS_NOTFOUND) {
+            char diag[96];
+            snprintf(diag, sizeof(diag), "pre-install delete pending res=0x%08lX", (unsigned long)delRes);
+            PortUpdateNetDiag("updater am warn", diag);
+        }
+    }
 
     Handle ciaHandle = 0;
     if (R_FAILED(AM_StartCiaInstall(MEDIATYPE_SD, &ciaHandle))) {
