@@ -45,6 +45,7 @@
 #include "test_harness_3ds.h"
 #include "texcache_3ds.h"
 #include "texcache_generate_3ds.h"
+#include "Audio/AECutsceneTrackManager.h"
 #include "Audio/AudioEngine.h"
 #include "Animation/AnimBlendAssociation.h"
 #include "Animation/AnimManager.h"
@@ -268,6 +269,16 @@ void StartupControlUpdate()
     }
     if (control)
         PortStartupReport();
+}
+
+bool IsLowriderChallengeHydraulicsActive()
+{
+    if (FrontEndMenuManager.m_field5c || gGameState != GS_PLAYING_GAME)
+        return false;
+    if (!AECutsceneTrackManager.IsLowriderBeatTrackPlaying())
+        return false;
+    CPlayerPed *ped = FindPlayerPed();
+    return ped && ped->m_nPedFlags.bInVehicle && ped->m_pMyVehicle;
 }
 
 }  // namespace
@@ -872,6 +883,8 @@ int CapturePad(unsigned int padID)
     circleCfg.deadzonePct = PORT_3DS_CPAD_DEADZONE_DEFAULT;
     circleCfg.curveMode = FrontEndMenuManager.m_field5c ? PORT_3DS_STICK_CURVE_LINEAR : stickCurve;
     Port3dsMapInput(input, &mapped, &inputChordState, &cstickCfg, &circleCfg, stickCurve);
+    const bool lowriderDpadActive =
+        Port3dsApplyLowriderDpadHydraulics(&mapped, IsLowriderChallengeHydraulicsActive());
     SendNativeActions(mapped.actions);
     ScreenActions(mapped.actions);
 
@@ -924,21 +937,28 @@ int CapturePad(unsigned int padID)
         else
             pPad->PCTempJoyState.LeftStickX = padY1 * PAD_STICK_RANGE;
     }
-    if (padX2 != 0.0f) {
-        if (FrontEndMenuManager.m_PrefsJoyRightXInvert)
-            padX2 = -padX2;
-        if (!FrontEndMenuManager.m_PrefsJoyRightAxisInvert)
+    if (lowriderDpadActive) {
+        if (padX2 != 0.0f)
             pPad->PCTempJoyState.RightStickX = padX2 * PAD_STICK_RANGE;
-        else
-            pPad->PCTempJoyState.RightStickY = padX2 * PAD_STICK_RANGE;
-    }
-    if (padY2 != 0.0f) {
-        if (FrontEndMenuManager.m_PrefsJoyRightYInvert)
-            padY2 = -padY2;
-        if (!FrontEndMenuManager.m_PrefsJoyRightAxisInvert)
+        if (padY2 != 0.0f)
             pPad->PCTempJoyState.RightStickY = padY2 * PAD_STICK_RANGE;
-        else
-            pPad->PCTempJoyState.RightStickX = padY2 * PAD_STICK_RANGE;
+    } else {
+        if (padX2 != 0.0f) {
+            if (FrontEndMenuManager.m_PrefsJoyRightXInvert)
+                padX2 = -padX2;
+            if (!FrontEndMenuManager.m_PrefsJoyRightAxisInvert)
+                pPad->PCTempJoyState.RightStickX = padX2 * PAD_STICK_RANGE;
+            else
+                pPad->PCTempJoyState.RightStickY = padX2 * PAD_STICK_RANGE;
+        }
+        if (padY2 != 0.0f) {
+            if (FrontEndMenuManager.m_PrefsJoyRightYInvert)
+                padY2 = -padY2;
+            if (!FrontEndMenuManager.m_PrefsJoyRightAxisInvert)
+                pPad->PCTempJoyState.RightStickY = padY2 * PAD_STICK_RANGE;
+            else
+                pPad->PCTempJoyState.RightStickX = padY2 * PAD_STICK_RANGE;
+        }
     }
     return 0;
 }

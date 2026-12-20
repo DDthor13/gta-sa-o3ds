@@ -212,3 +212,13 @@ void CAECutsceneTrackManager::PreloadBeatTrack(Int16 TrackID, Bool8 bWaitForPrel
 {
     PreloadCutsceneTrack(gBeatTrackLookup[TrackID], bWaitForPreload);
 }
+
+#ifdef PLATFORM_3DS
+Bool8 CAECutsceneTrackManager::IsLowriderBeatTrackPlaying() const
+{
+    if (m_nCutsceneStatus != CUTSCENE_PLAYING)
+        return false;
+    return m_RequestedSettings.TrackID == AUDIO_TRACK_BEATS_LOWRIDER_EASY ||
+           m_RequestedSettings.TrackID == AUDIO_TRACK_BEATS_LOWRIDER_HARD;
+}
+#endif

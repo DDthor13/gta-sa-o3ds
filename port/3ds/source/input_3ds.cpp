@@ -286,6 +286,28 @@ void Port3dsMapInput(const Port3dsInputState &input, Port3dsMappedState *output,
     }
 }
 
+bool Port3dsApplyLowriderDpadHydraulics(Port3dsMappedState *output, bool active)
+{
+    if (!output || !active)
+        return false;
+    const bool up = output->buttons[12] != 0;
+    const bool right = output->buttons[13] != 0;
+    const bool down = output->buttons[14] != 0;
+    const bool left = output->buttons[15] != 0;
+    // Suppress standalone D-Pad buttons during Lowrider Challenge to prevent radio switching.
+    output->buttons[12] = 0;
+    output->buttons[13] = 0;
+    output->buttons[14] = 0;
+    output->buttons[15] = 0;
+    const int dirX = (right ? 1 : 0) - (left ? 1 : 0);
+    const int dirY = (down ? 1 : 0) - (up ? 1 : 0);
+    if (dirX == 0 && dirY == 0)
+        return false;
+    output->rightX = dirX * AXIS_MAX;
+    output->rightY = dirY * AXIS_MAX;
+    return true;
+}
+
 const char *Port3dsJoyButtonName(int joyButton)
 {
     if (joyButton < 1 || joyButton > 16)

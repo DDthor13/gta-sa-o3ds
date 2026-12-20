@@ -112,6 +112,8 @@ void Port3dsMapCStick(int16_t rawX, int16_t rawY, const Port3dsCStickConfig &cfg
 void Port3dsMapInput(const Port3dsInputState &input, Port3dsMappedState *output, Port3dsChordState *chord,
                      const Port3dsCStickConfig *cstick = NULL, const Port3dsStickConfig *circlePad = NULL,
                      int cstickCurveMode = PORT_3DS_STICK_CURVE_LINEAR);
+// Overlay standalone 8-way D-Pad directions onto right stick during Lowrider Challenge.
+bool Port3dsApplyLowriderDpadHydraulics(Port3dsMappedState *output, bool active);
 const char *Port3dsJoyButtonName(int joyButton);
 
 #endif

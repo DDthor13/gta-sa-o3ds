@@ -791,6 +791,93 @@ static void CheckCStickCameraSensitivity()
     Port3dsSetCStickCameraSensitivity(PORT_3DS_CSTICK_SENS_DEFAULT);
 }
 
+static void CheckLowriderDpadHydraulics()
+{
+    // Inactive mode leaves D-Pad buttons and C-Stick output untouched.
+    {
+        Port3dsInputState in = {};
+        in.buttons = PORT3DS_BUTTON_DPAD_UP;
+        in.cStickX = 100;
+        Port3dsMappedState out;
+        Port3dsMapInput(in, &out, NULL);
+        const int origRightX = out.rightX;
+        CHECK(!Port3dsApplyLowriderDpadHydraulics(&out, false));
+        CHECK(out.buttons[12] == 0x80);
+        CHECK(out.rightX == origRightX && out.rightY == 0);
+    }
+
+    // Active mode maps all 4 cardinals and 4 diagonals to exact full-scale axes.
+    struct Case {
+        unsigned buttons;
+        int expectX;
+        int expectY;
+    };
+    const Case cases[] = {
+        {PORT3DS_BUTTON_DPAD_UP, 0, -2000},
+        {PORT3DS_BUTTON_DPAD_DOWN, 0, 2000},
+        {PORT3DS_BUTTON_DPAD_LEFT, -2000, 0},
+        {PORT3DS_BUTTON_DPAD_RIGHT, 2000, 0},
+        {PORT3DS_BUTTON_DPAD_UP | PORT3DS_BUTTON_DPAD_RIGHT, 2000, -2000},
+        {PORT3DS_BUTTON_DPAD_UP | PORT3DS_BUTTON_DPAD_LEFT, -2000, -2000},
+        {PORT3DS_BUTTON_DPAD_DOWN | PORT3DS_BUTTON_DPAD_RIGHT, 2000, 2000},
+        {PORT3DS_BUTTON_DPAD_DOWN | PORT3DS_BUTTON_DPAD_LEFT, -2000, 2000},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        Port3dsInputState in = {};
+        in.buttons = cases[i].buttons;
+        in.cStickX = 60;
+        in.cStickY = -40;
+        Port3dsMappedState out;
+        Port3dsMapInput(in, &out, NULL);
+        CHECK(Port3dsApplyLowriderDpadHydraulics(&out, true));
+        CHECK(out.rightX == cases[i].expectX && out.rightY == cases[i].expectY);
+        CHECK(out.buttons[12] == 0 && out.buttons[13] == 0 && out.buttons[14] == 0 && out.buttons[15] == 0);
+    }
+
+    // Active mode with idle D-Pad preserves C-Stick hydraulics seamlessly.
+    {
+        Port3dsInputState in = {};
+        in.cStickX = 120;
+        in.cStickY = -90;
+        Port3dsMappedState out;
+        Port3dsMapInput(in, &out, NULL);
+        const int origX = out.rightX;
+        const int origY = out.rightY;
+        CHECK(!Port3dsApplyLowriderDpadHydraulics(&out, true));
+        CHECK(out.rightX == origX && out.rightY == origY);
+    }
+
+    // Select+D-Pad chords keep their actions without firing hydraulics or radio keys.
+    {
+        Port3dsChordState chord = {};
+        Port3dsInputState in = {};
+        in.buttons = PORT3DS_BUTTON_SELECT | PORT3DS_BUTTON_DPAD_RIGHT;
+        Port3dsMappedState out;
+        Port3dsMapInput(in, &out, &chord);
+        CHECK(!Port3dsApplyLowriderDpadHydraulics(&out, true));
+        CHECK(out.actions == PORT3DS_ACTION_SCREEN_PAGE);
+        CHECK(out.rightX == 0 && out.rightY == 0);
+        CHECK(out.buttons[13] == 0);
+
+        // Releasing Select while D-Pad Right stays held keeps hydraulics suppressed until release.
+        in.buttons = PORT3DS_BUTTON_DPAD_RIGHT;
+        Port3dsMapInput(in, &out, &chord);
+        CHECK(!Port3dsApplyLowriderDpadHydraulics(&out, true));
+        CHECK(out.rightX == 0 && out.rightY == 0);
+    }
+
+    // Opposite D-Pad directions cancel cleanly without leaking D-Pad buttons.
+    {
+        Port3dsInputState in = {};
+        in.buttons = PORT3DS_BUTTON_DPAD_LEFT | PORT3DS_BUTTON_DPAD_RIGHT;
+        Port3dsMappedState out;
+        Port3dsMapInput(in, &out, NULL);
+        CHECK(!Port3dsApplyLowriderDpadHydraulics(&out, true));
+        CHECK(out.rightX == 0 && out.rightY == 0);
+        CHECK(out.buttons[13] == 0 && out.buttons[15] == 0);
+    }
+}
+
 int main()
 {
     CheckNeutral();
@@ -806,5 +893,6 @@ int main()
     CheckCStickSensitivity();
     CheckCStickMapInputAndSpecialStick();
     CheckCStickCameraSensitivity();
+    CheckLowriderDpadHydraulics();
     return failures ? 1 : 0;
 }

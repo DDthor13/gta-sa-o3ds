@@ -54,6 +54,9 @@ public:
     Int8 GetCutsceneTrackStatus();
     void PreloadBeatTrack(Int16 TrackID, Bool8 bWaitForPreload);
     void PauseTrack(Bool8 On);
+#ifdef PLATFORM_3DS
+    Bool8 IsLowriderBeatTrackPlaying() const;
+#endif
 private:
     void StartTrackPlayback();
     void CheckForPause();
