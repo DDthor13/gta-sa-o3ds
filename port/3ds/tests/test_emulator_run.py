@@ -420,6 +420,30 @@ sdmc_directory=/private/assets/
         options = SimpleNamespace(mode="jit", marker="test switch: player control")
         self.assertEqual(emulator_run.summarize(options, [result]), ("fail", f"FAIL: {message}"))
 
+    def test_rejected_input_script_fails_the_run(self):
+        def marker(game):
+            game.write("[1] test input: script error: line 12")
+            game.write("[2] test switch: player control")
+
+        result, _, _ = self.run_scripted_attempt([marker], hold=0, limit=400, expect_error=True)
+        message = "the game rejected the input script (line 12)"
+        self.assertTrue(result["marker_seen"])
+        self.assertEqual(result["error"], message)
+        options = SimpleNamespace(mode="jit", marker="test switch: player control")
+        self.assertEqual(emulator_run.summarize(options, [result]), ("fail", f"FAIL: {message}"))
+        self.lock_directory()
+        code, _, _, _, output = self.run_main(attempt=result)
+        self.assertNotEqual(code, 0)
+        summary = emulator_run.json.loads((output / "summary.json").read_text(encoding="utf-8"))
+        self.assertEqual(summary["status"], "fail")
+
+    def test_loaded_input_script_is_not_reported_as_rejected(self):
+        game, tail = self.make_tail()
+        game.write("[1] test input: script loaded: 153 steps")
+        self.assertIsNone(emulator_run.script_rejected(tail))
+        game.write("[2] test input: script error: too large")
+        self.assertEqual(emulator_run.script_rejected(tail), "too large")
+
     def test_game_left_returns_the_last_clean_exit_reason(self):
         game, tail = self.make_tail()
         game.write("[1] still running")
@@ -428,7 +452,8 @@ sdmc_directory=/private/assets/
         game.write("[3] clean exit: HOME menu")
         self.assertEqual(emulator_run.game_left(tail), "HOME menu")
 
-    def run_scripted_attempt(self, steps, hold, limit=160, extra=None, stale=None, capture_error=None):
+    def run_scripted_attempt(self, steps, hold, limit=160, extra=None, stale=None, capture_error=None,
+                             expect_error=False):
         profile = Path(self.temporary.name) / "profile"
         sdmc = profile / emulator_run.AZAHAR_DATA / "sdmc" / emulator_run.NATIVE_LOG.parent
         sdmc.mkdir(parents=True)
@@ -473,7 +498,7 @@ sdmc_directory=/private/assets/
                 mock.patch.object(emulator_run, "close_emulator"), \
                 mock.patch.object(emulator_run, "capture_with_retries", self.capture):
             result = emulator_run.run_attempt(options, profile, Path("Azahar.app"), "jit")
-        if capture_error is None:
+        if capture_error is None and not expect_error:
             self.assertIsNone(result["error"])
         return result, clock.game, (output / "jit" / "native.log").read_bytes()
 

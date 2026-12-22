@@ -841,6 +841,12 @@ def game_left(native):
     return matches[-1] if matches else None
 
 
+def script_rejected(native):
+    native.poll()
+    matches = re.findall(r"^\[\d+\] test input: script error: (.*)$", native.text(), re.MULTILINE)
+    return matches[-1] if matches else None
+
+
 def find_fault(emulator_log):
     match = FAULT_TYPE.search(emulator_log)
     if not match:
@@ -980,7 +986,10 @@ def run_attempt(options, profile, app, mode):
     except (RunnerError, OSError, subprocess.SubprocessError) as error:
         result["error"] = str(error)
     finally:
-        native.poll()
+        # A script the game refused ran no step, so the run proves nothing
+        rejected = script_rejected(native)
+        if rejected and not result["error"]:
+            result["error"] = f"the game rejected the input script ({rejected})"
         (output / "native.log").write_bytes(bytes(native.stream))
         result["native_log_gaps"] = native.gaps
         # Save measurement log when scripted run produced one
