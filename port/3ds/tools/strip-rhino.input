@@ -9,7 +9,7 @@
 # fire, because the camera cannot be held on targets behind a moving tank.
 # A drive that arrives moves the clock on to the next step's time, so the
 # gap between them is a time limit and not a wait.
-# Log lines: shot, heli hit, roadblock, leg, tally, aim cone.
+# Log lines: cannon, heli hit, roadblock, leg, tally, aim cone.
 0      name strip
 5      endmission
 100    fpslimit 30

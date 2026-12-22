@@ -1880,7 +1880,7 @@ void TestInputAimWatch()
         snprintf(detail, sizeof(detail), "%d dist=%.1f need=%.1f,%.1f error=%.1f,%.1f", testAimShots,
                  testAimPressSolution.distance, testAimPressSolution.yaw, testAimPressSolution.elevation,
                  testAimPressYawError, testAimPressElevationError);
-        PortDiagEvent("test input: shot", detail);
+        PortDiagEvent("test input: cannon", detail);
     }
     CVehiclePool &pool = CPools::GetVehiclePool();
     for (int k = 0; k < TEST_AIM_MAX; k++)
