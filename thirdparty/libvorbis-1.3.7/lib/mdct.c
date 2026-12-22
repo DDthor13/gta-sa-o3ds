@@ -48,7 +48,7 @@
 /* build lookups for trig functions; also pre-figure scaling and
    some window function algebra. */
 
-void mdct_init(mdct_lookup *lookup,int n){
+int mdct_init(mdct_lookup *lookup,int n){
   int   *bitrev=_ogg_malloc(sizeof(*bitrev)*(n/4));
   DATA_TYPE *T=_ogg_malloc(sizeof(*T)*(n+n/4));
 
@@ -58,6 +58,7 @@ void mdct_init(mdct_lookup *lookup,int n){
   lookup->n=n;
   lookup->trig=T;
   lookup->bitrev=bitrev;
+  if(!T || !bitrev)return(-1);
 
 /* trig lookups... */
 
@@ -87,6 +88,7 @@ void mdct_init(mdct_lookup *lookup,int n){
     }
   }
   lookup->scale=FLOAT_CONV(4.f/n);
+  return(0);
 }
 
 /* 8 point butterfly (in place, 4 register) */

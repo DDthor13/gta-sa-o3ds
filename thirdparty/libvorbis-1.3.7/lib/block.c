@@ -105,6 +105,7 @@ void *_vorbis_block_alloc(vorbis_block *vb,long bytes){
     /* can't just _ogg_realloc... there are outstanding pointers */
     if(vb->localstore){
       struct alloc_chain *link=_ogg_malloc(sizeof(*link));
+      if(!link)return(NULL);
       vb->totaluse+=vb->localtop;
       link->next=vb->reap;
       link->ptr=vb->localstore;
@@ -114,6 +115,10 @@ void *_vorbis_block_alloc(vorbis_block *vb,long bytes){
     vb->localalloc=bytes;
     vb->localstore=_ogg_malloc(vb->localalloc);
     vb->localtop=0;
+    if(!vb->localstore){
+      vb->localalloc=0;
+      return(NULL);
+    }
   }
   {
     void *ret=(void *)(((char *)vb->localstore)+vb->localtop);
@@ -135,8 +140,12 @@ void _vorbis_block_ripcord(vorbis_block *vb){
   }
   /* consolidate storage */
   if(vb->totaluse){
-    vb->localstore=_ogg_realloc(vb->localstore,vb->totaluse+vb->localalloc);
-    vb->localalloc+=vb->totaluse;
+    void *ret=_ogg_realloc(vb->localstore,vb->totaluse+vb->localalloc);
+    /* the smaller store stays in use when it can't grow */
+    if(ret){
+      vb->localstore=ret;
+      vb->localalloc+=vb->totaluse;
+    }
     vb->totaluse=0;
   }
 
@@ -183,19 +192,22 @@ static int _vds_shared_init(vorbis_dsp_state *v,vorbis_info *vi,int encp){
 
   memset(v,0,sizeof(*v));
   b=v->backend_state=_ogg_calloc(1,sizeof(*b));
+  if(!b)return -1;
 
   v->vi=vi;
   b->modebits=ov_ilog(ci->modes-1);
 
   b->transform[0]=_ogg_calloc(VI_TRANSFORMB,sizeof(*b->transform[0]));
   b->transform[1]=_ogg_calloc(VI_TRANSFORMB,sizeof(*b->transform[1]));
+  if(!b->transform[0] || !b->transform[1])goto abort_init;
 
   /* MDCT is tranform 0 */
 
   b->transform[0][0]=_ogg_calloc(1,sizeof(mdct_lookup));
   b->transform[1][0]=_ogg_calloc(1,sizeof(mdct_lookup));
-  mdct_init(b->transform[0][0],ci->blocksizes[0]>>hs);
-  mdct_init(b->transform[1][0],ci->blocksizes[1]>>hs);
+  if(!b->transform[0][0] || !b->transform[1][0])goto abort_init;
+  if(mdct_init(b->transform[0][0],ci->blocksizes[0]>>hs))goto abort_init;
+  if(mdct_init(b->transform[1][0],ci->blocksizes[1]>>hs))goto abort_init;
 
   /* Vorbis I uses only window type 0 */
   /* note that the correct computation below is technically:
@@ -234,6 +246,7 @@ static int _vds_shared_init(vorbis_dsp_state *v,vorbis_info *vi,int encp){
     /* finish the codebooks */
     if(!ci->fullbooks){
       ci->fullbooks=_ogg_calloc(ci->books,sizeof(*ci->fullbooks));
+      if(!ci->fullbooks)goto abort_init;
       for(i=0;i<ci->books;i++){
         if(ci->book_param[i]==NULL)
           goto abort_books;
@@ -249,12 +262,16 @@ static int _vds_shared_init(vorbis_dsp_state *v,vorbis_info *vi,int encp){
   /* initialize the storage vectors. blocksize[1] is small for encode,
      but the correct size for decode */
   v->pcm_storage=ci->blocksizes[1];
-  v->pcm=_ogg_malloc(vi->channels*sizeof(*v->pcm));
+  v->pcm=_ogg_calloc(vi->channels,sizeof(*v->pcm));
+  if(!v->pcm)goto abort_init;
   v->pcmret=_ogg_malloc(vi->channels*sizeof(*v->pcmret));
+  if(!v->pcmret)goto abort_init;
   {
     int i;
-    for(i=0;i<vi->channels;i++)
+    for(i=0;i<vi->channels;i++){
       v->pcm[i]=_ogg_calloc(v->pcm_storage,sizeof(*v->pcm[i]));
+      if(!v->pcm[i])goto abort_init;
+    }
   }
 
   /* all 1 (large block) or 0 (small block) */
@@ -270,14 +287,19 @@ static int _vds_shared_init(vorbis_dsp_state *v,vorbis_info *vi,int encp){
   /* initialize all the backend lookups */
   b->flr=_ogg_calloc(ci->floors,sizeof(*b->flr));
   b->residue=_ogg_calloc(ci->residues,sizeof(*b->residue));
+  if(!b->flr || !b->residue)goto abort_init;
 
-  for(i=0;i<ci->floors;i++)
+  for(i=0;i<ci->floors;i++){
     b->flr[i]=_floor_P[ci->floor_type[i]]->
       look(v,ci->floor_param[i]);
+    if(!b->flr[i])goto abort_init;
+  }
 
-  for(i=0;i<ci->residues;i++)
+  for(i=0;i<ci->residues;i++){
     b->residue[i]=_residue_P[ci->residue_type[i]]->
       look(v,ci->residue_param[i]);
+    if(!b->residue[i])goto abort_init;
+  }
 
   return 0;
  abort_books:
@@ -286,7 +308,12 @@ static int _vds_shared_init(vorbis_dsp_state *v,vorbis_info *vi,int encp){
       vorbis_staticbook_destroy(ci->book_param[i]);
       ci->book_param[i]=NULL;
     }
+    vorbis_book_clear(ci->fullbooks+i);
   }
+  /* a later attempt must not find the unfinished books */
+  _ogg_free(ci->fullbooks);
+  ci->fullbooks=NULL;
+ abort_init:
   vorbis_dsp_clear(v);
   return -1;
 }

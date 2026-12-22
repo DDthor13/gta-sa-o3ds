@@ -136,12 +136,16 @@ void res0_free_look(vorbis_look_residue *i){
     }
     fprintf(stderr,"\n");*/
 
-    for(j=0;j<look->parts;j++)
-      if(look->partbooks[j])_ogg_free(look->partbooks[j]);
-    _ogg_free(look->partbooks);
-    for(j=0;j<look->partvals;j++)
-      _ogg_free(look->decodemap[j]);
-    _ogg_free(look->decodemap);
+    if(look->partbooks){
+      for(j=0;j<look->parts;j++)
+        if(look->partbooks[j])_ogg_free(look->partbooks[j]);
+      _ogg_free(look->partbooks);
+    }
+    if(look->decodemap){
+      for(j=0;j<look->partvals;j++)
+        if(look->decodemap[j])_ogg_free(look->decodemap[j]);
+      _ogg_free(look->decodemap);
+    }
 
     memset(look,0,sizeof(*look));
     _ogg_free(look);
@@ -193,6 +197,7 @@ vorbis_info_residue *res0_unpack(vorbis_info *vi,oggpack_buffer *opb){
   vorbis_info_residue0 *info=_ogg_calloc(1,sizeof(*info));
   codec_setup_info     *ci=vi->codec_setup;
 
+  if(!info)return(NULL);
   info->begin=oggpack_read(opb,24);
   info->end=oggpack_read(opb,24);
   info->grouping=oggpack_read(opb,24)+1;
@@ -261,6 +266,7 @@ vorbis_look_residue *res0_look(vorbis_dsp_state *vd,
   int j,k,acc=0;
   int dim;
   int maxstage=0;
+  if(!look)return(NULL);
   look->info=info;
 
   look->parts=info->partitions;
@@ -269,12 +275,14 @@ vorbis_look_residue *res0_look(vorbis_dsp_state *vd,
   dim=look->phrasebook->dim;
 
   look->partbooks=_ogg_calloc(look->parts,sizeof(*look->partbooks));
+  if(!look->partbooks)goto err_out;
 
   for(j=0;j<look->parts;j++){
     int stages=ov_ilog(info->secondstages[j]);
     if(stages){
       if(stages>maxstage)maxstage=stages;
       look->partbooks[j]=_ogg_calloc(stages,sizeof(*look->partbooks[j]));
+      if(!look->partbooks[j])goto err_out;
       for(k=0;k<stages;k++)
         if(info->secondstages[j]&(1<<k)){
           look->partbooks[j][k]=ci->fullbooks+info->booklist[acc++];
@@ -291,11 +299,13 @@ vorbis_look_residue *res0_look(vorbis_dsp_state *vd,
       look->partvals*=look->parts;
 
   look->stages=maxstage;
-  look->decodemap=_ogg_malloc(look->partvals*sizeof(*look->decodemap));
+  look->decodemap=_ogg_calloc(look->partvals,sizeof(*look->decodemap));
+  if(!look->decodemap)goto err_out;
   for(j=0;j<look->partvals;j++){
     long val=j;
     long mult=look->partvals/look->parts;
     look->decodemap[j]=_ogg_malloc(dim*sizeof(*look->decodemap[j]));
+    if(!look->decodemap[j])goto err_out;
     for(k=0;k<dim;k++){
       long deco=val/mult;
       val-=deco*mult;
@@ -310,6 +320,9 @@ vorbis_look_residue *res0_look(vorbis_dsp_state *vd,
   }
 #endif
   return(look);
+ err_out:
+  res0_free_look(look);
+  return(NULL);
 }
 
 /* break an abstraction and copy some code for performance purposes */
@@ -661,8 +674,10 @@ static int _01inverse(vorbis_block *vb,vorbis_look_residue *vl,
     int partwords=(partvals+partitions_per_word-1)/partitions_per_word;
     int ***partword=alloca(ch*sizeof(*partword));
 
-    for(j=0;j<ch;j++)
+    for(j=0;j<ch;j++){
       partword[j]=_vorbis_block_alloc(vb,partwords*sizeof(*partword[j]));
+      if(!partword[j])goto errout;
+    }
 
     for(s=0;s<look->stages;s++){
 
@@ -816,6 +831,7 @@ int res2_inverse(vorbis_block *vb,vorbis_look_residue *vl,
     int partvals=n/samples_per_partition;
     int partwords=(partvals+partitions_per_word-1)/partitions_per_word;
     int **partword=_vorbis_block_alloc(vb,partwords*sizeof(*partword));
+    if(!partword)goto errout;
 
     for(i=0;i<ch;i++)if(nonzero[i])break;
     if(i==ch)return(0); /* no nonzero vectors */
