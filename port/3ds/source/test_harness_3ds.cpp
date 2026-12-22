@@ -27,6 +27,7 @@
 #include "lines_rate_3ds.h"
 #include "local_light_cleanup_3ds.h"
 #include "paths_3ds.h"
+#include "paths_public_3ds.h"
 #include "render_3ds.h"
 #include "screen_grab_3ds.h"
 #include "repeatable_3ds.h"
@@ -53,6 +54,7 @@
 #include "Control/script.h"
 #include "Core/Camera.h"
 #include "Core/Clock.h"
+#include "Core/FileMgr.h"
 #include "Core/Fire.h"
 #include "Core/Game.h"
 #include "Core/General.h"
@@ -81,6 +83,8 @@
 #include "Renderer/weather.h"
 #include "RwStuff/handy.h"
 #include "RwStuff/setup.h"
+#include "SaveLoad/GenericGameStorage.h"
+#include "SaveLoad/pcsave.h"
 #include "Task/TaskBasic.h"
 #include "Task/TaskCarAccessories.h"
 #include "Text/messages.h"
@@ -105,6 +109,14 @@ bool testCutscenesKept;
 // Name and last timer value of the kept cutscene now playing.
 char testCutsceneKeptName[CUTSCENE_NAME_LENGTH + 1];
 uint32 testCutsceneKeptTime;
+// Slot index of the saved game a script starts from, or -1 for a new game.
+int testLoadSlot = -1;
+bool testLoadAsked;
+// Set for the whole run of such a script: no saved game is written or deleted.
+bool testSavesRefused;
+// Size and hash of the saved game's file as it was loaded.
+uint32 testLoadBytes, testLoadHash;
+static_assert(PORT3DS_SAVE_SLOTS == NUM_SAVE_SLOTS, "loadsave names every save slot");
 bool testCutsceneLogged;
 bool testControlLogged;
 int testControlFrames;
@@ -700,6 +712,12 @@ void TestInputLoad()
     snprintf(detail, sizeof(detail), "%d steps", testInput.count);
     PortDiagEvent("test input: script loaded", detail);
     testInputLoaded = true;
+    // A script that starts from a saved game keeps every saved game as it is.
+    if (testInput.count && testInput.steps[0].command == PORT3DS_SCRIPT_LOAD_SAVE) {
+        testLoadSlot = testInput.steps[0].args[0] - 1;
+        testSavesRefused = true;
+        PortDiagEvent("test switch", "saved games read-only");
+    }
 }
 
 // Measure distance to the nearest ped or vehicle ahead within half a lane width.
@@ -3220,6 +3238,14 @@ void TestInputCommandUpdate()
             testCutscenesKept = step.args[0] != 0;
             PortDiagEvent("test input: cutscenes", testCutscenesKept ? "kept" : "skipped");
             break;
+        case PORT3DS_SCRIPT_LOAD_SAVE: {
+            // The game was loaded at the start; this step reports where the player stands.
+            const CVector &place = ped->GetPosition();
+            snprintf(detail, sizeof(detail), "slot %d loaded at %.1f,%.1f,%.1f area=%d", step.args[0], place.x,
+                     place.y, place.z, (int)CGame::currArea);
+            PortDiagEvent("test input: loadsave", detail);
+            break;
+        }
         default:
             break;
         }
@@ -3359,6 +3385,61 @@ void TestInputCommandUpdate()
     snprintf(detail, sizeof(detail), "%s after %llums requests=%d", loaded ? "loaded" : "timed out",
              (unsigned long long)(now - testInputHoldStart), requests);
     PortDiagEvent(holdTag, detail);
+}
+
+// Hash the bytes of a saved game's file, returning false when it cannot be read.
+bool TestSaveFileHash(int slot, uint32 *bytes, uint32 *hash)
+{
+    char name[MAX_PATH];
+    PcSaveHelper.GenerateGameFilename(slot, name);
+    s_native file = CFileMgr::OpenFile(name, "rb");
+    if (!file)
+        return false;
+    char block[512];
+    int32 count;
+    *bytes = 0;
+    *hash = 2166136261u;
+    while ((count = CFileMgr::Read(file, block, sizeof(block))) > 0) {
+        for (int32 i = 0; i < count; i++)
+            *hash = (*hash ^ (uint8)block[i]) * 16777619u;
+        *bytes += (uint32)count;
+    }
+    CFileMgr::CloseFile(file);
+    return true;
+}
+
+// Ask for the script's saved game the way the main menu's load option does.
+void TestLoadSaveRequest()
+{
+    char detail[96];
+    testLoadAsked = true;
+    if (!TestSaveFileHash(testLoadSlot, &testLoadBytes, &testLoadHash) ||
+        !CGenericGameStorage::CheckSlotDataValid(testLoadSlot)) {
+        // A new game follows, without the script that was written for the saved one.
+        snprintf(detail, sizeof(detail), "loadsave slot %d missing or damaged", testLoadSlot + 1);
+        PortDiagEvent("test input: script error", detail);
+        testInputLoaded = false;
+        testLoadSlot = -1;
+        return;
+    }
+    CGame::bMissionPackGame = 0;
+    FrontEndMenuManager.WantsToLoad = true;
+    snprintf(detail, sizeof(detail), "slot %d asked bytes=%u fnv=%08x", testLoadSlot + 1, (unsigned)testLoadBytes,
+             (unsigned)testLoadHash);
+    PortDiagEvent("test input: loadsave", detail);
+}
+
+// Log whether the saved game's file still holds the bytes that were loaded.
+void TestLoadSaveVerify()
+{
+    if (testLoadSlot < 0)
+        return;
+    uint32 bytes = 0, hash = 0;
+    bool same = TestSaveFileHash(testLoadSlot, &bytes, &hash) && bytes == testLoadBytes && hash == testLoadHash;
+    char detail[96];
+    snprintf(detail, sizeof(detail), "slot %d file %s bytes=%u fnv=%08x", testLoadSlot + 1,
+             same ? "unchanged" : "CHANGED", (unsigned)bytes, (unsigned)hash);
+    PortDiagEvent("test input: loadsave", detail);
 }
 
 }  // namespace
@@ -3552,6 +3633,9 @@ bool PortTestHarnessNewGameActive()
 
 bool PortTestHarnessShouldAutoStartNewGame()
 {
+    // The main menu asks this first, which is when a saved game is asked for.
+    if (testLoadSlot >= 0 && !testLoadAsked)
+        TestLoadSaveRequest();
     return testNewGame;
 }
 
@@ -3568,6 +3652,20 @@ bool PortTestSkipEnabled()
 void PortTestHarnessShutdown()
 {
     TestInputLocalLightClear();
+    TestLoadSaveVerify();
+}
+
+bool PortTestSaveRefused(const char *action, int slot)
+{
+    if (!testSavesRefused)
+        return false;
+    char detail[32];
+    if (slot >= 0)
+        snprintf(detail, sizeof(detail), "%s slot %d", action, slot + 1);
+    else
+        snprintf(detail, sizeof(detail), "%s", action);
+    PortDiagEvent("test input: save refused", detail);
+    return true;
 }
 
 // Return the frame count elapsed since the last frozen snap ended.

@@ -1540,6 +1540,25 @@ static void CheckCutscenes()
     CHECK(Port3dsParseInputScript("0 cutscenes 1 1\n", &script) == 1);
 }
 
+// Verify the saved game named by a script's first step.
+static void CheckLoadSave()
+{
+    CHECK(Port3dsParseInputScript("0 loadsave 1\n100 snap here\n", &script) == 0);
+    CHECK(script.count == 2);
+    CHECK(script.steps[0].command == PORT3DS_SCRIPT_LOAD_SAVE && script.steps[0].args[0] == 1);
+    CHECK(Port3dsParseInputScript("# the last slot\n\n50 LOADSAVE 8\n", &script) == 0);
+    CHECK(script.steps[0].time == 50 && script.steps[0].args[0] == PORT3DS_SAVE_SLOTS);
+    CHECK(Port3dsParseInputScript("0 loadsave\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 loadsave 0\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 loadsave 9\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 loadsave one\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 loadsave 1 2\n", &script) == 1);
+    // Any later step that names a saved game is refused
+    CHECK(Port3dsParseInputScript("0 name start\n100 loadsave 1\n", &script) == 2);
+    CHECK(Port3dsParseInputScript("0 loadsave 1\n100 loadsave 2\n", &script) == 2);
+    CHECK(Port3dsParseInputScript("0 -\n100 A\n200 loadsave 3\n", &script) == 3);
+}
+
 int main()
 {
     CheckCommands();
@@ -1599,6 +1618,7 @@ int main()
     CheckEmpty();
     CheckTiming();
     CheckCutscenes();
+    CheckLoadSave();
     if (failures)
         fprintf(stderr, "%d failure(s)\n", failures);
     return failures ? 1 : 0;

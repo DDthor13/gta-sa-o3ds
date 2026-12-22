@@ -128,6 +128,7 @@ const CommandName commandNames[] = {
     {"gyrorate", PORT3DS_SCRIPT_GYRO_RATE}, {"locktest", PORT3DS_SCRIPT_LOCK_TEST},
     {"maproads", PORT3DS_SCRIPT_MAP_ROADS}, {"mapupscale", PORT3DS_SCRIPT_MAP_UPSCALE},
     {"cutscenes", PORT3DS_SCRIPT_CUTSCENES},
+    {"loadsave", PORT3DS_SCRIPT_LOAD_SAVE},
 };
 
 struct ButtonName
@@ -731,6 +732,10 @@ bool ParseCommand(int command, char **fields, int count, Port3dsScriptStep *step
         if (count != 1 || !ParseNumber(fields[0], 0, 1, &value[0]))
             return false;
         break;
+    case PORT3DS_SCRIPT_LOAD_SAVE:
+        if (count != 1 || !ParseNumber(fields[0], 1, PORT3DS_SAVE_SLOTS, &value[0]))
+            return false;
+        break;
     }
     step->command = command;
     for (int i = 0; i < 5; i++)
@@ -845,6 +850,9 @@ int Port3dsParseInputScript(const char *text, Port3dsInputScript *script)
             return Fail(script, lineNumber);
         // Times strictly increase
         if (script->count && step.time <= script->steps[script->count - 1].time)
+            return Fail(script, lineNumber);
+        // The saved game is loaded as the run starts, so only the first step names it.
+        if (script->count && step.command == PORT3DS_SCRIPT_LOAD_SAVE)
             return Fail(script, lineNumber);
         script->steps[script->count++] = step;
     }

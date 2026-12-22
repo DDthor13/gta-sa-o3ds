@@ -42,6 +42,11 @@ void C_PcSave::SetSaveDirectory(const char *pDirName)
 
 Int8 C_PcSave::SaveSlot(int8 SlotNum)
 {
+#if defined(PLATFORM_3DS) && defined(GTASA_3DS_TEST_HARNESS)
+    // Refused before the game heals the player and moves its clock for a save.
+    if (PortTestSaveRefused("save", SlotNum))
+        return SAVE_NOT_SUCCESS_WRITE_ERR;
+#endif
 #ifdef PLATFORM_3DS
     PortSaveSlotCacheInvalidate(&s_slotCache, SlotNum);
 #endif
@@ -63,6 +68,10 @@ void C_PcSave::GenerateGameFilename(int SlotIndex, char *pString)
 
 bool C_PcSave::DeleteSlot(int8 SlotNumber)
 {
+#if defined(PLATFORM_3DS) && defined(GTASA_3DS_TEST_HARNESS)
+    if (PortTestSaveRefused("delete", SlotNumber))
+        return false;
+#endif
 #ifdef PLATFORM_3DS
     PortSaveSlotCacheInvalidate(&s_slotCache, SlotNumber);
 #endif
