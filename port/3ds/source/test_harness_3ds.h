@@ -31,6 +31,8 @@ int PortTestHarnessTopHudMode(int persisted);
 bool PortTestHudHidden();
 // True while a text about to be printed on the top screen is left out of a shot.
 bool PortTestTextsHidden();
+// True while the help box and a script's own drawing are left out of a shot too.
+bool PortTestOverlaysHidden();
 bool PortTestHarnessNewGameActive();
 bool PortTestHarnessShouldAutoStartNewGame();
 bool PortTestControlLogged();
@@ -76,6 +78,10 @@ static inline bool PortTestHudHidden()
     return false;
 }
 static inline bool PortTestTextsHidden()
+{
+    return false;
+}
+static inline bool PortTestOverlaysHidden()
 {
     return false;
 }

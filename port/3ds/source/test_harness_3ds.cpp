@@ -151,6 +151,8 @@ const char *const testRhythmCounters[] = {"LOWR1", "DNC_001"};
 bool testHudHidden;
 // Set while the texts of the top screen are left out as well.
 bool testTextsHidden;
+// Set while the help box and a script's own drawing are left out too.
+bool testOverlaysHidden;
 // The game's script switches as they stood before, put back afterwards.
 bool testHudInfo, testHudRadarOff, testHudAreaOff, testHudVehicleOff, testHudMarkers;
 // Slot index of the saved game a script starts from, or -1 for a new game.
@@ -3780,9 +3782,15 @@ void TestHudHold()
     }
 }
 
-// Hide the top screen HUD for a shot, with its texts or without, or put it back as it was.
-void TestInputHud(bool shown, bool textsHidden)
+// Hide the top screen HUD for a shot, or put it back as it was:
+// - level 1 leaves out the texts too, level 2 also the help box and the script's drawing
+void TestInputHud(bool shown, int level)
 {
+    bool textsHidden = level >= 1, overlaysHidden = level >= 2;
+    if (overlaysHidden != testOverlaysHidden) {
+        testOverlaysHidden = overlaysHidden;
+        PortDiagEvent("test input: hud", overlaysHidden ? "overlays hidden" : "overlays shown");
+    }
     if (textsHidden != testTextsHidden) {
         testTextsHidden = textsHidden;
         PortDiagEvent("test input: hud", textsHidden ? "texts hidden" : "texts shown");
@@ -4316,7 +4324,7 @@ void TestInputCommandUpdate()
             TestRhythmEnd();
             testRhythmOn = false;
             if (testHudHidden)
-                TestInputHud(true, false);
+                TestInputHud(true, 0);
             testHealthHold = 0;
             TestInputCarFiresClear();
             PortFxFillSetFlameShare(-1);
@@ -4385,7 +4393,7 @@ void TestInputCommandUpdate()
             TestInputCutscene(step);
             break;
         case PORT3DS_SCRIPT_HUD:
-            TestInputHud(step.args[0] != 0, step.args[1] != 0);
+            TestInputHud(step.args[0] != 0, step.args[1]);
             break;
         case PORT3DS_SCRIPT_RHYTHM:
             TestRhythmEnd();
@@ -4793,6 +4801,11 @@ bool PortTestHudHidden()
 bool PortTestTextsHidden()
 {
     return testTextsHidden && !FrontEndMenuManager.m_field5c && !PortRenderIsBottomPass();
+}
+
+bool PortTestOverlaysHidden()
+{
+    return testOverlaysHidden && !FrontEndMenuManager.m_field5c && !PortRenderIsBottomPass();
 }
 
 bool PortTestHarnessNewGameActive()

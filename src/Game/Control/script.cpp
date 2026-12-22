@@ -95,6 +95,7 @@ void EmptyScriptFunction2() // real name unknown: an empty function nothing call
 #include "../Core/ModelIds.h"
 #ifdef PLATFORM_3DS
 #include "diag_hooks_3ds.h"
+#include "render_hooks_3ds.h"
 #include "startup_3ds.h"
 #endif
 
@@ -1364,6 +1365,12 @@ void CTheScripts::DrawScriptSpritesAndRectangles(Bool8 bBeforeFade)
     float CentreX, CentreY, Width, Height;
     float x1, y1, x2, y2, x3, y3, x4, y4;
     float sin_float, cos_float;
+
+#if defined(PLATFORM_3DS) && defined(GTASA_3DS_TEST_HARNESS)
+    // A scripted shot leaves the drawing out, while the draw list and its script run on.
+    if (PortTestOverlaysHidden())
+        return;
+#endif
 
     for (loop = 0; loop < NUM_INTRO_RECTANGLES; loop++)
     {

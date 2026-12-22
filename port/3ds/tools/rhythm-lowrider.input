@@ -10,8 +10,8 @@
 # buildings, so nothing before the challenge is a picture of play.
 # The rhythm command reads each cue from the beat window that the challenge's
 # own script asks for and pushes the C-Stick the way a player would.
-# A camera circles the car from 95.5 to 109.5 s, with the HUD hidden but for
-# the cue arrows and the verdict lines, which the mission itself draws.
+# A camera circles the car from 95.5 to 109.5 s. Everything drawn over the
+# picture is hidden then, the cue arrows, verdict lines and score too.
 # Log lines: "test input: rhythm: cue N beat= type= at= hit +POINTS" or
 # "missed withheld|refused|late" for each cue, "at" in ms before the beat,
 # and "test input: rhythm tally" with the totals once the track is over.
@@ -45,7 +45,7 @@
 59300  -
 80000  snap game
 # The shot: from the front of the hopping car round its side to the back
-95000  hud 0
+95000  hud 0 all
 95500  camorbit 6.2 1.3 36000 14000 30
 97000  snap orbit.start
 101500 snap orbit.mid
