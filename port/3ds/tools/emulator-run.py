@@ -48,8 +48,10 @@ in length play alike;
 it steps its clock 1/30 s a frame, completes disc reads in the frame and
 converts one resource a frame, and each labelled snap of an input script
 waits until no model is requested, then freezes the game for 150 frames and
-writes its snap line a few frozen frames in, so that --capture-on 'snap: \\S+ '
-captures the same picture whenever the capture lands in the freeze.
+writes its snap line a few frozen frames in, so that
+--capture-on 'test input: snap: \\S+ ' captures the same picture whenever the
+capture lands in the freeze. The shorter 'snap: \\S+ ' also matches the counter
+lines the game writes with each snap, so one snap would give many captures.
 
 --hold-until REGEX ends the hold at the first log line written during it that
 matches, after the --capture-on capture of that line, so a script that ends in

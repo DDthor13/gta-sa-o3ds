@@ -6,6 +6,7 @@ import io
 import itertools
 import os
 from pathlib import Path
+import re
 import shutil
 import signal
 import struct
@@ -647,6 +648,19 @@ sdmc_directory=/private/assets/
         with mock.patch.object(sys, "argv", base + ["--capture-on", "snap: (night"]), \
                 mock.patch("sys.stderr"), self.assertRaises(SystemExit):
             emulator_run.parse_args()
+
+    def test_help_names_the_pattern_that_matches_only_the_snap_line(self):
+        named = re.findall(r"--capture-on\s+'([^']+)'", emulator_run.__doc__)
+        self.assertEqual(named, [r"test input: snap: \S+ "])
+        pattern = re.compile(named[0])
+        snap = "[4006923848359] test input: snap: out.start clock=08:30 weather=0/0 far=800 want=08:30/0"
+        counters = ["[4006923848359] counters snap: label=out.start n=600 frame=94405/20578635 fps=17.0",
+                    "[4006923848361] counters fx fill snap: label=out.start frames=434 particles=4.82",
+                    "[4006923848361] visibility snap: label=out.start considered=475 tested=186"]
+        self.assertTrue(pattern.search(snap))
+        self.assertEqual([line for line in counters if pattern.search(line)], [])
+        # the shorter pattern is the one that pairs captures with the wrong labels
+        self.assertEqual([line for line in counters if re.search(r"snap: \S+ ", line)], counters)
 
     # Slot allocation, per-slot profiles, per-run SD files, and recovery
 
