@@ -33,6 +33,8 @@ const float BAKE_SHARPEN = 0.65f;
 const float BAKE_GAMMA = 0.72f;
 const float BAKE_THRESHOLD_LO = 40.0f;
 const float BAKE_THRESHOLD_HI = 235.0f;
+// Alpha from which a baked pixel reads as part of a stroke, not as its soft edge.
+const uint8_t BAKE_STROKE_ALPHA = 128u;
 const int MAX_CELL_W = 24;
 const int MAX_CELL_H = 18;
 const uint8_t REF_CAP_SLOT = (uint8_t)('H' - ' ');
@@ -221,8 +223,11 @@ bool PortPixelFontBakeFromFont1(const uint8_t *srcAlpha, int srcWidth, int srcHe
             int maxX = -1;
             int minY = dstH;
             int maxY = -1;
+            int strokeMaxX = -1;
             for (int y = 0; y < dstH; y++) {
                 for (int x = 0; x < dstW; x++) {
+                    if (cellPixels[y * dstW + x] >= BAKE_STROKE_ALPHA && x > strokeMaxX)
+                        strokeMaxX = x;
                     if (cellPixels[y * dstW + x] != 0u) {
                         if (x < minX)
                             minX = x;
@@ -261,8 +266,12 @@ bool PortPixelFontBakeFromFont1(const uint8_t *srcAlpha, int srcWidth, int srcHe
             glyph.height = (uint8_t)gh;
             glyph.offsetX = (int8_t)minX;
             glyph.offsetY = (int8_t)minY;
-            if (rawWidth == 0 && gw > 0)
-                glyph.advance = (uint8_t)ClampInt(minX + gw + hScale, 2 * hScale, 48);
+            // Leave one column after the last stroke so neighbouring strokes never touch.
+            // - a soft edge may sit in that column; a glyph of soft pixels only counts in full
+            const int strokeEnd = (strokeMaxX >= 0 ? strokeMaxX : maxX) + 1;
+            const int inkAdvance = strokeEnd + hScale;
+            if ((int)glyph.advance < inkAdvance)
+                glyph.advance = (uint8_t)ClampInt(inkAdvance, 2 * hScale, 48);
 
             if (slot == (int)REF_CAP_SLOT) {
                 tier.capTop = (uint8_t)minY;

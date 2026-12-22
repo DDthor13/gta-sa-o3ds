@@ -4,6 +4,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+struct Port3dsControlMap;
+
 enum Port3dsButton
 {
     PORT3DS_BUTTON_A = 1u << 0,
@@ -99,11 +101,11 @@ int Port3dsClampCStickDeadzone(int pct);
 int Port3dsClampStickCurve(int mode);
 // Scale a continuous [-128, 128] stick axis smoothly into camera look output range.
 int16_t Port3dsScaleLookAxis(int16_t stick, int16_t maxOutput);
-// Store and query the active C-Stick camera rotation sensitivity scale.
-void Port3dsSetCStickCameraSensitivity(int pct);
-int Port3dsGetCStickCameraSensitivity();
-float Port3dsCStickCameraScaleForPercent(int pct);
-float Port3dsCStickCameraScale();
+// Store and query the camera rotation scale of each axis, set from the stick driving it.
+void Port3dsSetCameraSensitivity(int horizontalPct, int verticalPct);
+float Port3dsCameraScaleForPercent(int pct);
+float Port3dsCameraScaleX();
+float Port3dsCameraScaleY();
 float Port3dsScaleCameraSpeedCap(float baseCap, float scale);
 // Map raw stick axes with radial deadzone, response curve, and sensitivity into pad range.
 void Port3dsMapStick(int16_t rawX, int16_t rawY, const Port3dsStickConfig &cfg, int32_t *outX, int32_t *outY);
@@ -112,6 +114,12 @@ void Port3dsMapCStick(int16_t rawX, int16_t rawY, const Port3dsCStickConfig &cfg
 void Port3dsMapInput(const Port3dsInputState &input, Port3dsMappedState *output, Port3dsChordState *chord,
                      const Port3dsCStickConfig *cstick = NULL, const Port3dsStickConfig *circlePad = NULL,
                      int cstickCurveMode = PORT_3DS_STICK_CURVE_LINEAR);
+// Replace all four axes with the stick axes the control map assigns to them.
+// - deadzone, curve, and sensitivity belong to the physical stick
+// - sensitivity shapes movement, while camera axes stay full-range
+void Port3dsRouteSticks(const Port3dsInputState &input, const Port3dsControlMap &map,
+                        const Port3dsStickConfig &circlePad, const Port3dsStickConfig &cstick,
+                        Port3dsMappedState *output);
 // Overlay standalone 8-way D-Pad directions onto right stick during Lowrider Challenge.
 bool Port3dsApplyLowriderDpadHydraulics(Port3dsMappedState *output, bool active);
 const char *Port3dsJoyButtonName(int joyButton);

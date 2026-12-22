@@ -12,6 +12,7 @@ void PortBottomUiSetTopHudMode(int mode);
 int PortBottomUiGetScreenMode();
 int PortBottomUiGetTopHudMode();
 bool PortBottomUiIsDiagActive();
+bool PortBottomUiIsPoolViewActive();
 void PortBottomUiResetForMenu();
 void PortBottomUiMarkDirty(void);
 

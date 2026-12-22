@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 #include "bottom_ui_3ds.h"
 #include "counters_3ds.h"
@@ -20,12 +21,14 @@
 #include "fs_objects_3ds.h"
 #include "fx_fill_3ds.h"
 #include "grass_3ds.h"
+#include "gyro_3ds.h"
 #include "input_3ds.h"
 #include "input_script_3ds.h"
 #include "lines_rate_3ds.h"
 #include "local_light_cleanup_3ds.h"
 #include "paths_3ds.h"
 #include "render_3ds.h"
+#include "screen_grab_3ds.h"
 #include "repeatable_3ds.h"
 #include "startup_3ds.h"
 #include "stream_counters_3ds.h"
@@ -45,6 +48,7 @@
 #include "Control/carctrl.h"
 #include "Control/cheat.h"
 #include "Control/entryexits.h"
+#include "Control/roadblocks.h"
 #include "Control/script.h"
 #include "Core/Camera.h"
 #include "Core/Clock.h"
@@ -131,9 +135,16 @@ int testDensityPeds;
 int testDensityCars;
 // Cleared box half size around the player
 const float TRAFFIC_CLEAR_RANGE = 400.0f;
+// Scripted bottom-screen touch, and its state one frame earlier.
+bool testTouchHeld;
+bool testTouchWasHeld;
+int testTouchX;
+int testTouchY;
 // Scripted bottom-screen and top-HUD mode overrides (-1 uses persisted menu settings).
 int testBottomScreenOverride = -1;
 int testTopHudOverride = -1;
+// Script input uses the default layout until a remap command selects the stored one.
+bool testStoredLayout;
 // Draw-compare frozen test windows scheduled after player control begins:
 // - waits COMPARE_SETTLE frames, then runs frozen windows every COMPARE_INTERVAL frames
 bool testDrawCompare;
@@ -171,9 +182,75 @@ const Port3dsScriptStep *testBikeStep;
 CBike *testBike;
 // Scripted minimum wanted level (-1 leaves wanted behavior untouched).
 int testWantedLevel = -1;
+// Highest wanted level the script allows while it holds the minimum.
+int testWantedMax = WANTED_LEVEL6;
 // Active police helicopters spawned by the scripted helis command.
 enum { TEST_MAX_HELIS = 4 };
 CHeli *testHelis[TEST_MAX_HELIS];
+// Scripted cannon aiming at police helicopters through the pad:
+// - one candidate slot per helicopter, health kept to count hits
+// - shot times on the game clock, geometry counted per aimed frame
+enum { TEST_AIM_MAX = 8 };
+struct TestAimHeli
+{
+    CHeli *heli;
+    float health;
+    bool down;
+};
+bool testAimOn;
+TestAimHeli testAimHelis[TEST_AIM_MAX];
+CHeli *testAimTarget;
+Port3dsAimSolution testAimSolution;
+float testAimYawError, testAimElevationError;
+float testAimYawBias, testAimElevationBias;
+// Target angles and gun errors as they stood when fire was pressed.
+Port3dsAimSolution testAimPressSolution;
+float testAimPressYawError, testAimPressElevationError;
+uint32 testAimLastShot;
+int testAimPressFrames;
+int testAimShots, testAimHits, testAimKills;
+int testAimFrames, testAimInRange, testAimReachable, testAimAligned;
+float testAimNeedMin, testAimNeedMax, testAimGunMax;
+const float AIM_CAMERA_ELEVATION = 15.0f;
+const uint32 AIM_RELOAD_MS = 850;
+const uint32 AIM_HIT_WINDOW_MS = 1500;
+const int AIM_PRESS_FRAMES = 2;
+// Smaller health losses come from other gunfire, not the cannon.
+const float AIM_HIT_HEALTH = 20.0f;
+// Scripted driving state:
+// - step being driven, its start point, and the finished step awaiting its log
+// - leg totals run from the first drive step to one marked as a leg end
+int testDriveStep = -1;
+int testDriveDone = -1;
+bool testDriveOwnsTank;
+bool testDriveLegOpen;
+float testDriveStartX, testDriveStartY, testDriveLastX, testDriveLastY;
+float testDriveLegMetres;
+uint32 testDriveLegStart;
+int testDriveLegs, testDriveStalls;
+// Sideways shift of the driven line after a stall, held for a few seconds.
+float testDriveOffset;
+unsigned testDriveOffsetUntil;
+const float DRIVE_OFFSET_METRES = 4.0f;
+const unsigned DRIVE_OFFSET_MS = 6000;
+// Camera lead over the target's relative motion, in simulation time steps.
+const float AIM_LEAD_STEPS = 15.0f;
+// Scripted roadblocks waiting for ground near the player, and their engine slots.
+enum { TEST_ROADBLOCK_MAX = 8, TEST_ROADBLOCK_CARS = 24 };
+struct TestRoadBlock
+{
+    float x1, y1, x2, y2;
+    int slot;
+    bool armed;
+};
+TestRoadBlock testRoadBlocks[TEST_ROADBLOCK_MAX];
+int testRoadBlockCount;
+CVehicle *testRoadBlockCars[TEST_ROADBLOCK_CARS];
+int testRoadBlockCarCount;
+int testRoadBlocksScript, testRoadBlocksDynamic, testRoadBlocksSwat, testRoadBlockSwatPeds;
+bool testRoadBlockWatch;
+const float ROADBLOCK_REGISTER_RANGE = 140.0f;
+const float ROADBLOCK_MATCH_RANGE = 25.0f;
 // Active fire-visibility fixture smoke emitters, script fires, and player-burn state.
 enum
 {
@@ -477,6 +554,27 @@ void TestInputEnexReset()
     testInteriorTargetArea = AREA_MAIN_MAP;
 }
 
+// Clear scripted aiming, driving and roadblock state with their counters.
+void TestInputStripReset()
+{
+    testAimOn = false;
+    memset(testAimHelis, 0, sizeof(testAimHelis));
+    testAimTarget = NULL;
+    testAimPressFrames = 0;
+    testAimShots = testAimHits = testAimKills = 0;
+    testAimFrames = testAimInRange = testAimReachable = testAimAligned = 0;
+    testAimNeedMin = 90.0f;
+    testAimNeedMax = testAimGunMax = -90.0f;
+    testDriveStep = testDriveDone = -1;
+    testDriveOwnsTank = testDriveLegOpen = false;
+    testDriveLegs = testDriveStalls = 0;
+    testDriveOffset = 0.0f;
+    testDriveOffsetUntil = 0;
+    testRoadBlockCount = testRoadBlockCarCount = 0;
+    testRoadBlocksScript = testRoadBlocksDynamic = testRoadBlocksSwat = testRoadBlockSwatPeds = 0;
+    testRoadBlockWatch = false;
+}
+
 void TestInputLoad()
 {
     TestInputLocalLightClear();
@@ -487,14 +585,17 @@ void TestInputLoad()
     PortRenderSetRefuseEtcAfterWarpMs(0);
     PortRenderSetStereoOverride(false, false, 0.0f);
     PortRenderSetVramTexEnabled(true);
+    testTouchHeld = false;
     testBottomScreenOverride = -1;
     testTopHudOverride = -1;
+    testStoredLayout = false;
     testDamageModel = MODEL_ADMIRAL;
     testBikeStep = NULL;
     testBike = NULL;
     testSweepVehicle = false;
     testWantedLevel = -1;
     memset(testHelis, 0, sizeof(testHelis));
+    TestInputStripReset();
     for (int i = 0; i < TEST_FIRE_SMOKE_COUNT; i++)
         testFireSmoke[i] = NULL;
     for (int i = 0; i < TEST_FIRE_COUNT; i++)
@@ -580,6 +681,116 @@ void TestInputLog(int step, unsigned elapsed)
     PortDiagEvent("test input: step", detail);
 }
 
+// Return the player's Rhino, or NULL in any other vehicle or on foot.
+CAutomobile *TestInputPlayerRhino()
+{
+    CVehicle *vehicle = FindPlayerVehicle();
+    return vehicle && vehicle->GetModelIndex() == MODEL_RHINO ? (CAutomobile *)vehicle : NULL;
+}
+
+// Return true for a police helicopter still flying under its own control.
+bool TestInputHeliFlying(CVehicle *vehicle)
+{
+    return vehicle && vehicle->GetModelIndex() == MODEL_POLMAV && !vehicle->m_nPhysicalFlags.bRenderScorched &&
+           !vehicle->m_nVehicleFlags.bIsDrowning && vehicle->m_nHealth > 0.0f &&
+           vehicle->AutoPilot.Mission != CAutoPilot::MISSION_HELI_CRASH_AND_BURN &&
+           vehicle->AutoPilot.Mission != CAutoPilot::MISSION_HELI_FLY_AWAY_FROM_PLAYER;
+}
+
+// Steer the cannon to a police helicopter by C-Stick and press fire once aligned.
+// - the game turns the gun toward the camera, so the stick error is the camera's
+// - the gun's own angles decide when to fire
+void TestInputAimApply(Port3dsInputState *input)
+{
+    CAutomobile *tank = TestInputPlayerRhino();
+    if (!tank || TIMER_PAUSED || TheCamera.Cams[TheCamera.ActiveCam].Mode != CCam::MODE_CAM_ON_A_STRING)
+        return;
+    CVector muzzle = tank->m_aCarNodes[CAR_MISC_C] ? CVector(RwFrameGetLTM(tank->m_aCarNodes[CAR_MISC_C])->pos)
+                                                   : tank->GetPosition();
+    CHeli *found[TEST_AIM_MAX];
+    Port3dsAimSolution solutions[TEST_AIM_MAX];
+    int count = 0;
+    int current = -1;
+    CVehiclePool &pool = CPools::GetVehiclePool();
+    for (int i = 0; i < pool.GetSize() && count < TEST_AIM_MAX; i++) {
+        CVehicle *vehicle = pool.GetSlot(i);
+        if (!TestInputHeliFlying(vehicle))
+            continue;
+        CVector offset = Multiply3x3(vehicle->GetPosition() - muzzle, tank->GetMatrix());
+        Port3dsAimSolve(offset.x, offset.y, offset.z, &solutions[count]);
+        if (vehicle == testAimTarget)
+            current = count;
+        found[count++] = (CHeli *)vehicle;
+    }
+    int best = Port3dsAimSelect(solutions, count, current, tank->GunOrientation * 180.0f / PI);
+    if (best < 0 || found[best] != testAimTarget)
+        testAimYawBias = testAimElevationBias = 0.0f;
+    testAimTarget = best >= 0 ? found[best] : NULL;
+    if (best < 0) {
+        testAimPressFrames = 0;
+        return;
+    }
+    testAimSolution = solutions[best];
+    float wantedElevation = testAimSolution.elevation;
+    wantedElevation = wantedElevation > PORT3DS_AIM_ELEVATION_MAX   ? PORT3DS_AIM_ELEVATION_MAX
+                      : wantedElevation < PORT3DS_AIM_ELEVATION_MIN ? PORT3DS_AIM_ELEVATION_MIN
+                                                                    : wantedElevation;
+    // The camera leads the target so the slower gun arrives with it.
+    CVector ahead = testAimTarget->GetPosition() - muzzle +
+                    (testAimTarget->m_vecMoveSpeed - tank->m_vecMoveSpeed) * AIM_LEAD_STEPS;
+    ahead = Multiply3x3(ahead, tank->GetMatrix());
+    float leadYaw = atan2f(-ahead.x, ahead.y) * 180.0f / PI;
+    CVector front = Multiply3x3(TheCamera.Cams[TheCamera.ActiveCam].Front, tank->GetMatrix());
+    float cameraYaw = atan2f(-front.x, front.y) * 180.0f / PI;
+    float cameraElevation = atan2f(front.z, front.Magnitude2D()) * 180.0f / PI + AIM_CAMERA_ELEVATION;
+    float yawError = leadYaw - cameraYaw;
+    yawError = yawError > 180.0f ? yawError - 360.0f : yawError < -180.0f ? yawError + 360.0f : yawError;
+    float elevationError = wantedElevation - cameraElevation;
+    float seconds = CTimer::GetTimeStepInSeconds();
+    testAimYawBias = Port3dsAimBias(testAimYawBias, yawError, seconds);
+    testAimElevationBias = Port3dsAimBias(testAimElevationBias, elevationError, seconds);
+    Port3dsAimStick(yawError + testAimYawBias, elevationError + testAimElevationBias, &input->cStickX,
+                    &input->cStickY);
+    // The pad looks up on a pulled stick unless the look axis is inverted.
+    if (!CPad::bInvertLook4Pad)
+        input->cStickY = -input->cStickY;
+
+    float gunElevation = tank->GunElevation * 180.0f / PI;
+    testAimYawError = testAimSolution.yaw - tank->GunOrientation * 180.0f / PI;
+    if (testAimYawError > 180.0f)
+        testAimYawError -= 360.0f;
+    else if (testAimYawError < -180.0f)
+        testAimYawError += 360.0f;
+    testAimElevationError = testAimSolution.elevation - gunElevation;
+    bool aligned = testAimSolution.reachable &&
+                   Port3dsAimAligned(testAimYawError, testAimElevationError, testAimSolution.distance);
+    testAimFrames++;
+    testAimInRange += testAimSolution.inRange;
+    testAimReachable += testAimSolution.reachable;
+    testAimAligned += aligned;
+    testAimGunMax = MAX(testAimGunMax, gunElevation);
+    if (testAimSolution.inRange) {
+        testAimNeedMin = MIN(testAimNeedMin, testAimSolution.elevation);
+        testAimNeedMax = MAX(testAimNeedMax, testAimSolution.elevation);
+    }
+    // Fire triggers on a press, so the button is released between shots.
+    input->buttons &= ~PORT3DS_BUTTON_B;
+    if (testAimPressFrames) {
+        testAimPressFrames--;
+        input->buttons |= PORT3DS_BUTTON_B;
+    } else if (aligned &&
+               CTimer::GetTimeInMilliseconds() - CWorld::Players[CWorld::PlayerInFocus].LastTimeBigGunFired >
+                   AIM_RELOAD_MS &&
+               CWorld::GetIsLineOfSightClear(muzzle, testAimTarget->GetPosition(), true, false, false, false, false,
+                                             false, false)) {
+        testAimPressFrames = AIM_PRESS_FRAMES - 1;
+        testAimPressSolution = testAimSolution;
+        testAimPressYawError = testAimYawError;
+        testAimPressElevationError = testAimElevationError;
+        input->buttons |= PORT3DS_BUTTON_B;
+    }
+}
+
 // Script state replaces native input
 void TestInputApply(Port3dsInputState *input)
 {
@@ -600,9 +811,26 @@ void TestInputApply(Port3dsInputState *input)
     CVector position = body ? body->GetPosition() : CVector(0.0f, 0.0f, 0.0f);
     bool arrived = body && testInputStep >= 0 &&
                    (Port3dsInputScriptArrived(testInput.steps[testInputStep], position.x, position.y) ||
-                    testSweepArrived);
+                    testSweepArrived ||
+                    (testDriveStep == testInputStep &&
+                     Port3dsInputScriptPassed(testInput.steps[testInputStep], testDriveStartX, testDriveStartY,
+                                              position.x, position.y)));
     int step = Port3dsInputScriptStep(testInput, testInputStep, elapsed, arrived);
     if (step != testInputStep) {
+        if (testDriveStep >= 0 && testDriveStep == testInputStep) {
+            // An early arrival moves the script clock on, so step times act as time limits.
+            if (arrived) {
+                testDriveDone = testDriveStep;
+                if (elapsed < testInput.steps[step].time)
+                    elapsed = testInputClock = testInput.steps[step].time;
+                testSteer.x = position.x;
+                testSteer.y = position.y;
+                testSteer.checked = elapsed;
+                testSteer.asideUntil = 0;
+            } else {
+                PortDiagEvent("test input: drive", "timed out");
+            }
+        }
         testInputStep = step;
         testSweepArrived = false;
         TestInputLog(step, elapsed);
@@ -617,6 +845,8 @@ void TestInputApply(Port3dsInputState *input)
         memset(input, 0, sizeof(*input));
     else
         *input = testInput.steps[step].input;
+    if (testAimOn)
+        TestInputAimApply(input);
     bool steering = step >= 0 && testInput.steps[step].steer && body;
     float aside = Port3dsInputScriptAside(&testSteer, steering, position.x, position.y, elapsed);
     if (!steering)
@@ -624,6 +854,11 @@ void TestInputApply(Port3dsInputState *input)
     // Log each side-step maneuver once when its timer changes.
     if (aside != 0.0f && testSteer.asideUntil != testAsideLogged) {
         testAsideLogged = testSteer.asideUntil;
+        if (testInput.steps[step].command == PORT3DS_SCRIPT_DRIVE) {
+            testDriveStalls++;
+            testDriveOffset = aside > 0.0f ? -DRIVE_OFFSET_METRES : DRIVE_OFFSET_METRES;
+            testDriveOffsetUntil = elapsed + DRIVE_OFFSET_MS;
+        }
         char detail[96];
         snprintf(detail, sizeof(detail), "t=%u pos=%.1f,%.1f side=%s veh=%d", elapsed, position.x, position.y,
                  aside > 0.0f ? "left" : "right", vehicle ? (int)vehicle->GetModelIndex() : -1);
@@ -631,10 +866,17 @@ void TestInputApply(Port3dsInputState *input)
     }
     // On foot it steps aside; a vehicle is left
     CVector forward = TheCamera.GetForward();
-    Port3dsInputScriptSteer(testInput.steps[step], position.x, position.y, body->GetHeading() * 180.0f / PI,
+    Port3dsScriptStep target = testInput.steps[step];
+    if (testDriveStep == step)
+        Port3dsInputScriptFollow(&target, testDriveStartX, testDriveStartY, position.x, position.y,
+                                 elapsed < testDriveOffsetUntil ? testDriveOffset : 0.0f);
+    Port3dsInputScriptSteer(target, position.x, position.y, body->GetHeading() * 180.0f / PI,
                             atan2f(-forward.x, forward.y) * 180.0f / PI, vehicle != NULL, input,
                             vehicle ? 0.0f : aside);
-    if (vehicle)
+    if (vehicle && testInput.steps[step].command == PORT3DS_SCRIPT_DRIVE)
+        Port3dsInputScriptDrive(body->m_vecMoveSpeed.Magnitude() * 50.0f, (float)testInput.steps[step].args[2],
+                                aside != 0.0f, input);
+    else if (vehicle)
         Port3dsInputScriptPace(true, body->m_vecMoveSpeed.Magnitude() * 50.0f, TestInputAhead(body), aside != 0.0f,
                                input);
 }
@@ -957,6 +1199,7 @@ void TestInputDamageStart(const Port3dsScriptStep &step)
         CWanted::SetMaximumWantedLevel(WANTED_CLEAN);
     testDamageModel = desiredModel;
     testDamage = &step;
+    testDriveOwnsTank = false;
     if (CPools::GetVehiclePool().IsValidPtr(testDamageCar)) {
         if (testDamageCar->GetModelIndex() == desiredModel) {
             TestInputDamageCreate(FindPlayerPed());
@@ -1000,11 +1243,14 @@ void TestInputDamageMove()
         PortDiagEvent(testDamageModel == MODEL_RHINO ? "test input: tank ended" : "test input: damage ended");
         return;
     }
-    testDamageCar->SetOrientation(0.0f, 0.0f, testDamageHeading);
-    CVector move = testDamageCar->GetMatrix().GetForward() * testDamageSpeed;
-    move.z = testDamageCar->m_vecMoveSpeed.z;
-    testDamageCar->SetMoveSpeed(move);
-    testDamageCar->SetTurnSpeed(0.0f, 0.0f, 0.0f);
+    // Pad driving keeps the protections but leaves motion to the vehicle's own physics.
+    if (!testDriveOwnsTank) {
+        testDamageCar->SetOrientation(0.0f, 0.0f, testDamageHeading);
+        CVector move = testDamageCar->GetMatrix().GetForward() * testDamageSpeed;
+        move.z = testDamageCar->m_vecMoveSpeed.z;
+        testDamageCar->SetMoveSpeed(move);
+        testDamageCar->SetTurnSpeed(0.0f, 0.0f, 0.0f);
+    }
     testDamageCar->m_nHealth = testDamageHealth;
     if (testDamageHealth < VEHICLE_HEALTH_ON_FIRE)
         testDamageCar->m_BlowUpTimer = 3000.0f;
@@ -1061,12 +1307,13 @@ void TestInputSyncHelis()
     }
 }
 
-void TestInputWanted(CPlayerPed *ped, int level)
+void TestInputWanted(CPlayerPed *ped, int level, int maximum)
 {
     char detail[48];
     if (level > 0) {
         testWantedLevel = level;
-        CWanted::SetMaximumWantedLevel(WANTED_LEVEL6);
+        testWantedMax = maximum;
+        CWanted::SetMaximumWantedLevel(maximum);
         CHeli::SwitchPoliceHelis(true);
         TestInputClearWantedBackoff(ped->GetPlayerWanted());
         ped->CheatWantedLevel(level);
@@ -1531,6 +1778,51 @@ void TestInputSweepMove(CPlayerPed *ped)
 }
 
 // Emit both the snap diagnostic line and performance counters for a step.
+// Write one RGBX8 picture as a 24-bit BMP file.
+bool TestInputShotWrite(const char *path, const RwUInt8 *rgbx, int width, int height)
+{
+    unsigned char header[PORT_SCREEN_GRAB_BMP_HEADER];
+    unsigned char row[400 * 3];
+    size_t rowBytes = PortScreenGrabBmpRowBytes(width);
+    if (rowBytes > sizeof(row) || !PortScreenGrabBmpHeader(header, width, height))
+        return false;
+    FILE *file = fopen(path, "wb");
+    if (!file)
+        return false;
+    bool ok = fwrite(header, 1, sizeof(header), file) == sizeof(header);
+    for (int y = height - 1; ok && y >= 0; y--) {
+        PortScreenGrabBmpRow(rgbx + (size_t)y * (size_t)width * 4u, width, row);
+        ok = fwrite(row, 1, rowBytes, file) == rowBytes;
+    }
+    return fclose(file) == 0 && ok;
+}
+
+// Save the last presented frame of both screens, with HUD and bottom UI.
+void TestInputShot(const char *label)
+{
+    static const char dir[] = "sdmc:/3ds/gtasa/user/Shots";
+    const int topWidth = 400;
+    const int bottomWidth = 320;
+    const int height = 240;
+    bool top = false;
+    bool bottom = false;
+    RwUInt8 *pixels = (RwUInt8 *)malloc((size_t)topWidth * height * 4u);
+    if (pixels) {
+        char path[96];
+        const char *name = testInputName[0] ? testInputName : "run";
+        mkdir(dir, 0777);
+        snprintf(path, sizeof(path), "%s/%s-%s-top.bmp", dir, name, label);
+        top = PortRenderGrabTopScreen(pixels, topWidth, height) && TestInputShotWrite(path, pixels, topWidth, height);
+        snprintf(path, sizeof(path), "%s/%s-%s-bottom.bmp", dir, name, label);
+        bottom = PortRenderGrabBottomScreen(pixels, bottomWidth, height) &&
+                 TestInputShotWrite(path, pixels, bottomWidth, height);
+        free(pixels);
+    }
+    char detail[64];
+    snprintf(detail, sizeof(detail), "%s top=%d bottom=%d", label, top ? 1 : 0, bottom ? 1 : 0);
+    PortDiagEvent("test input: shot", detail);
+}
+
 void TestInputSnapReport(const Port3dsScriptStep &step)
 {
     TestInputSnapLine(step);
@@ -1575,6 +1867,214 @@ void TestInputSnapCounters(const Port3dsScriptStep &step)
     // Snapshot linear heap usage only when the snap carries a label.
     if (strcmp(step.label, "-") != 0)
         PortRenderLinearSnap(step.label);
+}
+
+// Log cannon shots and helicopter damage from the game's own state.
+void TestInputAimWatch()
+{
+    char detail[160];
+    uint32 now = CTimer::GetTimeInMilliseconds();
+    uint32 fired = CWorld::Players[CWorld::PlayerInFocus].LastTimeBigGunFired;
+    if (fired != testAimLastShot) {
+        testAimLastShot = fired;
+        testAimShots++;
+        snprintf(detail, sizeof(detail), "%d dist=%.1f need=%.1f,%.1f error=%.1f,%.1f", testAimShots,
+                 testAimPressSolution.distance, testAimPressSolution.yaw, testAimPressSolution.elevation,
+                 testAimPressYawError, testAimPressElevationError);
+        PortDiagEvent("test input: shot", detail);
+    }
+    CVehiclePool &pool = CPools::GetVehiclePool();
+    for (int k = 0; k < TEST_AIM_MAX; k++)
+        if (testAimHelis[k].heli && !pool.IsValidPtr(testAimHelis[k].heli))
+            testAimHelis[k].heli = NULL;
+    for (int i = 0; i < pool.GetSize(); i++) {
+        CVehicle *vehicle = pool.GetSlot(i);
+        if (!vehicle || vehicle->GetModelIndex() != MODEL_POLMAV)
+            continue;
+        TestAimHeli *entry = NULL;
+        for (int k = 0; k < TEST_AIM_MAX && !(entry && entry->heli == vehicle); k++)
+            if (testAimHelis[k].heli == vehicle || (!entry && !testAimHelis[k].heli))
+                entry = &testAimHelis[k];
+        if (!entry)
+            continue;
+        bool down = vehicle->m_nPhysicalFlags.bRenderScorched ||
+                    vehicle->AutoPilot.Mission == CAutoPilot::MISSION_HELI_CRASH_AND_BURN ||
+                    vehicle->m_nHealth <= 0.0f;
+        if (entry->heli != vehicle) {
+            entry->heli = (CHeli *)vehicle;
+            entry->down = down;
+        } else if (testAimShots && now - testAimLastShot < AIM_HIT_WINDOW_MS && !entry->down &&
+                   (down || vehicle->m_nHealth < entry->health - AIM_HIT_HEALTH)) {
+            testAimHits++;
+            testAimKills += down;
+            CVector offset = vehicle->GetPosition() - FindPlayerCoors();
+            snprintf(detail, sizeof(detail), "%d health=%.0f>%.0f dist=%.1f height=%.1f %s", testAimHits,
+                     entry->health, vehicle->m_nHealth, offset.Magnitude(), offset.z, down ? "down" : "damaged");
+            PortDiagEvent("test input: heli hit", detail);
+        }
+        entry->down = entry->down || down;
+        entry->health = vehicle->m_nHealth;
+    }
+}
+
+// Register pending roadblocks near the player and log every one the game creates.
+void TestInputRoadBlockWatch()
+{
+    char detail[160];
+    CVector player = FindPlayerCoors();
+    int triggered = -1;
+    for (int i = 0; i < testRoadBlockCount; i++) {
+        TestRoadBlock &block = testRoadBlocks[i];
+        if (block.slot >= 0) {
+            bool armed = CRoadBlocks::aScriptRoadBlocks[block.slot].bSafeToCreate;
+            if (block.armed && !armed)
+                triggered = i;
+            block.armed = armed;
+            continue;
+        }
+        CVector2D centre((block.x1 + block.x2) * 0.5f, (block.y1 + block.y2) * 0.5f);
+        if ((centre - CVector2D(player)).Magnitude() > ROADBLOCK_REGISTER_RANGE)
+            continue;
+        bool ground1 = false, ground2 = false;
+        CVector point1(block.x1, block.y1, 0.0f), point2(block.x2, block.y2, 0.0f);
+        point1.z = CWorld::FindGroundZFor3DCoord(block.x1, block.y1, player.z + 3.0f, &ground1, NULL);
+        point2.z = CWorld::FindGroundZFor3DCoord(block.x2, block.y2, player.z + 3.0f, &ground2, NULL);
+        if (!ground1 || !ground2)
+            continue;
+        int slot = 0;
+        while (slot < CRoadBlocks::MAXNUMSCRIPTROADBLOCKS && CRoadBlocks::aScriptRoadBlocks[slot].bActive)
+            slot++;
+        if (slot == CRoadBlocks::MAXNUMSCRIPTROADBLOCKS)
+            continue;
+        CRoadBlocks::RegisterScriptRoadBlock(point1, point2, false);
+        block.slot = slot;
+        block.armed = true;
+    }
+
+    // Cars placed this frame carry a pending-crew flag not seen last frame.
+    CVehicle *flagged[TEST_ROADBLOCK_CARS];
+    int flaggedCount = 0, fresh = 0, model = -1;
+    CVector freshCentre(0.0f, 0.0f, 0.0f);
+    CVehiclePool &pool = CPools::GetVehiclePool();
+    for (int i = 0; i < pool.GetSize() && flaggedCount < TEST_ROADBLOCK_CARS; i++) {
+        CVehicle *vehicle = pool.GetSlot(i);
+        if (!vehicle || !vehicle->m_nVehicleFlags.bCreateRoadBlockPeds)
+            continue;
+        flagged[flaggedCount++] = vehicle;
+        bool seen = false;
+        for (int k = 0; k < testRoadBlockCarCount; k++)
+            seen = seen || testRoadBlockCars[k] == vehicle;
+        if (seen)
+            continue;
+        fresh++;
+        model = vehicle->GetModelIndex();
+        freshCentre += vehicle->GetPosition();
+    }
+    memcpy(testRoadBlockCars, flagged, flaggedCount * sizeof(flagged[0]));
+    testRoadBlockCarCount = flaggedCount;
+
+    int swat = 0;
+    CPedPool &peds = CPools::GetPedPool();
+    for (int i = 0; i < peds.GetSize(); i++) {
+        CPed *ped = peds.GetSlot(i);
+        swat += ped && ped->GetModelIndex() == MODEL_SWAT && ped->GetPedType() == PEDTYPE_COP &&
+                ((CCopPed *)ped)->m_bRoadBlockCop;
+    }
+    testRoadBlockSwatPeds = MAX(testRoadBlockSwatPeds, swat);
+
+    if (!fresh && triggered < 0)
+        return;
+    bool script = false;
+    if (fresh)
+        freshCentre *= 1.0f / fresh;
+    if (triggered >= 0) {
+        const TestRoadBlock &block = testRoadBlocks[triggered];
+        CVector2D centre((block.x1 + block.x2) * 0.5f, (block.y1 + block.y2) * 0.5f);
+        script = !fresh || (centre - CVector2D(freshCentre)).Magnitude() < ROADBLOCK_MATCH_RANGE;
+        if (!fresh)
+            freshCentre = CVector(centre.x, centre.y, player.z);
+    }
+    if (fresh) {
+        if (script)
+            testRoadBlocksScript++;
+        else
+            testRoadBlocksDynamic++;
+        testRoadBlocksSwat += model == MODEL_ENFORCER;
+    }
+    snprintf(detail, sizeof(detail), "%d %s at %.0f,%.0f cars=%d model=%d%s dist=%.0f wanted=%d",
+             testRoadBlocksScript + testRoadBlocksDynamic, script ? "script" : "dynamic", freshCentre.x, freshCentre.y,
+             fresh, model, model == MODEL_ENFORCER ? " swat" : "", (freshCentre - player).Magnitude(),
+             (int)FindPlayerPed()->GetWantedLevel());
+    PortDiagEvent("test input: roadblock", detail);
+}
+
+// Begin a drive step from the vehicle's present place.
+void TestInputDriveStart(int index)
+{
+    CVehicle *vehicle = FindPlayerVehicle();
+    if (!vehicle) {
+        PortDiagEvent("test input: drive failed", "no vehicle");
+        return;
+    }
+    CVector position = vehicle->GetPosition();
+    // A chain of drive steps follows the lines between their points.
+    bool chained = testDriveDone >= 0 && testDriveDone == index - 1;
+    testDriveStep = index;
+    testDriveStartX = chained ? (float)testInput.steps[index - 1].targetX : position.x;
+    testDriveStartY = chained ? (float)testInput.steps[index - 1].targetY : position.y;
+    if (vehicle == testDamageCar)
+        testDriveOwnsTank = true;
+    if (!testDriveLegOpen) {
+        testDriveLegOpen = true;
+        testDriveLegMetres = 0.0f;
+        testDriveLegStart = CTimer::GetTimeInMilliseconds();
+        testDriveLastX = position.x;
+        testDriveLastY = position.y;
+    }
+}
+
+// Accumulate the driven distance and log a finished drive step or leg.
+void TestInputDriveUpdate()
+{
+    CVehicle *vehicle = FindPlayerVehicle();
+    if (testDriveLegOpen && vehicle) {
+        CVector position = vehicle->GetPosition();
+        float dx = position.x - testDriveLastX, dy = position.y - testDriveLastY;
+        testDriveLegMetres += sqrtf(dx * dx + dy * dy);
+        testDriveLastX = position.x;
+        testDriveLastY = position.y;
+    }
+    if (testDriveDone < 0)
+        return;
+    const Port3dsScriptStep &step = testInput.steps[testDriveDone];
+    testDriveDone = -1;
+    if (step.args[3]) {
+        char detail[128];
+        testDriveLegs++;
+        testDriveLegOpen = false;
+        snprintf(detail, sizeof(detail), "%d %s time=%.1fs distance=%.0fm at %.0f,%.0f stalls=%d", testDriveLegs,
+                 step.label, (CTimer::GetTimeInMilliseconds() - testDriveLegStart) / 1000.0f, testDriveLegMetres,
+                 testDriveLastX, testDriveLastY, testDriveStalls);
+        PortDiagEvent("test input: leg", detail);
+    }
+    if (step.label[0])
+        TestInputSnapReport(step);
+}
+
+// Log the counters of scripted aiming, driving and roadblocks.
+void TestInputTally()
+{
+    char detail[200];
+    snprintf(detail, sizeof(detail), "shots=%d hits=%d kills=%d roadblocks=%d script=%d dynamic=%d swat=%d "
+                                     "officers=%d legs=%d stalls=%d",
+             testAimShots, testAimHits, testAimKills, testRoadBlocksScript + testRoadBlocksDynamic,
+             testRoadBlocksScript, testRoadBlocksDynamic, testRoadBlocksSwat, testRoadBlockSwatPeds, testDriveLegs,
+             testDriveStalls);
+    PortDiagEvent("test input: tally", detail);
+    snprintf(detail, sizeof(detail), "frames=%d range=%d reachable=%d aligned=%d need=%.1f..%.1f gunmax=%.1f",
+             testAimFrames, testAimInRange, testAimReachable, testAimAligned, testAimNeedMin, testAimNeedMax,
+             testAimGunMax);
+    PortDiagEvent("test input: aim cone", detail);
 }
 
 // Apply and log a GPU cost tuning step during script playback.
@@ -1891,7 +2391,7 @@ void TestInputCommandUpdate()
     }
     // Maintain scripted wanted stars and keep random heli slots occupied by scripted helis.
     if (testWantedLevel > 0 && ped) {
-        CWanted::SetMaximumWantedLevel(WANTED_LEVEL6);
+        CWanted::SetMaximumWantedLevel(testWantedMax);
         CWanted *wanted = ped->GetPlayerWanted();
         TestInputClearWantedBackoff(wanted);
         if (wanted && wanted->GetWantedLevel() < testWantedLevel)
@@ -1973,7 +2473,7 @@ void TestInputCommandUpdate()
             TestInputBikeStart(ped, step);
             break;
         case PORT3DS_SCRIPT_WANTED:
-            TestInputWanted(ped, step.args[0]);
+            TestInputWanted(ped, step.args[0], step.args[1]);
             break;
         case PORT3DS_SCRIPT_HELIS:
             TestInputHelis(ped, step.args[0]);
@@ -2204,6 +2704,12 @@ void TestInputCommandUpdate()
             PortDiagEvent("test input", detail);
             break;
         }
+        case PORT3DS_SCRIPT_REMAP: {
+            testStoredLayout = step.args[0] != 0;
+            snprintf(detail, sizeof(detail), "remap %d", testStoredLayout ? 1 : 0);
+            PortDiagEvent("test input", detail);
+            break;
+        }
         case PORT3DS_SCRIPT_VRAM_TEX: {
             bool enabled = step.args[0] != 0;
             PortRenderSetVramTexEnabled(enabled);
@@ -2237,28 +2743,47 @@ void TestInputCommandUpdate()
             else
                 TestInputFireTestClear(ped);
             break;
-        case PORT3DS_SCRIPT_TOUCH: {
-            static bool touchHeld;
-            static int touchX, touchY;
-            const bool press = step.args[0] >= 0;
-            if (press) {
-                touchX = step.args[0];
-                touchY = step.args[1];
-                if (touchHeld)
-                    PortBottomUiTouchMove(touchX, touchY);
-                else
-                    PortBottomUiTouchDown(touchX, touchY);
-            } else if (touchHeld) {
-                PortBottomUiTouchUp(touchX, touchY);
-            }
-            touchHeld = press;
-            int leftX = 0, leftY = 0, rightX = 0, rightY = 0;
-            PortBottomUiMergeTouchSticks(&leftX, &leftY, &rightX, &rightY);
-            snprintf(detail, sizeof(detail), "touch %s %d,%d raw left=%d,%d right=%d,%d", press ? "held" : "released",
-                     touchX, touchY, leftX, leftY, rightX, rightY);
-            PortDiagEvent("test input", detail);
+        case PORT3DS_SCRIPT_SHOT:
+            TestInputShot(step.label);
             break;
-        }
+        case PORT3DS_SCRIPT_GYRO_LOG:
+            PortGyroCaptureStart(step.args[0]);
+            snprintf(detail, sizeof(detail), "%d", step.args[0]);
+            PortDiagEvent("test input: gyrolog", detail);
+            break;
+        case PORT3DS_SCRIPT_TOUCH:
+            testTouchHeld = step.args[2] != 0;
+            if (testTouchHeld) {
+                testTouchX = step.args[0];
+                testTouchY = step.args[1];
+            }
+            break;
+        case PORT3DS_SCRIPT_AIM_HELI:
+            testAimOn = step.args[0] != 0;
+            testAimTarget = NULL;
+            testAimPressFrames = 0;
+            testAimLastShot = CWorld::Players[CWorld::PlayerInFocus].LastTimeBigGunFired;
+            testRoadBlockWatch = true;
+            PortDiagEvent("test input: aimheli", testAimOn ? "on" : "off");
+            break;
+        case PORT3DS_SCRIPT_DRIVE:
+            TestInputDriveStart((int)(&step - testInput.steps));
+            break;
+        case PORT3DS_SCRIPT_ROADBLOCK:
+            testRoadBlockWatch = true;
+            if (testRoadBlockCount == TEST_ROADBLOCK_MAX) {
+                PortDiagEvent("test input: roadblock failed", "list full");
+                break;
+            }
+            testRoadBlocks[testRoadBlockCount].x1 = (float)step.args[0];
+            testRoadBlocks[testRoadBlockCount].y1 = (float)step.args[1];
+            testRoadBlocks[testRoadBlockCount].x2 = (float)step.args[2];
+            testRoadBlocks[testRoadBlockCount].y2 = (float)step.args[3];
+            testRoadBlocks[testRoadBlockCount++].slot = -1;
+            break;
+        case PORT3DS_SCRIPT_TALLY:
+            TestInputTally();
+            break;
         case PORT3DS_SCRIPT_MAP_ROADS: {
             int32 links, dropped;
             CRadar::PortSetMapRoads(step.args[0] != 0);
@@ -2285,6 +2810,7 @@ void TestInputCommandUpdate()
             TestInputLocalLightClear();
             if (testFireCorridorActive || testFireCjBurn)
                 TestInputFireTestClear(ped);
+            PortGyroCaptureStop();
             TestInputEnexReset();
             testIm2DLines = false;
             TestInputPostFxReset();
@@ -2298,6 +2824,7 @@ void TestInputCommandUpdate()
             testBike = NULL;
             testSweepVehicle = false;
             testWantedLevel = -1;
+            TestInputStripReset();
             for (int i = 0; i < TEST_MAX_HELIS; i++) {
                 if (testHelis[i] && CPools::GetVehiclePool().IsValidPtr(testHelis[i]))
                     testHelis[i]->CleanUpOldReference((CEntity **)&testHelis[i]);
@@ -2315,6 +2842,12 @@ void TestInputCommandUpdate()
         TestInputBurnMove();
     if (testDamageCar)
         TestInputDamageMove();
+    if (testRoadBlockWatch && ped) {
+        TestInputAimWatch();
+        TestInputRoadBlockWatch();
+    }
+    if (testDriveStep >= 0)
+        TestInputDriveUpdate();
     if (!testInputHold) {
         testSweepSnapHold = false;
         return;
@@ -2585,6 +3118,30 @@ void PortTestHarnessApplyInput(Port3dsInputState *input, bool *outSkipPress)
         TestInputApply(input);
     if (outSkipPress)
         *outSkipPress = testSkipPress;
+}
+
+bool PortTestHarnessApplyTouch(int *x, int *y, unsigned touchKey, uint32_t *down, uint32_t *held, uint32_t *up)
+{
+    if (!testInputActive)
+        return false;
+    *down &= ~touchKey;
+    *held &= ~touchKey;
+    *up &= ~touchKey;
+    if (testTouchHeld)
+        *held |= touchKey;
+    if (testTouchHeld && !testTouchWasHeld)
+        *down |= touchKey;
+    if (!testTouchHeld && testTouchWasHeld)
+        *up |= touchKey;
+    testTouchWasHeld = testTouchHeld;
+    *x = testTouchX;
+    *y = testTouchY;
+    return true;
+}
+
+bool PortTestHarnessDefaultLayout()
+{
+    return testInputActive && !testStoredLayout;
 }
 
 int PortTestHarnessBottomScreenMode(int persisted)

@@ -154,6 +154,7 @@ void PortBottomStateInit(PortBottomUiState &state, bool diagCompiled)
     state.gameplayStarted = false;
     state.inMenu = false;
     state.inGameplayScene = false;
+    state.poolActive = false;
     state.diagCompiled = diagCompiled;
     state.diagActive = false;
     state.fullMapOverride = false;
@@ -262,6 +263,8 @@ PortBottomUiView PortBottomResolveView(const PortBottomUiState &state)
         return PORT_BOTTOM_VIEW_NONE;
     if (!state.inGameplayScene)
         return PORT_BOTTOM_VIEW_IDLE;
+    if (state.poolActive)
+        return PORT_BOTTOM_VIEW_POOL;
     if (state.screenMode == PORT_BOTTOM_MODE_FULL_MAP)
         return PORT_BOTTOM_VIEW_FULL_MAP;
     if (state.fullMapOverride)
@@ -1009,7 +1012,8 @@ bool PortBottomFingerprintEqual(const PortBottomRenderFingerprint &a, const Port
            a.carriedWeaponMask == b.carriedWeaponMask && a.activeWeaponSlot == b.activeWeaponSlot &&
            a.activeRadioStation == b.activeRadioStation && a.hasUserTracks == b.hasUserTracks &&
            a.pressedPickerValue == b.pressedPickerValue &&
-           a.weaponInventoryHash == b.weaponInventoryHash && a.radioTunable == b.radioTunable;
+           a.weaponInventoryHash == b.weaponInventoryHash && a.radioTunable == b.radioTunable &&
+           a.poolHash == b.poolHash;
 }
 
 bool PortBottomShouldRender(PortBottomThrottleState &throttle, bool stereoActive,
@@ -1367,7 +1371,7 @@ void PortBottomDescribeMenuOption(PortBottomMenuItemId itemId, bool inMainMenu, 
     case PORT_MENU_ITEM_OPT_CONTROLS:
         outDesc->screenTitle = "OPTIONS";
         outDesc->optionTitle = "CONTROLLER SETUP";
-        outDesc->body = "Inspect fixed New 3DS controls and tune C-Stick response, Gyro Aim, and axis inversions.";
+        outDesc->body = "View and reassign New 3DS controls, choose stick axes, and tune stick response and Gyro Aim.";
         break;
     case PORT_MENU_ITEM_OPT_AUDIO:
         outDesc->screenTitle = "OPTIONS";
@@ -1590,42 +1594,42 @@ void PortBottomDescribeMenuOption(PortBottomMenuItemId itemId, bool inMainMenu, 
     case PORT_MENU_ITEM_CTRL_VIEW:
         outDesc->screenTitle = "CONTROLLER SETUP";
         outDesc->optionTitle = "VIEW CONTROLS";
-        outDesc->body = "Browse the fixed PlayStation-style New 3DS on-foot and in-vehicle control bindings (read-only).";
+        outDesc->body = "Browse the active on-foot and in-vehicle bindings, including changes made in Button and Stick Mapping.";
         break;
     case PORT_MENU_ITEM_CTRL_JOYPAD:
         outDesc->screenTitle = "CONTROLLER SETUP";
         outDesc->optionTitle = "JOYPAD SETTINGS";
-        outDesc->body = "Tune Circle Pad and C-Stick sensitivity, deadzone, response curve, Gyro Aim, and axis inversions.";
+        outDesc->body = "Tune Circle Pad and C-Stick sensitivity, deadzone, response curve, and Gyro Aim.";
         break;
     case PORT_MENU_ITEM_CTRL_DEFAULTS:
         outDesc->screenTitle = "CONTROLLER SETUP";
         outDesc->optionTitle = "RESTORE DEFAULTS";
-        outDesc->body = "Resets Circle Pad, C-Stick, stick curve, Gyro Aim, and joypad axis inversions back to defaults.";
+        outDesc->body = "Resets button and stick mapping, sensitivity, stick curve, and Gyro Aim back to defaults.";
         break;
     case PORT_MENU_ITEM_CTRL_REDEFINE_FOOT:
         outDesc->screenTitle = "VIEW CONTROLS";
         outDesc->optionTitle = "FOOT CONTROLS";
-        outDesc->body = "View the fixed New 3DS button layout for movement, combat, aiming, and camera on foot.";
+        outDesc->body = "View the active button layout for movement, combat, aiming, and camera on foot.";
         break;
     case PORT_MENU_ITEM_CTRL_REDEFINE_CAR:
         outDesc->screenTitle = "VIEW CONTROLS";
         outDesc->optionTitle = "VEHICLE CONTROLS";
-        outDesc->body = "View the fixed New 3DS button layout for driving, flying, radio, and vehicle weapons.";
+        outDesc->body = "View the active button layout for driving, flying, radio, and vehicle weapons.";
         break;
     case PORT_MENU_ITEM_CTRL_REDEFINE_LIST:
         outDesc->screenTitle = "VIEW CONTROLS";
-        outDesc->optionTitle = "FIXED 3DS LAYOUT";
-        outDesc->body = "Control bindings follow a fixed PlayStation-style New 3DS layout and are read-only. Scroll with D-Pad or Circle Pad.";
+        outDesc->optionTitle = "ACTIVE LAYOUT";
+        outDesc->body = "Shows the buttons and sticks that drive each action now. Change them in Button Mapping and Stick Mapping. Scroll with D-Pad or Circle Pad.";
         break;
     case PORT_MENU_ITEM_CTRL_CPAD_SENS:
         outDesc->screenTitle = "JOYPAD SETTINGS";
         outDesc->optionTitle = "CIRCLE PAD SENSITIVITY";
-        outDesc->body = "Scales Circle Pad directional movement and steering from 25% to 200% in 5% steps with a smooth circular deadzone. Default: 100%.";
+        outDesc->body = "Scales Circle Pad movement and steering, or camera speed when it drives the camera, from 25% to 200% in 5% steps. Default: 100%.";
         break;
     case PORT_MENU_ITEM_CTRL_CSTICK_SENS:
         outDesc->screenTitle = "JOYPAD SETTINGS";
         outDesc->optionTitle = "C-STICK SENSITIVITY";
-        outDesc->body = "Scales New 3DS C-Stick camera and aiming speed from 25% to 200% in 5% steps with continuous look range. Default: 100%.";
+        outDesc->body = "Scales C-Stick camera and aiming speed, or movement when it drives movement, from 25% to 200% in 5% steps. Default: 100%.";
         break;
     case PORT_MENU_ITEM_CTRL_CSTICK_DEADZONE:
         outDesc->screenTitle = "JOYPAD SETTINGS";
@@ -1647,15 +1651,40 @@ void PortBottomDescribeMenuOption(PortBottomMenuItemId itemId, bool inMainMenu, 
         outDesc->optionTitle = "GYRO SENSITIVITY";
         outDesc->body = "Adjusts gyroscope aiming responsiveness from 1 to 10, automatically scaled with sniper and camera zoom. Default: 5.";
         break;
-    case PORT_MENU_ITEM_CTRL_AXIS_INVERT:
-        outDesc->screenTitle = "JOYPAD SETTINGS";
-        outDesc->optionTitle = "AXIS INVERSIONS";
-        outDesc->body = "Configure Circle Pad and C-Stick horizontal, vertical, and flight pitch axis inversions.";
+    case PORT_MENU_ITEM_CTRL_BUTTON_MAP:
+        outDesc->screenTitle = "CONTROLLER SETUP";
+        outDesc->optionTitle = "BUTTON MAPPING";
+        outDesc->body = "Reassign buttons and Select chords one at a time. A button already in use exchanges places, so no function is left without a button.";
         break;
-    case PORT_MENU_ITEM_CTRL_JOY_INVERT:
-        outDesc->screenTitle = "AXIS INVERSIONS";
+    case PORT_MENU_ITEM_CTRL_STICK_MAP:
+        outDesc->screenTitle = "CONTROLLER SETUP";
+        outDesc->optionTitle = "STICK MAPPING";
+        outDesc->body = "Choose which stick or whole stick axis moves the player and which one turns the camera, with inversion per axis.";
+        break;
+    case PORT_MENU_ITEM_CTRL_BUTTON_ROW:
+        outDesc->screenTitle = "BUTTON MAPPING";
+        outDesc->optionTitle = "BUTTON MAPPING";
+        outDesc->body = "Select a function and press its new button.";
+        break;
+    case PORT_MENU_ITEM_CTRL_STICK_PRESET:
+        outDesc->screenTitle = "STICK MAPPING";
+        outDesc->optionTitle = "STICK LAYOUT";
+        outDesc->body = "Default moves with the Circle Pad and looks with the C-Stick. Swapped exchanges the two sticks.";
+        break;
+    case PORT_MENU_ITEM_CTRL_STICK_AXIS:
+        outDesc->screenTitle = "STICK MAPPING";
+        outDesc->optionTitle = "AXIS SOURCE";
+        outDesc->body = "Picks one whole stick axis. The axis that used it takes the released one.";
+        break;
+    case PORT_MENU_ITEM_CTRL_STICK_INVERT:
+        outDesc->screenTitle = "STICK MAPPING";
         outDesc->optionTitle = "AXIS INVERSION";
-        outDesc->body = "Inverts the selected Circle Pad or C-Stick horizontal, vertical, or flight pitch axis.";
+        outDesc->body = "Reverses both directions of this game axis. Gyro Aim is not affected.";
+        break;
+    case PORT_MENU_ITEM_CTRL_STICK_DEFAULTS:
+        outDesc->screenTitle = "STICK MAPPING";
+        outDesc->optionTitle = "RESTORE DEFAULTS";
+        outDesc->body = "Returns stick sources and inversions to the default layout. Button mapping is kept.";
         break;
     case PORT_MENU_ITEM_GAME_NEW:
         outDesc->screenTitle = "GAME";

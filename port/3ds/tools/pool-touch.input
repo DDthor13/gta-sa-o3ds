@@ -1,0 +1,60 @@
+# Test input script: one Pool turn played from the bottom-screen touch controls.
+# Enters the Lil' Probe Inn beside the pool opponent, starts a game with the
+# pad, then bets, aims, sets the strike point, shoots and quits by touch.
+# The first and last snaps show the normal bottom layout; in the last one the
+# player holds a pool cue next to the table without a game running.
+# Run without --repeatable: that mode stops audio, and Pool waits for its sounds.
+# Use: emulator-run.py --until-control --hold 260 --hold-until "clean exit"
+#      --capture-on 'test input: snap: \S+ ' --input-script FILE
+0      name pool
+100    fpslimit 30
+150    time 12:00
+200    endmission
+300    bottom split
+500    enex UFOBAR -225 1398 180 26
+4000   snap before
+11000  Y                # accept the game at the opponent
+11200  -
+13000  snap wager
+20000  touch 240 84     # raise the bet
+20200  touch -
+20600  snap bet
+27000  touch 100 186    # start the game
+27200  touch -
+27500  snap chalk
+30000  touch 160 100    # skip chalking
+30200  touch -
+34600  snap aim
+41600  touch 160 80     # turn the aim slowly
+41700  touch 185 80
+42300  snap turn
+49300  touch -
+49600  touch 80 156     # change view
+49800  touch -
+50600  snap view
+57600  touch 100 210    # take the shot
+57800  touch -
+61000  snap shoot
+68000  touch 116 82     # strike point up and right
+68500  touch -
+69000  snap strike
+76000  touch 240 110    # pull the cue back
+76100  touch 240 150
+76200  touch 240 185
+76900  snap pull
+83900  touch 240 80     # push through the ball
+84200  touch -
+84700  snap watch
+92400  snap turn-over
+94100  touch 160 130    # continue
+94300  touch -
+101000 snap opponent
+127000 snap place       # cue ball placement, when the opponent fouled
+134000 touch 160 100
+134100 touch 200 80
+134700 snap moved
+141000 touch -
+142000 touch 260 210    # hold to quit
+144000 touch -
+149000 snap after
+156000 quit

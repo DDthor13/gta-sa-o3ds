@@ -1,7 +1,7 @@
 # Test input script: show every bottom-screen layout, then drive the touch sticks.
 # Use: emulator-run.py --until-control --hold 150 --hold-until 'clean exit'
 #      --capture-on 'test input: snap: \S+ ' --input-script FILE
-# The touch lines log raw stick axes; the step lines log the resulting pad.
+# The step lines log the pad that the touch sticks and the physical pad produce.
 0 name layouts
 100   time 10:00
 150   weather 0

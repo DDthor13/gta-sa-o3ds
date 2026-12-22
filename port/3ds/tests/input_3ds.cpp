@@ -651,28 +651,31 @@ static bool FloatNear(float a, float b, float eps = 1e-5f)
     return (diff < 0.0f ? -diff : diff) <= eps;
 }
 
-static void CheckCStickCameraSensitivity()
+static void CheckCameraSensitivity()
 {
     // Verify default state and clamping across the supported sensitivity percentage bounds.
-    CHECK(Port3dsGetCStickCameraSensitivity() == PORT_3DS_CSTICK_SENS_DEFAULT);
-    CHECK(FloatNear(Port3dsCStickCameraScale(), 1.0f));
-    CHECK(FloatNear(Port3dsCStickCameraScaleForPercent(-100), 0.25f));
-    CHECK(FloatNear(Port3dsCStickCameraScaleForPercent(0), 0.25f));
-    CHECK(FloatNear(Port3dsCStickCameraScaleForPercent(24), 0.25f));
-    CHECK(FloatNear(Port3dsCStickCameraScaleForPercent(25), 0.25f));
-    CHECK(FloatNear(Port3dsCStickCameraScaleForPercent(50), 0.5f));
-    CHECK(FloatNear(Port3dsCStickCameraScaleForPercent(100), 1.0f));
-    CHECK(FloatNear(Port3dsCStickCameraScaleForPercent(150), 1.5f));
-    CHECK(FloatNear(Port3dsCStickCameraScaleForPercent(200), 2.0f));
-    CHECK(FloatNear(Port3dsCStickCameraScaleForPercent(201), 2.0f));
-    CHECK(FloatNear(Port3dsCStickCameraScaleForPercent(500), 2.0f));
+    CHECK(FloatNear(Port3dsCameraScaleY(), Port3dsCameraScaleForPercent(PORT_3DS_CSTICK_SENS_DEFAULT)));
+    CHECK(FloatNear(Port3dsCameraScaleX(), 1.0f));
+    CHECK(FloatNear(Port3dsCameraScaleForPercent(-100), 0.25f));
+    CHECK(FloatNear(Port3dsCameraScaleForPercent(0), 0.25f));
+    CHECK(FloatNear(Port3dsCameraScaleForPercent(24), 0.25f));
+    CHECK(FloatNear(Port3dsCameraScaleForPercent(25), 0.25f));
+    CHECK(FloatNear(Port3dsCameraScaleForPercent(50), 0.5f));
+    CHECK(FloatNear(Port3dsCameraScaleForPercent(100), 1.0f));
+    CHECK(FloatNear(Port3dsCameraScaleForPercent(150), 1.5f));
+    CHECK(FloatNear(Port3dsCameraScaleForPercent(200), 2.0f));
+    CHECK(FloatNear(Port3dsCameraScaleForPercent(201), 2.0f));
+    CHECK(FloatNear(Port3dsCameraScaleForPercent(500), 2.0f));
 
-    Port3dsSetCStickCameraSensitivity(10);
-    CHECK(Port3dsGetCStickCameraSensitivity() == PORT_3DS_CSTICK_SENS_MIN);
-    CHECK(FloatNear(Port3dsCStickCameraScale(), 0.25f));
-    Port3dsSetCStickCameraSensitivity(500);
-    CHECK(Port3dsGetCStickCameraSensitivity() == PORT_3DS_CSTICK_SENS_MAX);
-    CHECK(FloatNear(Port3dsCStickCameraScale(), 2.0f));
+    Port3dsSetCameraSensitivity(10, 10);
+    CHECK(FloatNear(Port3dsCameraScaleY(), Port3dsCameraScaleForPercent(PORT_3DS_CSTICK_SENS_MIN)));
+    CHECK(FloatNear(Port3dsCameraScaleX(), 0.25f));
+    Port3dsSetCameraSensitivity(500, 500);
+    CHECK(FloatNear(Port3dsCameraScaleY(), Port3dsCameraScaleForPercent(PORT_3DS_CSTICK_SENS_MAX)));
+    CHECK(FloatNear(Port3dsCameraScaleX(), 2.0f));
+
+    Port3dsSetCameraSensitivity(50, 150);
+    CHECK(FloatNear(Port3dsCameraScaleX(), 0.5f) && FloatNear(Port3dsCameraScaleY(), 1.5f));
 
     // Confirm full-throw pad axes stay unclipped while camera rates scale cleanly.
     const int pcts[] = {25, 50, 100, 150, 200};
@@ -680,9 +683,9 @@ static void CheckCStickCameraSensitivity()
     const Port3dsCStickConfig padCStick = {PORT_3DS_CSTICK_SENS_DEFAULT, PORT_3DS_CSTICK_DEADZONE_DEFAULT};
     const float pedBaseBeta = 0.007f * 0.007f * 128.0f * 128.0f * ((70.0f / 80.0f) * 0.0714285746f);
     for (int i = 0; i < 5; i++) {
-        Port3dsSetCStickCameraSensitivity(pcts[i]);
-        CHECK(Port3dsGetCStickCameraSensitivity() == pcts[i]);
-        const float scale = Port3dsCStickCameraScale();
+        Port3dsSetCameraSensitivity(pcts[i], pcts[i]);
+        CHECK(FloatNear(Port3dsCameraScaleY(), Port3dsCameraScaleForPercent(pcts[i])));
+        const float scale = Port3dsCameraScaleX();
         CHECK(FloatNear(scale, expectedScales[i]));
 
         Port3dsMappedState mapped;
@@ -713,7 +716,7 @@ static void CheckCStickCameraSensitivity()
     }
 
     // Preserve radial deadzone and stick curves regardless of camera sensitivity.
-    Port3dsSetCStickCameraSensitivity(200);
+    Port3dsSetCameraSensitivity(200, 200);
     Port3dsMappedState dzIn;
     Port3dsInputState driftInput = {0, 0, 0, 23, 0};
     Port3dsMapInput(driftInput, &dzIn, NULL, &padCStick, NULL, PORT_3DS_STICK_CURVE_SMOOTH);
@@ -731,7 +734,7 @@ static void CheckCStickCameraSensitivity()
     Port3dsMapInput(midInput, &fineOut, NULL, &padCStick, NULL, PORT_3DS_STICK_CURVE_FINE);
     CHECK(fineOut.rightX > 0 && fineOut.rightX < smoothOut.rightX && smoothOut.rightX < linOut.rightX);
 
-    Port3dsSetCStickCameraSensitivity(25);
+    Port3dsSetCameraSensitivity(25, 25);
     Port3dsMapInput(midInput, &smoothLowSens, NULL, &padCStick, NULL, PORT_3DS_STICK_CURVE_SMOOTH);
     CHECK(smoothLowSens.rightX == smoothOut.rightX && smoothLowSens.rightY == smoothOut.rightY);
 
@@ -756,7 +759,7 @@ static void CheckCStickCameraSensitivity()
 
     // Keep expanded cap during post-release EMA decay so vertical look decelerates smoothly.
     const float baseSpeedCap = 0.1f;
-    const float scale200 = Port3dsCStickCameraScaleForPercent(200);
+    const float scale200 = Port3dsCameraScaleForPercent(200);
     const float expandedCap = Port3dsScaleCameraSpeedCap(baseSpeedCap, scale200);
     const float emaKeep = 0.76f;
     float alphaSpeed = 0.19f;
@@ -788,7 +791,7 @@ static void CheckCStickCameraSensitivity()
     decelerating = scale200 > 1.0f && (alphaSpeed > baseSpeedCap || alphaSpeed < -baseSpeedCap);
     CHECK(!decelerating);
 
-    Port3dsSetCStickCameraSensitivity(PORT_3DS_CSTICK_SENS_DEFAULT);
+    Port3dsSetCameraSensitivity(PORT_3DS_CSTICK_SENS_DEFAULT, PORT_3DS_CSTICK_SENS_DEFAULT);
 }
 
 static void CheckLowriderDpadHydraulics()
@@ -892,7 +895,7 @@ int main()
     CheckCStickAngleAndSign();
     CheckCStickSensitivity();
     CheckCStickMapInputAndSpecialStick();
-    CheckCStickCameraSensitivity();
+    CheckCameraSensitivity();
     CheckLowriderDpadHydraulics();
     return failures ? 1 : 0;
 }

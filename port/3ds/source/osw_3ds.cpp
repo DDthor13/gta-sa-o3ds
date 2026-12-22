@@ -17,6 +17,7 @@
 #include "../../linux/platform/pads.h"
 #include "build_id_3ds.h"
 #include "bottom_ui_3ds.h"
+#include "control_map_3ds.h"
 #include "controls_3ds.h"
 #include "counters_3ds.h"
 #include "diagnostics_3ds.h"
@@ -35,6 +36,7 @@
 #include "paths_3ds.h"
 #include "persistence_3ds.h"
 #include "playercache_3ds.h"
+#include "pool_ui_3ds.h"
 #include "progress_screen_3ds.h"
 #include "registry_3ds.h"
 #include "render_3ds.h"
@@ -118,6 +120,7 @@ bool resumedFromSuspend;
 Port3dsInputState nativeInput;
 // Filter state suppressing standalone Select while a chord is active.
 Port3dsChordState inputChordState = {};
+Port3dsRemapState inputRemapState = {};
 unsigned previousActions;
 // Lower-screen chord action bits held on the previous frame.
 unsigned previousScreenActions;
@@ -223,35 +226,39 @@ void InitialiseNativeControls()
     CCamera::m_bUseMouse3rdPerson = false;
 }
 
-// Display names for controls not bound as JOY buttons:
-// - stick actions map to pad directions and chords map to keyboard events
-struct NativeControlName
+// Game axis directions of stick actions, which have no JOY button.
+struct StickControl
 {
     e_ControllerAction action;
-    const char *name;
+    int axis;
+    // Right and down are the positive pad directions.
+    bool positive;
 };
 
-const NativeControlName nativeControlNames[] = {
-    {GO_FORWARD, "Circle Pad Up"},
-    {GO_BACK, "Circle Pad Down"},
-    {GO_LEFT, "Circle Pad Left"},
-    {GO_RIGHT, "Circle Pad Right"},
-    {VEHICLE_STEER_UP, "Circle Pad Up"},
-    {VEHICLE_STEER_DOWN, "Circle Pad Down"},
-    {VEHICLE_STEER_LEFT, "Circle Pad Left"},
-    {VEHICLE_STEER_RIGHT, "Circle Pad Right"},
-    {VEHICLE_TURRETLEFT, "C-Stick Left"},
-    {VEHICLE_TURRETRIGHT, "C-Stick Right"},
-    {VEHICLE_TURRETUP, "C-Stick Down"},
-    {VEHICLE_TURRETDOWN, "C-Stick Up"},
-    {PED_1RST_PERSON_LOOK_LEFT, "C-Stick Left"},
-    {PED_1RST_PERSON_LOOK_RIGHT, "C-Stick Right"},
-    {PED_1RST_PERSON_LOOK_UP, "C-Stick Down"},
-    {PED_1RST_PERSON_LOOK_DOWN, "C-Stick Up"},
-    {PED_WALK, "Select+D-Pad Up"},
-    {VEHICLE_RADIO_TRACK_SKIP, "Select+D-Pad Down"},
-    {VEHICLE_LOOKBEHIND, "ZL+ZR"},
+const StickControl stickControls[] = {
+    {GO_FORWARD, PORT3DS_AXIS_MOVE_Y, false},
+    {GO_BACK, PORT3DS_AXIS_MOVE_Y, true},
+    {GO_LEFT, PORT3DS_AXIS_MOVE_X, false},
+    {GO_RIGHT, PORT3DS_AXIS_MOVE_X, true},
+    {VEHICLE_STEER_UP, PORT3DS_AXIS_MOVE_Y, false},
+    {VEHICLE_STEER_DOWN, PORT3DS_AXIS_MOVE_Y, true},
+    {VEHICLE_STEER_LEFT, PORT3DS_AXIS_MOVE_X, false},
+    {VEHICLE_STEER_RIGHT, PORT3DS_AXIS_MOVE_X, true},
+    {VEHICLE_TURRETLEFT, PORT3DS_AXIS_CAMERA_X, false},
+    {VEHICLE_TURRETRIGHT, PORT3DS_AXIS_CAMERA_X, true},
+    {VEHICLE_TURRETUP, PORT3DS_AXIS_CAMERA_Y, true},
+    {VEHICLE_TURRETDOWN, PORT3DS_AXIS_CAMERA_Y, false},
+    {PED_1RST_PERSON_LOOK_LEFT, PORT3DS_AXIS_CAMERA_X, false},
+    {PED_1RST_PERSON_LOOK_RIGHT, PORT3DS_AXIS_CAMERA_X, true},
+    {PED_1RST_PERSON_LOOK_UP, PORT3DS_AXIS_CAMERA_Y, true},
+    {PED_1RST_PERSON_LOOK_DOWN, PORT3DS_AXIS_CAMERA_Y, false},
 };
+
+// Tuned percentage of the physical stick that drives a game axis.
+int AxisStickSensitivity(const Port3dsControlMap &map, int axis)
+{
+    return map.axes[axis] >= PORT3DS_SOURCE_CSTICK_X ? GetCStickSensitivity() : GetCirclePadSensitivity();
+}
 
 // Emit the startup timing table once sustained player control is reached.
 void StartupControlUpdate()
@@ -450,11 +457,23 @@ void PortThrownPedsUpdate()
 // Return the New 3DS control label for a controller action.
 const char *PortControlName(e_ControllerAction action, Int32 joyButton)
 {
+    const Port3dsControlMap &map = PortControlMap();
     if (joyButton != NO_JOYBUTTONS)
-        return Port3dsJoyButtonName(joyButton);
-    for (unsigned i = 0; i < sizeof(nativeControlNames) / sizeof(nativeControlNames[0]); i++)
-        if (nativeControlNames[i].action == action)
-            return nativeControlNames[i].name;
+        return Port3dsJoyButtonInputName(map, joyButton);
+    if (action == PED_WALK)
+        return Port3dsMapInputName(map.buttons[PORT3DS_MAP_SELECT_UP]);
+    if (action == VEHICLE_RADIO_TRACK_SKIP)
+        return Port3dsMapInputName(map.buttons[PORT3DS_MAP_SELECT_DOWN]);
+    if (action == VEHICLE_LOOKBEHIND) {
+        // Looking behind holds both side-look buttons at once.
+        static char pair[40];
+        snprintf(pair, sizeof(pair), "%s+%s", Port3dsMapInputName(map.buttons[PORT3DS_MAP_ZL]),
+                 Port3dsMapInputName(map.buttons[PORT3DS_MAP_ZR]));
+        return pair;
+    }
+    for (unsigned i = 0; i < sizeof(stickControls) / sizeof(stickControls[0]); i++)
+        if (stickControls[i].action == action)
+            return Port3dsAxisDirectionName(map, stickControls[i].axis, stickControls[i].positive);
     return NULL;
 }
 
@@ -811,12 +830,20 @@ void MessageLoop()
     static touchPosition lastTouch = {0, 0};
     static bool touchActive = false;
     static bool diagTouchPass = false;
-    const u32 touchKeysDown = hidKeysDown();
-    const u32 touchKeysHeld = hidKeysHeld();
-    const u32 touchKeysUp = hidKeysUp();
+    u32 touchKeysDown = hidKeysDown();
+    u32 touchKeysHeld = hidKeysHeld();
+    u32 touchKeysUp = hidKeysUp();
+    int scriptTouchX = 0;
+    int scriptTouchY = 0;
+    const bool scriptTouch = PortTestHarnessApplyTouch(&scriptTouchX, &scriptTouchY, KEY_TOUCH, &touchKeysDown,
+                                                       &touchKeysHeld, &touchKeysUp);
 
     if (touchKeysDown & KEY_TOUCH) {
         hidTouchRead(&lastTouch);
+        if (scriptTouch) {
+            lastTouch.px = (u16)scriptTouchX;
+            lastTouch.py = (u16)scriptTouchY;
+        }
         touchActive = true;
         if (PortBottomUiIsDiagActive()) {
             if ((gGameState == GS_PLAYING_GAME || gGameState == GS_FRONTEND) &&
@@ -833,6 +860,10 @@ void MessageLoop()
         }
     } else if ((touchKeysHeld & KEY_TOUCH) && touchActive) {
         hidTouchRead(&lastTouch);
+        if (scriptTouch) {
+            lastTouch.px = (u16)scriptTouchX;
+            lastTouch.py = (u16)scriptTouchY;
+        }
         if (!diagTouchPass)
             PortBottomUiTouchMove(lastTouch.px, lastTouch.py);
     }
@@ -872,8 +903,12 @@ int CapturePad(unsigned int padID)
     bool skipPress = false;
     PortTestHarnessApplyInput(&input, &skipPress);
     PortBottomUiMergeTouchSticks(&input.circleX, &input.circleY, &input.cStickX, &input.cStickY);
-    // Apply C-Stick sensitivity to camera rates while keeping pad axes full-range.
-    Port3dsSetCStickCameraSensitivity(GetCStickSensitivity());
+    // Menus and input scripts always use the default layout, so neither depends on stored bindings.
+    const bool defaultLayout = FrontEndMenuManager.m_field5c || PortTestHarnessDefaultLayout();
+    const Port3dsControlMap &controlMap = defaultLayout ? Port3dsDefaultControlMap() : PortControlMap();
+    // Apply stick sensitivity to camera rates while keeping camera axes full-range.
+    Port3dsSetCameraSensitivity(AxisStickSensitivity(controlMap, PORT3DS_AXIS_CAMERA_X),
+                                AxisStickSensitivity(controlMap, PORT3DS_AXIS_CAMERA_Y));
     Port3dsCStickConfig cstickCfg;
     cstickCfg.sensitivityPct = PORT_3DS_CSTICK_SENS_DEFAULT;
     cstickCfg.deadzonePct = GetCStickDeadzone();
@@ -884,8 +919,15 @@ int CapturePad(unsigned int padID)
     circleCfg.deadzonePct = PORT_3DS_CPAD_DEADZONE_DEFAULT;
     circleCfg.curveMode = FrontEndMenuManager.m_field5c ? PORT_3DS_STICK_CURVE_LINEAR : stickCurve;
     Port3dsMapInput(input, &mapped, &inputChordState, &cstickCfg, &circleCfg, stickCurve);
-    const bool lowriderDpadActive =
-        Port3dsApplyLowriderDpadHydraulics(&mapped, IsLowriderChallengeHydraulicsActive());
+    PortControlCaptureFeed(Port3dsHeldMapInputs(mapped), (input.buttons & PORT3DS_BUTTON_START) != 0);
+    Port3dsStickConfig cstickAxisCfg;
+    cstickAxisCfg.sensitivityPct = GetCStickSensitivity();
+    cstickAxisCfg.deadzonePct = cstickCfg.deadzonePct;
+    cstickAxisCfg.curveMode = stickCurve;
+    Port3dsRouteSticks(input, controlMap, circleCfg, cstickAxisCfg, &mapped);
+    // The physical D-Pad drives hydraulics, so buttons are remapped only afterwards.
+    Port3dsApplyLowriderDpadHydraulics(&mapped, IsLowriderChallengeHydraulicsActive());
+    Port3dsRemapButtons(controlMap, &inputRemapState, &mapped);
     SendNativeActions(mapped.actions);
     ScreenActions(mapped.actions);
 
@@ -922,45 +964,15 @@ int CapturePad(unsigned int padID)
     float padX2 = state.lZ * 0.0005f;
     float padY2 = state.lRz * 0.0005f;
 
-    if (padX1 != 0.0f) {
-        if (FrontEndMenuManager.m_PrefsJoyLeftXInvert)
-            padX1 = -padX1;
-        if (!FrontEndMenuManager.m_PrefsJoyLeftAxisInvert)
-            pPad->PCTempJoyState.LeftStickX = padX1 * PAD_STICK_RANGE;
-        else
-            pPad->PCTempJoyState.LeftStickY = padX1 * PAD_STICK_RANGE;
-    }
-    if (padY1 != 0.0f) {
-        if (FrontEndMenuManager.m_PrefsJoyLeftYInvert)
-            padY1 = -padY1;
-        if (!FrontEndMenuManager.m_PrefsJoyLeftAxisInvert)
-            pPad->PCTempJoyState.LeftStickY = padY1 * PAD_STICK_RANGE;
-        else
-            pPad->PCTempJoyState.LeftStickX = padY1 * PAD_STICK_RANGE;
-    }
-    if (lowriderDpadActive) {
-        if (padX2 != 0.0f)
-            pPad->PCTempJoyState.RightStickX = padX2 * PAD_STICK_RANGE;
-        if (padY2 != 0.0f)
-            pPad->PCTempJoyState.RightStickY = padY2 * PAD_STICK_RANGE;
-    } else {
-        if (padX2 != 0.0f) {
-            if (FrontEndMenuManager.m_PrefsJoyRightXInvert)
-                padX2 = -padX2;
-            if (!FrontEndMenuManager.m_PrefsJoyRightAxisInvert)
-                pPad->PCTempJoyState.RightStickX = padX2 * PAD_STICK_RANGE;
-            else
-                pPad->PCTempJoyState.RightStickY = padX2 * PAD_STICK_RANGE;
-        }
-        if (padY2 != 0.0f) {
-            if (FrontEndMenuManager.m_PrefsJoyRightYInvert)
-                padY2 = -padY2;
-            if (!FrontEndMenuManager.m_PrefsJoyRightAxisInvert)
-                pPad->PCTempJoyState.RightStickY = padY2 * PAD_STICK_RANGE;
-            else
-                pPad->PCTempJoyState.RightStickX = padY2 * PAD_STICK_RANGE;
-        }
-    }
+    if (padX1 != 0.0f)
+        pPad->PCTempJoyState.LeftStickX = padX1 * PAD_STICK_RANGE;
+    if (padY1 != 0.0f)
+        pPad->PCTempJoyState.LeftStickY = padY1 * PAD_STICK_RANGE;
+    if (padX2 != 0.0f)
+        pPad->PCTempJoyState.RightStickX = padX2 * PAD_STICK_RANGE;
+    if (padY2 != 0.0f)
+        pPad->PCTempJoyState.RightStickY = padY2 * PAD_STICK_RANGE;
+    PortPoolUiApplyPad(PortBottomUiIsPoolViewActive());
     return 0;
 }
 extern "C" void gtaTranslateShiftKey(RsKeyCodes *, int) {}
