@@ -12,6 +12,9 @@
 // and ColStore.cpp's, into 96553c-965550, #383), so PC's Pools.h or Collision.h reached both headers
 #include "../Core/Camera.h"
 #include "../Vehicles/handlingMgr.h"
+#ifdef PLATFORM_3DS
+#include "coll_select_3ds.h"
+#endif
 
 // Android's place (ColModel.cpp:10): CBox's and CSphere's implicit constructors come out here, at their first user,
 // as the original's two at 40f010 and 40f020 do, and the constructor waits (#3750, std)
@@ -90,6 +93,9 @@ void CCollisionData::RemoveCollisionVolumes()
 CCollisionData &CCollisionData::Copy(const CCollisionData &cCol)
 {
     uint32 i;
+#ifdef PLATFORM_3DS
+    PORT_COLL_SELECT_CHANGED(this);
+#endif
 
     if (cCol.m_nNoOfSpheres == 0)
     {
@@ -269,6 +275,9 @@ CCollisionData &CCollisionData::Copy(const CCollisionData &cCol)
 
 void CCollisionData::CalculateTrianglePlanes()
 {
+#ifdef PLATFORM_3DS
+    PORT_COLL_SELECT_CHANGED(this);
+#endif
     // room for the link pointer after the planes (SetLinkPtr)
     m_pTrianglePlaneArray = (CColTrianglePlane *)CMemoryMgr::Malloc(
         // the ports' (#4421): room for an 8-byte link pointer at an 8-byte boundary too
@@ -295,6 +304,9 @@ void CCollisionData::GetShadTrianglePoint(CVector &pt, int32 index) const
 
 void CCollisionData::RemoveTrianglePlanes()
 {
+#ifdef PLATFORM_3DS
+    PORT_COLL_SELECT_CHANGED(this);
+#endif
     if (m_pTrianglePlaneArray)
         CMemoryMgr::Free(m_pTrianglePlaneArray);
     m_pTrianglePlaneArray = NULL;

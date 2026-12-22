@@ -1,5 +1,8 @@
 #include "coll_split_3ds.h"
 
+#ifdef GTASA_3DS_COLL_SELECT_CHECK
+#include "coll_select_3ds.h"
+#endif
 #include "counters_3ds.h"
 #include "diagnostics_3ds.h"
 
@@ -319,5 +322,71 @@ void PortCollSplitWrite(const PortCollSplitTotals *totals, unsigned long long st
     }
     PortDiagReport(label ? "counters pairs snap" : "counters pairs", detail);
 }
+
+#ifdef GTASA_3DS_COLL_SELECT_CHECK
+namespace {
+
+struct SelectCheck {
+    // Selections by what the short list did
+    unsigned uses[PORT_COLL_SELECT_REUSE + 1];
+    // Triangles looked at by the full scan, by the same use
+    unsigned long long scanned[PORT_COLL_SELECT_REUSE + 1];
+    // Triangles looked at by the list
+    unsigned long long looked[PORT_COLL_SELECT_REUSE + 1];
+    unsigned picked;
+    unsigned differ;
+};
+
+// By kind of pair; the last holds the tests outside the passes
+SelectCheck selectCheck[PORT_COLL_PAIR_KINDS + 1];
+
+void SelectCheckLine(const char *label, const char *name, const SelectCheck &c)
+{
+    char detail[240];
+    snprintf(detail, sizeof(detail),
+             "label=%s %s compared=%u reused=%u/%llu/%llu filled=%u/%llu/%llu full=%u/%llu picked=%u different=%u",
+             label, name, c.uses[PORT_COLL_SELECT_REUSE] + c.uses[PORT_COLL_SELECT_FILL],
+             c.uses[PORT_COLL_SELECT_REUSE], c.scanned[PORT_COLL_SELECT_REUSE], c.looked[PORT_COLL_SELECT_REUSE],
+             c.uses[PORT_COLL_SELECT_FILL], c.scanned[PORT_COLL_SELECT_FILL], c.looked[PORT_COLL_SELECT_FILL],
+             c.uses[PORT_COLL_SELECT_SCAN], c.scanned[PORT_COLL_SELECT_SCAN], c.picked, c.differ);
+    PortDiagReport("coll select snap", detail);
+}
+
+}  // namespace
+
+void PortCollSelectCheckCount(PortCollSelectUse use, int scanned, int looked, int picked, bool differ)
+{
+    SelectCheck &c = selectCheck[portCollSplitActive && pair >= 0 ? pair : PORT_COLL_PAIR_KINDS];
+    c.uses[use]++;
+    c.scanned[use] += scanned;
+    c.looked[use] += looked;
+    // Of the compared selections only
+    if (use != PORT_COLL_SELECT_SCAN)
+        c.picked += picked;
+    c.differ += differ;
+}
+
+// One line in total and one per kind of pair, counted since the start of the run:
+// - reused and filled as selections/triangles of the full scan/triangles looked at
+// - full as selections and triangles without a list
+void PortCollSelectCheckWrite(const char *label)
+{
+    SelectCheck total;
+    memset(&total, 0, sizeof(total));
+    for (int i = 0; i <= PORT_COLL_PAIR_KINDS; i++) {
+        const SelectCheck &c = selectCheck[i];
+        for (int use = 0; use <= PORT_COLL_SELECT_REUSE; use++) {
+            total.uses[use] += c.uses[use];
+            total.scanned[use] += c.scanned[use];
+            total.looked[use] += c.looked[use];
+        }
+        total.picked += c.picked;
+        total.differ += c.differ;
+        if (c.uses[PORT_COLL_SELECT_REUSE] + c.uses[PORT_COLL_SELECT_FILL])
+            SelectCheckLine(label, i < PORT_COLL_PAIR_KINDS ? PAIR_NAMES[i] : "outside", c);
+    }
+    SelectCheckLine(label, "all", total);
+}
+#endif
 
 #endif
