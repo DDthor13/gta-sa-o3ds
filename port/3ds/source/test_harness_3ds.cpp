@@ -21,6 +21,9 @@
 #include "fs_objects_3ds.h"
 #include "frontend_3ds.h"
 #include "fx_fill_3ds.h"
+#ifdef GTASA_3DS_GARAGE_CHECK
+#include "garage_reach_3ds.h"
+#endif
 #include "grass_3ds.h"
 #include "gyro_3ds.h"
 #include "input_3ds.h"
@@ -4893,6 +4896,9 @@ void PortTestHarnessShutdown()
     TestInputSoundStop();
     TestInputLocalLightClear();
     TestLoadSaveVerify();
+#ifdef GTASA_3DS_GARAGE_CHECK
+    PortGarageCheckWrite("exit");
+#endif
 }
 
 bool PortTestSaveRefused(const char *action, int slot)
