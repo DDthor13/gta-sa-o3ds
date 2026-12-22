@@ -39,6 +39,9 @@ const long VERTEX_PATH_MAX = 200;
 // Maximum grass fade distance in metres.
 const long GRASS_REACH_MAX = 300;
 const long TEX_REFUSE_MAX_MS = 600000;
+// Highest slot of the game's mission offset table.
+const long MISSION_MAX = 199;
+const long HEALTH_MAX = 100;
 // Internal parser tag normalizing sweepz into PORT3DS_SCRIPT_SWEEP with guided height.
 const int PARSE_SWEEP_Z = -1;
 
@@ -89,6 +92,8 @@ const CommandName commandNames[] = {
     {"opaque_sort", PORT3DS_SCRIPT_OPAQUE_SORT}, {"early_depth", PORT3DS_SCRIPT_EARLY_DEPTH},
     {"bike", PORT3DS_SCRIPT_BIKE}, {"photo", PORT3DS_SCRIPT_PHOTO},
     {"firetest", PORT3DS_SCRIPT_FIRE_TEST},
+    {"mission", PORT3DS_SCRIPT_MISSION}, {"health", PORT3DS_SCRIPT_HEALTH},
+    {"molotov", PORT3DS_SCRIPT_MOLOTOV}, {"place", PORT3DS_SCRIPT_PLACE},
 };
 
 struct ButtonName
@@ -592,6 +597,27 @@ bool ParseCommand(int command, char **fields, int count, Port3dsScriptStep *step
         else if (strcasecmp(fields[0], "cjburn") == 0)
             value[0] = PORT3DS_FIRE_TEST_CJBURN;
         else
+            return false;
+        break;
+    case PORT3DS_SCRIPT_MISSION:
+        if (count != 1 || !ParseNumber(fields[0], 0, MISSION_MAX, &value[0]))
+            return false;
+        break;
+    case PORT3DS_SCRIPT_HEALTH:
+        if (count != 1 || !ParseNumber(fields[0], 0, HEALTH_MAX, &value[0]))
+            return false;
+        break;
+    case PORT3DS_SCRIPT_MOLOTOV:
+        if (count != 3 || !ParseNumber(fields[0], -MAP_MAX, MAP_MAX, &value[0]) ||
+            !ParseNumber(fields[1], -MAP_MAX, MAP_MAX, &value[1]) ||
+            !ParseNumber(fields[2], -HEIGHT_MAX, INTERIOR_HEIGHT_MAX, &value[2]))
+            return false;
+        break;
+    case PORT3DS_SCRIPT_PLACE:
+        if (count != 4 || !ParseNumber(fields[0], -MAP_MAX, MAP_MAX, &value[0]) ||
+            !ParseNumber(fields[1], -MAP_MAX, MAP_MAX, &value[1]) ||
+            !ParseNumber(fields[2], -HEADING_MAX, HEADING_MAX, &value[2]) ||
+            !ParseNumber(fields[3], -HEIGHT_MAX, INTERIOR_HEIGHT_MAX, &value[3]))
             return false;
         break;
     }

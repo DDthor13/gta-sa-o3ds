@@ -146,6 +146,14 @@ enum Port3dsScriptCommand
     PORT3DS_SCRIPT_PHOTO,
     // firetest <corridor|cjburn|clear>: manage fire visibility smoke and flame fixtures.
     PORT3DS_SCRIPT_FIRE_TEST,
+    // mission N: launch a main.scm mission by table index while no mission runs.
+    PORT3DS_SCRIPT_MISSION,
+    // health N: hold the player's health at N or above, 0 releases it.
+    PORT3DS_SCRIPT_HEALTH,
+    // molotov X Y Z: release a live molotov owned by the player at a point.
+    PORT3DS_SCRIPT_MOLOTOV,
+    // place X Y H Z: move the player within the current area without scene loading.
+    PORT3DS_SCRIPT_PLACE,
 };
 
 // Subcommands accepted by the firetest script command.
@@ -175,6 +183,10 @@ struct Port3dsScriptStep
     // wanted: LEVEL
     // helis: COUNT
     // fpslimit: FPS
+    // mission: N
+    // health: N
+    // molotov: X, Y, Z
+    // place: X, Y, H, Z
     int args[5];
     char label[PORT3DS_SCRIPT_LABEL];
 };
