@@ -895,6 +895,8 @@ extern bool vramTexEnabled;
 extern RasterData *vramListHead;
 extern RasterData *vramListTail;
 extern PortVramTexPendingRing vramPendingRing;
+extern PortVramTexBackoff vramPromoteBackoff;
+extern PortVramTexByteCount vramCameraCopyBytes;
 extern size_t vramGameTexBytes;
 extern unsigned vramGameTexCount;
 extern unsigned vramPromotedCount;
@@ -1093,6 +1095,22 @@ static inline bool CameraTexture(RwRaster *raster)
     while (raster && raster->parent && raster->parent != raster)
         raster = raster->parent;
     return raster && RwRasterGetType(raster) == rwRASTERTYPECAMERATEXTURE;
+}
+
+// Return true when a raster counts toward the VRAM camera copy byte total.
+static inline bool HoldsVramCameraCopy(const RasterData *data)
+{
+    return data->allocated && data->vram && !data->offscreenTarget &&
+           (data->cameraCopy ||
+            (data->ownerRaster && RwRasterGetType(data->ownerRaster) == rwRASTERTYPECAMERATEXTURE));
+}
+
+// Forget the VRAM camera copy byte total when this raster counts toward it.
+// - Call it before the raster stops counting, or after it starts.
+static inline void NoteVramCameraCopyChange(const RasterData *data)
+{
+    if (HoldsVramCameraCopy(data))
+        vramCameraCopyBytes.Forget();
 }
 
 // Position attribute (field 0) is always loaded from the vertex buffer

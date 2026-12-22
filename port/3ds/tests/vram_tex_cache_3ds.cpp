@@ -28,6 +28,7 @@ void CheckConstants()
     CHECK(PORT_VRAM_TEX_STALE_FRAMES == 600u);
     CHECK(PORT_VRAM_TEX_EVICT_PER_FRAME == 2u);
     CHECK(PORT_VRAM_TEX_PENDING_MAX == 16u);
+    CHECK(PORT_VRAM_TEX_BLOCKED_RETRY_FRAMES == 16u);
     CHECK(PORT_VRAM_BANK_A_BASE == 0x1F000000u);
     CHECK(PORT_VRAM_BANK_B_BASE == 0x1F300000u);
     CHECK(PORT_VRAM_BANK_BYTES == 3072u * 1024u);
@@ -279,6 +280,83 @@ void CheckBankContiguityAndEviction()
     CHECK(PortVramTexBankLruVictim(entries, banks, 4u, 1000u, PORT_VRAM_BANK_A, 950u) == -1);
 }
 
+void CheckBlockedPassBackoff()
+{
+    const uint32_t retry = PORT_VRAM_TEX_BLOCKED_RETRY_FRAMES;
+    PortVramTexBackoff backoff;
+    backoff.Clear();
+    CHECK(!backoff.blocked);
+    CHECK(backoff.Due(0u) && backoff.Due(1000u));
+
+    // A pass that refused candidates and changed nothing suspends the following passes.
+    backoff.NotePass(100u, 0u, 0u, 3u, false);
+    CHECK(backoff.blocked);
+    for (uint32_t frame = 101u; frame < 100u + retry; frame++)
+        CHECK(!backoff.Due(frame));
+    CHECK(backoff.Due(100u + retry));
+
+    // A promotion, an eviction or a failed placement keeps the pass running every frame.
+    backoff.NotePass(200u, 1u, 0u, 5u, false);
+    CHECK(!backoff.blocked && backoff.Due(201u));
+    backoff.NotePass(200u, 0u, 1u, 5u, false);
+    CHECK(!backoff.blocked && backoff.Due(201u));
+    backoff.NotePass(200u, 0u, 0u, 5u, true);
+    CHECK(!backoff.blocked && backoff.Due(201u));
+    // A pass that only dropped dead candidates learned nothing about room.
+    backoff.NotePass(200u, 0u, 0u, 0u, false);
+    CHECK(!backoff.blocked && backoff.Due(201u));
+
+    // A queue that stays blocked is inspected once per retry interval.
+    backoff.Clear();
+    uint32_t passes = 0u;
+    uint32_t lastPass = 0u;
+    uint32_t longestGap = 0u;
+    for (uint32_t frame = 1u; frame <= 600u; frame++) {
+        if (!backoff.Due(frame))
+            continue;
+        if (passes > 0u && frame - lastPass > longestGap)
+            longestGap = frame - lastPass;
+        lastPass = frame;
+        passes++;
+        backoff.NotePass(frame, 0u, 0u, 16u, false);
+    }
+    CHECK(passes == (600u + retry - 1u) / retry);
+    CHECK(longestGap == retry);
+
+    // Room found at a retry ends the suspension, so later passes run every frame again.
+    backoff.Clear();
+    backoff.NotePass(300u, 0u, 0u, 16u, false);
+    CHECK(!backoff.Due(300u + retry - 1u));
+    CHECK(backoff.Due(300u + retry));
+    backoff.NotePass(300u + retry, 4u, 2u, 0u, false);
+    CHECK(backoff.Due(300u + retry + 1u));
+
+    // Clearing the queue state reopens the pass at once.
+    backoff.NotePass(400u, 0u, 0u, 1u, false);
+    CHECK(!backoff.Due(401u));
+    backoff.Clear();
+    CHECK(backoff.Due(401u));
+
+    // The interval holds across a frame serial wraparound.
+    backoff.NotePass(0xfffffff8u, 0u, 0u, 1u, false);
+    CHECK(!backoff.Due(0xffffffffu));
+    CHECK(!backoff.Due(retry - 9u));
+    CHECK(backoff.Due(retry - 8u));
+}
+
+void CheckByteCount()
+{
+    PortVramTexByteCount count = {0u, false};
+    CHECK(!count.known);
+    count.Set(524288u);
+    CHECK(count.known && count.bytes == 524288u);
+    count.Forget();
+    CHECK(!count.known);
+    // A counted total of zero is known, so it needs no second count.
+    count.Set(0u);
+    CHECK(count.known && count.bytes == 0u);
+}
+
 }  // namespace
 
 int main()
@@ -289,6 +367,8 @@ int main()
     CheckDemoteAndLru();
     CheckPendingRing();
     CheckBankContiguityAndEviction();
+    CheckBlockedPassBackoff();
+    CheckByteCount();
     if (failures)
         fprintf(stderr, "%d failure(s)\n", failures);
     return failures ? 1 : 0;

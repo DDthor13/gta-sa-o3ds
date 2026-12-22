@@ -308,6 +308,22 @@ void BaseFrame(u64 base)
     PortCountersFrameEnd();
 }
 
+// Simulate one frame presented at 20 ms whose graphics queue runs 4 ms longer:
+// - the first command part is sent at 9 ms, or nothing before the present
+// - the present waits 1 ms for the latch, from 18 ms
+void IdleFrame(u64 base, bool part)
+{
+    tick = base;
+    PortCountersFrameStart();
+    tick = base + 1 * MS;
+    PortCountersFrameBegin(tick, tick, tick, 4.0f);
+    PortCountersParts(part ? 1 : 0, part ? 10 * MS : 0);
+    tick = base + 20 * MS;
+    PortCountersFramePresent(base + 18 * MS, tick, 0, 1 * MS);
+    tick = base + FRAME_MS * MS;
+    PortCountersFrameEnd();
+}
+
 // Advance simulated GSP performance counters over multiple frames:
 // - fill0, fill1, list, transfer us each frame
 void GpuFrames(u64 base, int frames, u32 fill0, u32 fill1, u32 list, u32 xfer)
@@ -480,7 +496,7 @@ int main()
     CHECK(strstr(renderReport, " ents=1/0/1/3 skins=1") != NULL);
     // Without a base stage the frame stages and the waits stay empty
     CHECK(strcmp(frameReport, "n=10 begin=0 vramtex=0 rtshadow=0 setup=0 skinq=0 tail=0 bottom=0 vram=0/0/0 "
-                              "promoted=0 evicted=0 redraws=0 wait=0/0") == 0);
+                              "promoted=0 evicted=0 redraws=0 wait=0/0 gpuidle=0") == 0);
 
     // Verify a frame opened inside a base stage charges it until the base changes
     base += 10 * FRAME_MS * MS;
@@ -491,13 +507,30 @@ int main()
     CHECK(strstr(renderReport, "n=10 render=14000 sum=12000 other=2000 sky=1000 lists=0 ") == renderReport);
     // Walks per frame and rasters per walk; the wait stays inside its stage
     CHECK(strcmp(frameReport, "n=10 begin=2000 vramtex=3000 rtshadow=2000 setup=2000 skinq=0 tail=0 bottom=2000 "
-                              "vram=16/2/400 promoted=10 evicted=20 redraws=10 wait=1000/10 wait.begin=1000/10") == 0);
+                              "vram=16/2/400 promoted=10 evicted=20 redraws=10 wait=1000/10 gpuidle=0 "
+                              "wait.begin=1000/10") == 0);
     // The base ends with its frame: the next frames open in other again
     base += 10 * FRAME_MS * MS;
     for (int i = 0; i < 10; i++)
         RenderFrame(base + (u64)i * FRAME_MS * MS);
     CHECK(strstr(renderReport, "n=10 render=19000 sum=15000 other=4000 sky=2000 ") == renderReport);
     CHECK(strstr(frameReport, "n=10 begin=0 vramtex=0 rtshadow=0 setup=0 ") == frameReport);
+
+    // The queue empties at 24 ms and the next part follows at 9 ms
+    base += 10 * FRAME_MS * MS;
+    for (int i = 0; i < 10; i++)
+        IdleFrame(base + (u64)i * FRAME_MS * MS, true);
+    CHECK(strstr(frameReport, " wait=0/0 gpuidle=986000") != NULL);
+    // Without an early part the idle time runs to the latched present at 19 ms
+    base += 10 * FRAME_MS * MS;
+    for (int i = 0; i < 10; i++)
+        IdleFrame(base + (u64)i * FRAME_MS * MS, false);
+    CHECK(strstr(frameReport, " wait=0/0 gpuidle=996000") != NULL);
+    // A frame without a measured queue tail adds no idle time
+    base += 10 * FRAME_MS * MS;
+    for (int i = 0; i < 10; i++)
+        RenderFrame(base + (u64)i * FRAME_MS * MS);
+    CHECK(strstr(frameReport, " wait=0/0 gpuidle=0") != NULL);
 
 #ifdef GTASA_3DS_COLL_PARTS
     // Verify collision query durations fold back into parent update stages
