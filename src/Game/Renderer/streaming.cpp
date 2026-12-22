@@ -139,6 +139,7 @@ void EmptyStreamingFunction3() // real name unknown: an empty function nothing c
 #include "geocache_3ds.h"
 #include "memory_3ds.h"
 #include "heap_rescue_3ds.h"
+#include "population_tally_3ds.h"
 #include "stream_counters_3ds.h"
 #include "stream_purge_3ds.h"
 #include "stream_tuning_3ds.h"
@@ -1178,9 +1179,11 @@ void CStreaming::Update()
     }
     GuardHeapHeadroom();
     PortCdStreamSetHighPressure(ms_numModelsRequested > PORT_STREAM_HIGH_PRESSURE_REQUESTS);
+    PORT_POPULATION_MARK(PORT_POPULATION_CONVERT);
 #endif
     LoadRequestedModels();
 #ifdef PLATFORM_3DS
+    PORT_POPULATION_MARK(PORT_POPULATION_CONVERTED);
     PortCdStreamSetHighPressure(ms_numModelsRequested > PORT_STREAM_HIGH_PRESSURE_REQUESTS);
 #ifdef GTASA_3DS_COUNTERS
     ReportQueue(ms_pStartRequestedList, ms_pEndRequestedList, ms_numModelsRequested);

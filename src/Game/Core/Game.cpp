@@ -30,6 +30,7 @@
 #include "../Control/replay.h"
 #ifdef PLATFORM_3DS
 #include "cutscene_pause_3ds.h"
+#include "population_tally_3ds.h"
 #include "update_stage_3ds.h"
 #else
 #define PORT_UPDATE(stage, statement) statement
@@ -39,6 +40,7 @@
 #define PORT_UPDATE_BEGIN(name, stage)
 #define PORT_UPDATE_END(name)
 #define PORT_UPDATE_PART_ADD(count, amount)
+#define PORT_POPULATION_MARK(mark)
 #endif
 #include "../Control/entryexits.h"
 #include "../SaveLoad/GenericGameStorage.h"
@@ -589,12 +591,21 @@ void CGame::Process()
 
     g_LoadMonitor.BeginFrame();
 
-    millisecondTimer = CTimer::GetCurrentTimeInMilleseconds();
 #ifdef PLATFORM_3DS
+    PORT_POPULATION_MARK(PORT_POPULATION_LOAD);
     PORT_UPDATE(PORT_UPDATE_OTHER_RADAR, CRadar::PortUpdateRadarTileStreaming());
-#endif
+    PORT_POPULATION_MARK(PORT_POPULATION_STREAM);
     PORT_UPDATE(PORT_UPDATE_STREAM, CStreaming::Update());
+    PORT_POPULATION_MARK(PORT_POPULATION_LOADED);
+    // A PC frame adds no pedestrians or cars after a slow disc read.
+    // Model conversion and the slower processor would reach that limit without any slow read.
+    // Every frame therefore counts as one of a PC that is not busy.
+    millisecondTimer = 0;
+#else
+    millisecondTimer = CTimer::GetCurrentTimeInMilleseconds();
+    CStreaming::Update();
     millisecondTimer = CTimer::GetCurrentTimeInMilleseconds() - millisecondTimer;
+#endif
 
     PORT_UPDATE_BEGIN(menu, PORT_UPDATE_OTHER_MENU);
     CCutsceneMgr::Update();
@@ -663,11 +674,18 @@ void CGame::Process()
 
         PORT_UPDATE(PORT_UPDATE_EFFECTS, gFireManager.Update());
 
+        PORT_POPULATION_MARK(PORT_POPULATION_FRAME);
         if (millisecondTimer < GAME_STREAMING_BUSY_TIME)
         {
-            millisecondTimer = CTimer::GetCurrentTimeInMilleseconds();
+            PORT_POPULATION_MARK(PORT_POPULATION_PEDS);
+#ifdef PLATFORM_3DS
             PORT_UPDATE(PORT_UPDATE_POPULATION, CPopulation::Update(true));
+#else
+            millisecondTimer = CTimer::GetCurrentTimeInMilleseconds();
+            CPopulation::Update(true);
             millisecondTimer = CTimer::GetCurrentTimeInMilleseconds() - millisecondTimer;
+#endif
+            PORT_POPULATION_MARK(PORT_POPULATION_PEDS_DONE);
         }
         else
         {
@@ -775,7 +793,11 @@ void CGame::Process()
         if (CReplay::Mode != REPLAY_MODE_PLAYBACK)
         {
             if (millisecondTimer < GAME_STREAMING_BUSY_TIME)
+            {
+                PORT_POPULATION_MARK(PORT_POPULATION_CARS);
                 PORT_UPDATE(PORT_UPDATE_CARS, CCarCtrl::GenerateRandomCars());
+                PORT_POPULATION_MARK(PORT_POPULATION_CARS_DONE);
+            }
 
             PORT_UPDATE(PORT_UPDATE_OTHER_ROADBLOCKS, CRoadBlocks::GenerateRoadBlocks());
             PORT_UPDATE(PORT_UPDATE_CARS, CCarCtrl::RemoveDistantCars());

@@ -23,6 +23,7 @@
 #endif
 #include "fx_fill_3ds.h"
 #include "memory_3ds.h"
+#include "population_tally_3ds.h"
 #include "render_stage_3ds.h"
 #include "startup_3ds.h"
 #include "stream_counters_3ds.h"
@@ -2962,6 +2963,11 @@ void PortUpdateAdd(int count, unsigned amount)
 {
     if (sample.start && !sample.began)
         sample.totals.updateCounts[count] += amount;
+}
+
+unsigned PortUpdateCounted(int count)
+{
+    return snapped.updateCounts[count] + sample.totals.updateCounts[count];
 }
 
 #ifdef GTASA_3DS_UPDATE_PARTS

@@ -36,6 +36,7 @@
 #include "memory_3ds.h"
 #include "paths_3ds.h"
 #include "paths_public_3ds.h"
+#include "population_tally_3ds.h"
 #include "render_3ds.h"
 #include "repeatable_3ds.h"
 #include "shot_writer_3ds.h"
@@ -45,6 +46,7 @@
 #include "sweep_ground_3ds.h"
 #include "test_harness_3ds.h"
 #include "texcache_reader_3ds.h"
+#include "update_stage_3ds.h"
 #include "vehicle_batch_3ds.h"
 #include "vehicle_lod_3ds.h"
 #include "vertex_path_3ds.h"
@@ -2917,9 +2919,74 @@ void TestInputSnapPursuit(const char *label)
     PortDiagEvent("test input: pursuit", detail);
 }
 
+// Total and longest time of one part of the frame, in microseconds.
+struct TestTimeSpan {
+    u64 total;
+    unsigned most;
+
+    void Add(unsigned us)
+    {
+        total += us;
+        if (us > most)
+            most = us;
+    }
+};
+
+// Loading time and population calls of the unpaused frames since the last snap.
+struct TestPopulation {
+    unsigned frames, pedCalls, carCalls;
+    // Frames that reach the PC's limit by loading, then also by the pedestrian call
+    unsigned busy, busyCars;
+    // Frames that reach it without conversions and radar tiles
+    unsigned busyRest;
+    // Most frames in a row that reach it by loading
+    unsigned busyRun, busyLongest;
+    // Made by the two calls
+    unsigned pedsMade, carsMade;
+    // Highest number of pool slots in use
+    int pedSlots, vehicleSlots;
+    TestTimeSpan radar, convert, rest, pedCall, carCall;
+    // Both calls together in the frames counted by busyCars
+    TestTimeSpan busyCalls;
+};
+TestPopulation testPopulation;
+// Start of the running part, in microseconds and on the game's millisecond clock
+unsigned testPopulationUs, testPopulationMs;
+unsigned testPopulationRadarUs, testPopulationConvertUs, testPopulationRestUs, testPopulationStreamUs;
+unsigned testPopulationPedCallUs, testPopulationCount;
+bool testPopulationBusy, testPopulationBusyCars;
+
+// Log how often a part of the run made pedestrians and cars, then start the next part.
+void TestInputSnapPopulation(const char *label)
+{
+    const TestPopulation &p = testPopulation;
+    if (strcmp(label, "-") != 0 && p.frames) {
+        char detail[256];
+        snprintf(detail, sizeof(detail),
+                 "%s frames=%u noPeds=%u noCars=%u busy=%u/%u/%u run=%u peds=%u-%u call=%u vehicles=%u-%u call=%u "
+                 "slots=%d/%d",
+                 label, p.frames, p.frames - p.pedCalls, p.frames - p.carCalls, p.busy, p.busyCars, p.busyRest,
+                 p.busyLongest, PortUpdateCounted(PORT_UPDATE_COUNT_PED_CREATED),
+                 PortUpdateCounted(PORT_UPDATE_COUNT_PED_REMOVED), p.pedsMade,
+                 PortUpdateCounted(PORT_UPDATE_COUNT_VEH_CREATED), PortUpdateCounted(PORT_UPDATE_COUNT_VEH_REMOVED),
+                 p.carsMade, p.pedSlots, p.vehicleSlots);
+        PortDiagEvent("test input: population", detail);
+        // Average and longest time of each part, busyCalls over its own frames
+        snprintf(detail, sizeof(detail),
+                 "%s us radar=%u/%u convert=%u/%u rest=%u/%u pedCall=%u/%u carCall=%u/%u busyCalls=%u/%u", label,
+                 (unsigned)(p.radar.total / p.frames), p.radar.most, (unsigned)(p.convert.total / p.frames),
+                 p.convert.most, (unsigned)(p.rest.total / p.frames), p.rest.most,
+                 (unsigned)(p.pedCall.total / p.frames), p.pedCall.most, (unsigned)(p.carCall.total / p.frames),
+                 p.carCall.most, p.busyCars ? (unsigned)(p.busyCalls.total / p.busyCars) : 0, p.busyCalls.most);
+        PortDiagEvent("test input: population", detail);
+    }
+    memset(&testPopulation, 0, sizeof(testPopulation));
+}
+
 // Record frame counters and linear heap memory for a labeled snap.
 void TestInputSnapCounters(const Port3dsScriptStep &step)
 {
+    TestInputSnapPopulation(step.label);
     PortCountersSnap(step.label);
     // Snapshot linear heap usage only when the snap carries a label.
     if (strcmp(step.label, "-") != 0) {
@@ -5776,6 +5843,75 @@ void PortTestTrafficUpdate()
         CPopulation::PedDensityMultiplier = 0.0f;
         CCarCtrl::CarDensityMultiplier = 0.0f;
     }
+}
+
+// Time loading and the two population calls, and count what the calls make.
+void PortTestPopulationMark(int mark)
+{
+    TestPopulation &p = testPopulation;
+    const unsigned now = PortStreamUs();
+    const unsigned part = now - testPopulationUs;
+    switch (mark) {
+    case PORT_POPULATION_LOAD:
+        testPopulationMs = CTimer::GetCurrentTimeInMilleseconds();
+        testPopulationConvertUs = 0;
+        break;
+    case PORT_POPULATION_STREAM:
+        testPopulationRadarUs = part;
+        testPopulationStreamUs = now;
+        break;
+    case PORT_POPULATION_CONVERTED:
+        testPopulationConvertUs = part;
+        break;
+    case PORT_POPULATION_LOADED:
+        testPopulationRestUs = now - testPopulationStreamUs - testPopulationConvertUs;
+        testPopulationBusy = CTimer::GetCurrentTimeInMilleseconds() - testPopulationMs >= GAME_STREAMING_BUSY_TIME;
+        break;
+    case PORT_POPULATION_FRAME: {
+        p.frames++;
+        p.busy += testPopulationBusy;
+        p.busyCars += testPopulationBusy;
+        testPopulationBusyCars = testPopulationBusy;
+        testPopulationPedCallUs = 0;
+        p.busyRest += testPopulationRestUs >= GAME_STREAMING_BUSY_TIME * 1000;
+        p.busyRun = testPopulationBusy ? p.busyRun + 1 : 0;
+        p.busyLongest = MAX(p.busyLongest, p.busyRun);
+        p.radar.Add(testPopulationRadarUs);
+        p.convert.Add(testPopulationConvertUs);
+        p.rest.Add(testPopulationRestUs);
+        CPedPool &peds = CPools::GetPedPool();
+        CVehiclePool &vehicles = CPools::GetVehiclePool();
+        p.pedSlots = MAX(p.pedSlots, peds.GetSize() - peds.GetNoOfFreeSpaces());
+        p.vehicleSlots = MAX(p.vehicleSlots, vehicles.GetSize() - vehicles.GetNoOfFreeSpaces());
+        break;
+    }
+    case PORT_POPULATION_PEDS:
+        p.pedCalls++;
+        testPopulationMs = CTimer::GetCurrentTimeInMilleseconds();
+        testPopulationCount = PortUpdateCounted(PORT_UPDATE_COUNT_PED_CREATED);
+        break;
+    case PORT_POPULATION_PEDS_DONE:
+        p.pedCall.Add(part);
+        p.pedsMade += PortUpdateCounted(PORT_UPDATE_COUNT_PED_CREATED) - testPopulationCount;
+        testPopulationPedCallUs = part;
+        if (!testPopulationBusyCars &&
+            CTimer::GetCurrentTimeInMilleseconds() - testPopulationMs >= GAME_STREAMING_BUSY_TIME) {
+            testPopulationBusyCars = true;
+            p.busyCars++;
+        }
+        break;
+    case PORT_POPULATION_CARS:
+        p.carCalls++;
+        testPopulationCount = PortUpdateCounted(PORT_UPDATE_COUNT_VEH_CREATED);
+        break;
+    case PORT_POPULATION_CARS_DONE:
+        p.carCall.Add(part);
+        if (testPopulationBusyCars)
+            p.busyCalls.Add(testPopulationPedCallUs + part);
+        p.carsMade += PortUpdateCounted(PORT_UPDATE_COUNT_VEH_CREATED) - testPopulationCount;
+        break;
+    }
+    testPopulationUs = PortStreamUs();
 }
 
 // True while a script keeps the parked car generators from making cars.
