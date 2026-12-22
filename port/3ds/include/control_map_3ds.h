@@ -115,15 +115,17 @@ const char *Port3dsAxisDirectionName(const Port3dsControlMap &map, int axis, boo
 // Bit mask of remappable inputs held in a state that is not remapped yet.
 unsigned Port3dsHeldMapInputs(const Port3dsMappedState &state);
 
-// Holds back inputs whose function changed while they were down until release.
+// Holds back inputs down when their function changed or the menu closed, until release.
 struct Port3dsRemapState
 {
     bool started;
+    bool inMenu;
     unsigned char buttons[PORT3DS_MAP_INPUTS];
     unsigned suppressed;
 };
 
-void Port3dsRemapButtons(const Port3dsControlMap &map, Port3dsRemapState *remap, Port3dsMappedState *state);
+void Port3dsRemapButtons(const Port3dsControlMap &map, bool inMenu, Port3dsRemapState *remap,
+                         Port3dsMappedState *state);
 
 enum Port3dsCaptureResult
 {

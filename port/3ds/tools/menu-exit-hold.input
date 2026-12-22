@@ -1,0 +1,37 @@
+# Test input script: a button held while the pause menu closes stays out of play.
+# Use: emulator-run.py --until-control --hold 120 --hold-until "clean exit"
+#      --capture-on 'test input: snap: \S+ ' --input-script FILE
+# locktest hands over a pistol and is cleared before it holds the aim button.
+# Log: the "test input: weapon" line of each snap shows the ammunition and the menu state.
+# Only the two snaps named fire may show less ammunition than the snap before them.
+0      name menuout
+10     time 12:00
+20     weather 1
+30     traffic 0
+40     top2d 0
+50     warp 2490 -1668 0 13
+2500   locktest 0
+2700   locktest clear
+4500   snap gun
+5500   START            # open the pause menu
+5650   -
+8000   snap menu
+8500   B                # resume, B still down as play returns
+8800   -
+10800  snap resume.b
+12000  B                # the same press in play does fire
+12300  -
+13800  snap fire.b
+15000  START
+15150  -
+17500  START            # resume with Start
+17650  -
+18150  B                # first pressed after the menu closed
+18450  -
+20000  snap fire.start
+21000  START
+21150  -
+23500  A                # the Resume row
+23800  -
+25800  snap resume.a
+26800  quit

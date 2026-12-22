@@ -2740,6 +2740,20 @@ void TestInputSnapFires(const Port3dsScriptStep &step)
     PortDiagEvent("test input: fires", detail);
 }
 
+// Log the player's held weapon and its ammunition at a labeled snap.
+void TestInputSnapWeapon(const char *label)
+{
+    CPlayerPed *ped = FindPlayerPed();
+    if (!ped)
+        return;
+    CWeapon *weapon = ped->GetWeapon();
+    char detail[96];
+    snprintf(detail, sizeof(detail), "%s type=%d state=%d clip=%d total=%d menu=%d", label, (int)weapon->GetWeaponType(),
+             (int)weapon->GetWeaponState(), weapon->GetWeaponAmmoInClip(), weapon->GetWeaponAmmoTotal(),
+             FrontEndMenuManager.m_field5c ? 1 : 0);
+    PortDiagEvent("test input: weapon", detail);
+}
+
 // Log what the game has sent after the player, as a labeled snap finds it:
 // - the wanted stars, police and news helicopters not brought down, and roadblocks met so far
 // - the health of the player's vehicle
@@ -2780,6 +2794,7 @@ void TestInputSnapCounters(const Port3dsScriptStep &step)
     if (strcmp(step.label, "-") != 0) {
         PortRenderLinearSnap(step.label);
         TestInputSnapFires(step);
+        TestInputSnapWeapon(step.label);
         if (testRoadBlockWatch)
             TestInputSnapPursuit(step.label);
     }

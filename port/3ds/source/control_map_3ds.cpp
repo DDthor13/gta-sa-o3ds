@@ -261,7 +261,8 @@ unsigned Port3dsHeldMapInputs(const Port3dsMappedState &state)
     return held;
 }
 
-void Port3dsRemapButtons(const Port3dsControlMap &map, Port3dsRemapState *remap, Port3dsMappedState *state)
+void Port3dsRemapButtons(const Port3dsControlMap &map, bool inMenu, Port3dsRemapState *remap,
+                         Port3dsMappedState *state)
 {
     unsigned held = Port3dsHeldMapInputs(*state);
     if (!remap->started) {
@@ -274,6 +275,10 @@ void Port3dsRemapButtons(const Port3dsControlMap &map, Port3dsRemapState *remap,
                 remap->suppressed |= held & (1u << map.buttons[i]);
         memcpy(remap->buttons, map.buttons, sizeof(remap->buttons));
     }
+    // The button that closed the menu is still down on the first frame of play.
+    if (remap->inMenu && !inMenu)
+        remap->suppressed |= held;
+    remap->inMenu = inMenu;
     remap->suppressed &= held;
     held &= ~remap->suppressed;
 

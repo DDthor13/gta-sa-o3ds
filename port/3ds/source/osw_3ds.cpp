@@ -923,7 +923,7 @@ int CapturePad(unsigned int padID)
     Port3dsRouteSticks(input, controlMap, circleCfg, cstickAxisCfg, &mapped);
     // The physical D-Pad drives hydraulics, so buttons are remapped only afterwards.
     Port3dsApplyLowriderDpadHydraulics(&mapped, IsLowriderChallengeHydraulicsActive());
-    Port3dsRemapButtons(controlMap, &inputRemapState, &mapped);
+    Port3dsRemapButtons(controlMap, FrontEndMenuManager.m_field5c, &inputRemapState, &mapped);
     SendNativeActions(mapped.actions);
     ScreenActions(mapped.actions);
 
