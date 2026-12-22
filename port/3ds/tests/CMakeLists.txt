@@ -118,6 +118,13 @@ target_compile_definitions(frame_split_3ds_test PRIVATE GTASA_3DS_COUNTERS=1 GTA
 target_include_directories(frame_split_3ds_test PRIVATE stubs ../include ../source)
 add_test(NAME frame_split_3ds COMMAND frame_split_3ds_test)
 
+# Check the sync of single frame paths against the whole hierarchy's
+add_executable(frame_path_3ds_test frame_path_3ds.cpp ../../../src/RenderWare/src/basync.c)
+target_compile_features(frame_path_3ds_test PRIVATE cxx_std_98)
+target_compile_definitions(frame_path_3ds_test PRIVATE PLATFORM_3DS __int64=long\ long)
+target_include_directories(frame_path_3ds_test PRIVATE ../include ../../../src/RenderWare/include)
+add_test(NAME frame_path_3ds COMMAND frame_path_3ds_test)
+
 # Run counter stage checks with collision parts and world query split
 add_executable(counters_coll_3ds_test
   counters_stage_3ds.cpp ../source/counters_3ds.cpp ../source/coll_split_3ds.cpp ../source/frame_split_3ds.cpp

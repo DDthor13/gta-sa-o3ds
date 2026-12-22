@@ -69,6 +69,9 @@
 #include "update_stage_3ds.h"
 // Needed for RpClump hierarchy helpers used by PortSyncPedRoots.
 #include "../RwStuff/handy.h"
+#ifdef GTASA_3DS_PED_ROOT_CHECK
+#include "../RwStuff/NodeNamePlugin.h"
+#endif
 
 // Stage of an entity's control code
 static int ControlStage(CEntity *pEntity)
@@ -2640,8 +2643,126 @@ void CWorld::ProcessPedsAfterPreRender()
 }
 
 #ifdef PLATFORM_3DS
-// Sync dirty ped roots and shallow atomics directly, skipping empty bone-frame traversals:
+#ifdef GTASA_3DS_PED_ROOT_CHECK
+// Room for one pedestrian's hierarchy
+static const int32 PORT_PED_CHECK_FRAMES = 96;
+
+struct PortKeptFrame
+{
+    RwFrame *pFrame;
+    RwMatrix ltm;
+    RwUInt8 flags;
+};
+
+static PortKeptFrame aPortKeptFrames[PORT_PED_CHECK_FRAMES];
+
+// Returns the number of frames in the hierarchy, and keeps those that fit
+static int32 PortKeepFrames(RwFrame *pFrame, int32 count)
+{
+    if (count < PORT_PED_CHECK_FRAMES)
+    {
+        aPortKeptFrames[count].pFrame = pFrame;
+        aPortKeptFrames[count].ltm = pFrame->ltm;
+        aPortKeptFrames[count].flags = rwObjectGetPrivateFlags(pFrame);
+    }
+    count++;
+    for (RwFrame *pChild = pFrame->child; pChild; pChild = pChild->next)
+        count = PortKeepFrames(pChild, count);
+    return count;
+}
+
+static void PortMatrixValues(const RwMatrix &matrix, float *aValues)
+{
+    const RwV3d aRows[4] = {matrix.right, matrix.up, matrix.at, matrix.pos};
+    memcpy(aValues, aRows, sizeof(aRows));
+}
+
+static int32 PortFrameDepth(RwFrame *pFrame)
+{
+    int32 depth = 0;
+    while ((pFrame = RwFrameGetParent(pFrame)) != NULL)
+        depth++;
+    return depth;
+}
+
+// Logs once per model where its atomics and its animation hierarchy hang
+static void PortLogPedLayout(CPed *pPed, RpClump *pClump, RpHAnimHierarchy *pHierarchy, int32 frames)
+{
+    static uint8 aSeen[1024 / 8];
+    const uint32 model = pPed->GetModelIndex();
+    if (model >= 1024 || (aSeen[model / 8] & (1 << (model % 8))))
+        return;
+    aSeen[model / 8] |= 1 << (model % 8);
+    char detail[240];
+    int used = snprintf(detail, sizeof(detail), "model=%u frames=%d hierarchy=%d:%s", (unsigned)model, (int)frames,
+                        (int)PortFrameDepth(pHierarchy->parentFrame), GetFrameNodeName(pHierarchy->parentFrame));
+    RwLLLink *atomicEnd = rwLinkListGetTerminator(&pClump->atomicList);
+    for (RwLLLink *atomicCur = rwLinkListGetFirstLLLink(&pClump->atomicList);
+         atomicCur != atomicEnd && used > 0 && (size_t)used < sizeof(detail); atomicCur = rwLLLinkGetNext(atomicCur))
+    {
+        RwFrame *pFrame = RpAtomicGetFrame(rwLLLinkGetData(atomicCur, RpAtomic, inClumpLink));
+        used += snprintf(detail + used, sizeof(detail) - used, " atomic=%d:%s", (int)PortFrameDepth(pFrame),
+                         GetFrameNodeName(pFrame));
+    }
+    PortPedRootCheckLayout(detail);
+}
+
+// Compares the synced hierarchy with one rebuilt whole, then puts it back:
+// - read afterwards are the root, frames holding objects and the hierarchy's parent
+// - other frames that differ are marked, and RwFrameGetLTM counts reads of them
+static void PortCheckPedRoot(CPed *pPed, RpClump *pClump, RwFrame *pRoot, RpHAnimHierarchy *pHierarchy)
+{
+    const int32 frames = PortKeepFrames(pRoot, 0);
+    PortLogPedLayout(pPed, pClump, pHierarchy, frames);
+    portPedRootCheck.peds++;
+    portPedRootCheck.inVehicle += pPed->m_nPedFlags.bInVehicle;
+    if (frames > PORT_PED_CHECK_FRAMES)
+    {
+        portPedRootCheck.skipped++;
+        return;
+    }
+    rwObjectSetPrivateFlags(pRoot, rwObjectGetPrivateFlags(pRoot) | rwFRAMEPRIVATEHIERARCHYSYNCLTM |
+                                       rwFRAMEPRIVATESUBTREESYNCLTM);
+    _rwFrameSyncHierarchyLTM(pRoot);
+    for (int32 i = 0; i < frames; i++)
+    {
+        PortKeptFrame &kept = aPortKeptFrames[i];
+        RwFrame *pFrame = kept.pFrame;
+        float aGot[12], aFull[12];
+        PortMatrixValues(kept.ltm, aGot);
+        PortMatrixValues(pFrame->ltm, aFull);
+        const bool bSame =
+            !memcmp(aGot, aFull, sizeof(aGot)) && rwMatrixGetFlags(&kept.ltm) == rwMatrixGetFlags(&pFrame->ltm);
+        kept.flags &= ~PORT_PED_ROOT_CHECK_STALE;
+        if (pFrame == pRoot || !rwLinkListEmpty(&pFrame->objectList) ||
+            pFrame == RwFrameGetParent(pHierarchy->parentFrame))
+        {
+            portPedRootCheck.matrices++;
+            if (!bSame)
+                PortPedRootCheckDifferent(pPed->GetModelIndex(), GetFrameNodeName(pFrame), aGot, aFull);
+        }
+        else if (!bSame)
+        {
+            portPedRootCheck.stale++;
+            kept.flags |= PORT_PED_ROOT_CHECK_STALE;
+        }
+        RwLLLink *objEnd = rwLinkListGetTerminator(&pFrame->objectList);
+        for (RwLLLink *objCur = rwLinkListGetFirstLLLink(&pFrame->objectList); pFrame != pRoot && objCur != objEnd;
+             objCur = rwLLLinkGetNext(objCur))
+        {
+            RwObjectHasFrame *pObj = rwLLLinkGetData(objCur, RwObjectHasFrame, lFrame);
+            if (RwObjectGetType(pObj) != rpATOMIC || RpAtomicGetClump((RpAtomic *)pObj) != pClump)
+                portPedRootCheck.objects++;
+        }
+        pFrame->ltm = kept.ltm;
+        rwObjectSetPrivateFlags(pFrame, kept.flags);
+    }
+}
+#endif
+
+// Sync dirty ped roots and the frames of their atomics directly, skipping bone-frame traversals:
 // - HAnim updates bone matrices in place without writing unattached bone frame hierarchies.
+// - Only the frames from the root down to each atomic are rebuilt; bone frames keep old LTMs.
 // - Unlinking synced ped roots from dirtyFrameList avoids walking empty bone trees later.
 void CWorld::PortSyncPedRoots()
 {
@@ -2664,46 +2785,44 @@ void CWorld::PortSyncPedRoots()
         RwInt32 flags = rwObjectGetPrivateFlags(pRoot);
         if (!(flags & dirty) || RwFrameGetParent(pRoot))
             continue;
+#ifdef GTASA_3DS_PED_ROOT_CHECK
+        portPedRootCheck.left++;
+#endif
         RpHAnimHierarchy *pHierarchy = GetAnimHierarchyFromSkinClump(pClump);
         if (!pHierarchy || pHierarchy->flags != own)
             continue;
 
-        bool shallowAtomics = true;
+        bool ownAtomics = true;
         RwLLLink *atomicCur = rwLinkListGetFirstLLLink(&pClump->atomicList);
         RwLLLink *atomicEnd = rwLinkListGetTerminator(&pClump->atomicList);
         while (atomicCur != atomicEnd)
         {
-            RpAtomic *pAtomic = rwLLLinkGetData(atomicCur, RpAtomic, inClumpLink);
-            RwFrame *pAtomicFrame = RpAtomicGetFrame(pAtomic);
-            if (pAtomicFrame && pAtomicFrame != pRoot && RwFrameGetParent(pAtomicFrame) != pRoot)
+            RwFrame *pAtomicFrame = RpAtomicGetFrame(rwLLLinkGetData(atomicCur, RpAtomic, inClumpLink));
+            if (pAtomicFrame && RwFrameGetRoot(pAtomicFrame) != pRoot)
             {
-                shallowAtomics = false;
+                ownAtomics = false;
                 break;
             }
             atomicCur = rwLLLinkGetNext(atomicCur);
         }
-        if (!shallowAtomics)
+        if (!ownAtomics)
             continue;
 
         if (flags & rwFRAMEPRIVATESUBTREESYNCLTM)
             RwMatrixCopy(&pRoot->ltm, &pRoot->modelling);
 
+        // Every path is rebuilt before any flag is cleared, as paths can share frames.
         const RwInt32 rootSubLtm = flags & rwFRAMEPRIVATESUBTREESYNCLTM;
+        RwInt32 clearPath = rwFRAMEPRIVATESUBTREESYNCOBJ;
         if (flags & rwFRAMEPRIVATEHIERARCHYSYNCLTM)
         {
+            clearPath |= rwFRAMEPRIVATESUBTREESYNCLTM;
             atomicCur = rwLinkListGetFirstLLLink(&pClump->atomicList);
             while (atomicCur != atomicEnd)
             {
-                RpAtomic *pAtomic = rwLLLinkGetData(atomicCur, RpAtomic, inClumpLink);
-                RwFrame *pAtomicFrame = RpAtomicGetFrame(pAtomic);
-                if (pAtomicFrame && pAtomicFrame != pRoot)
-                {
-                    RwInt32 childFlags = rwObjectGetPrivateFlags(pAtomicFrame);
-                    if ((rootSubLtm | childFlags) & rwFRAMEPRIVATESUBTREESYNCLTM)
-                        RwMatrixMultiply(&pAtomicFrame->ltm, &pAtomicFrame->modelling, &pRoot->ltm);
-                    rwObjectSetPrivateFlags(pAtomicFrame,
-                                            childFlags & ~(rwFRAMEPRIVATESUBTREESYNCLTM | rwFRAMEPRIVATESUBTREESYNCOBJ));
-                }
+                RwFrame *pAtomicFrame = RpAtomicGetFrame(rwLLLinkGetData(atomicCur, RpAtomic, inClumpLink));
+                if (pAtomicFrame)
+                    _rwFramePortSyncPathLTM(pAtomicFrame, rootSubLtm);
                 atomicCur = rwLLLinkGetNext(atomicCur);
             }
         }
@@ -2727,13 +2846,17 @@ void CWorld::PortSyncPedRoots()
             RwFrame *pAtomicFrame = RpAtomicGetFrame(pAtomic);
             if (pAtomicFrame && pAtomicFrame != pRoot)
             {
-                rwObjectSetPrivateFlags(pAtomicFrame,
-                                        rwObjectGetPrivateFlags(pAtomicFrame) & ~rwFRAMEPRIVATESUBTREESYNCOBJ);
+                for (RwFrame *pFrame = pAtomicFrame; pFrame != pRoot; pFrame = RwFrameGetParent(pFrame))
+                    rwObjectSetPrivateFlags(pFrame, rwObjectGetPrivateFlags(pFrame) & ~clearPath);
                 rwObjectHasFrameSync(&pAtomic->object);
             }
             atomicCur = rwLLLinkGetNext(atomicCur);
         }
 
+#ifdef GTASA_3DS_PED_ROOT_CHECK
+        portPedRootCheck.left--;
+        PortCheckPedRoot(pPed, pClump, pRoot, pHierarchy);
+#endif
         roots++;
     }
     PORT_UPDATE_PART_ADD(PORT_UPDATE_COUNT_SYNC_PEDS, roots);

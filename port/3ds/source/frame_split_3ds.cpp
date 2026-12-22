@@ -322,6 +322,43 @@ void PortFrameSplitWrite(const PortFrameSplitTotals *totals, const char *label)
         snprintf(detail + used, size - used, " lost=%u mark=%luns ovh=%lu", t.lost,
                  (unsigned long)(markCost * 1000000000ULL / SYSCLOCK_ARM11), Us(t.ownTicks, t.frames));
     PortDiagReport(label ? "counters frames snap" : "counters frames", detail);
+#ifdef GTASA_3DS_PED_ROOT_CHECK
+    PortPedRootCheckWrite(label);
+#endif
 }
+
+#ifdef GTASA_3DS_PED_ROOT_CHECK
+PortPedRootCheck portPedRootCheck;
+
+void PortPedRootCheckWrite(const char *label)
+{
+    const PortPedRootCheck &c = portPedRootCheck;
+    char detail[240];
+    int used = label ? snprintf(detail, sizeof(detail), "label=%s ", label) : 0;
+    snprintf(detail + used, sizeof(detail) - used,
+             "peds=%u inVehicle=%u left=%u matrices=%u different=%u objects=%u stale=%u staleReads=%u skipped=%u",
+             c.peds, c.inVehicle, c.left, c.matrices, c.different, c.objects, c.stale, c.staleReads, c.skipped);
+    PortDiagReport(label ? "counters ped roots check snap" : "counters ped roots check", detail);
+}
+
+void PortPedRootCheckLayout(const char *detail)
+{
+    PortDiagReport("counters ped roots layout", detail);
+}
+
+void PortPedRootCheckDifferent(int model, const char *frame, const float *got, const float *full)
+{
+    static int logged;
+    portPedRootCheck.different++;
+    if (logged >= 8)
+        return;
+    logged++;
+    char detail[400];
+    int used = snprintf(detail, sizeof(detail), "n=%d model=%d frame=%s", logged, model, frame);
+    for (int i = 0; i < 12 && used > 0 && (size_t)used < sizeof(detail); i++)
+        used += snprintf(detail + used, sizeof(detail) - used, " %.9g/%.9g", (double)got[i], (double)full[i]);
+    PortDiagReport("counters ped roots mismatch", detail);
+}
+#endif
 
 #endif

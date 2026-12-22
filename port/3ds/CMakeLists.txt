@@ -17,6 +17,8 @@ option(GTASA_3DS_COLL_PARTS "Time collision callers and parts in test builds" OF
 # Requires GTASA_3DS_COLL_PARTS to be enabled.
 option(GTASA_3DS_COLL_CHECK "Run the full sphere test the triangle pre-test skips" OFF)
 # Requires GTASA_3DS_UPDATE_STAGES to be enabled.
+option(GTASA_3DS_PED_ROOT_CHECK "Compare the pedestrian root sync shortcut with the full sync" OFF)
+# Requires GTASA_3DS_UPDATE_STAGES to be enabled.
 option(GTASA_3DS_COLL_AB "Run the old collision code on odd frames and compare" OFF)
 # Requires GTASA_3DS_UPDATE_STAGES to be enabled.
 option(GTASA_3DS_UPDATE_PARTS "Time the update stages in finer parts in test builds" OFF)
@@ -85,6 +87,9 @@ if(GTASA_3DS_COUNTERS)
     target_compile_definitions(gtasa_3ds_flags INTERFACE GTASA_3DS_UPDATE_STAGES=1)
     if(GTASA_3DS_VIS_PARTS)
       target_compile_definitions(gtasa_3ds_flags INTERFACE GTASA_3DS_VIS_PARTS=1)
+    endif()
+    if(GTASA_3DS_PED_ROOT_CHECK)
+      target_compile_definitions(gtasa_3ds_flags INTERFACE GTASA_3DS_PED_ROOT_CHECK=1)
     endif()
     if(GTASA_3DS_COLL_AB)
       target_compile_definitions(gtasa_3ds_flags INTERFACE GTASA_3DS_COLL_AB=1)

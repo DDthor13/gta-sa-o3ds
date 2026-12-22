@@ -1373,6 +1373,9 @@ const rwFrameList *_rwFrameListStreamWrite(const rwFrameList *frameList, RwStrea
 RwFrame *_rwFramePurgeClone(RwFrame *root);
 RwBool _rwFrameSyncDirty(void);
 void _rwFrameSyncHierarchyLTM(RwFrame *frame);
+#ifdef PLATFORM_3DS
+RwInt32 _rwFramePortSyncPathLTM(RwFrame *frame, RwInt32 rootFlags);
+#endif
 rwIm3DPool *_rwIm3DGetPool(void);
 void _rwImageSwapPath(RwChar **path, RwInt32 *size);
 void _rwObjectHasFrameReleaseFrame(void *object);
