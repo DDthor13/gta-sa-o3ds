@@ -3,7 +3,7 @@
 
 #include "pool_touch_3ds.h"
 
-// Follow the running pool script; returns true while a game is being played.
+// Follow the pool script; returns true from the first stage after betting.
 bool PortPoolUiSync();
 PortPoolTouchState &PortPoolUiState();
 // Add touch input to the pad state that the script reads this frame.

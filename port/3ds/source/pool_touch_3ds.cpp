@@ -19,6 +19,7 @@ const int MOVE_TRAVEL = 45;
 // The script's stage numbers, in the order a game runs them.
 enum
 {
+    STAGE_SETUP = 0,
     STAGE_WAGER = 1,
     STAGE_CHALK = 3,
     STAGE_PLACE = 4,
@@ -28,6 +29,7 @@ enum
     STAGE_FOULS = 9,
     STAGE_TURN_OVER = 10,
     STAGE_WINNER = 11,
+    STAGE_LEAVE = 99,
 };
 
 void AddWidget(PortPoolLayout *layout, PortPoolWidgetId id, int x0, int y0, int x1, int y1, unsigned button,
@@ -106,8 +108,10 @@ bool PortPoolIsGameScript(const char *name, int nameSize, bool missionScript, bo
 PortPoolPhase PortPoolPhaseForStage(int stage, bool playerTurn, bool cueBallShown)
 {
     switch (stage) {
+    case STAGE_SETUP:
     case STAGE_WAGER:
-        return PORT_POOL_PHASE_WAGER;
+    case STAGE_LEAVE:
+        return PORT_POOL_PHASE_NONE;
     case STAGE_CHALK:
         return PORT_POOL_PHASE_CHALK;
     case STAGE_PLACE:
@@ -132,8 +136,6 @@ PortPoolPhase PortPoolPhaseForStage(int stage, bool playerTurn, bool cueBallShow
 const char *PortPoolPhaseTitle(PortPoolPhase phase)
 {
     switch (phase) {
-    case PORT_POOL_PHASE_WAGER:
-        return "PLACE YOUR BET";
     case PORT_POOL_PHASE_CHALK:
         return "CHALKING THE CUE";
     case PORT_POOL_PHASE_PLACE:
@@ -157,12 +159,6 @@ void PortPoolGetLayout(PortPoolPhase phase, PortPoolLayout *out)
 {
     out->count = 0;
     switch (phase) {
-    case PORT_POOL_PHASE_WAGER:
-        AddWidget(out, PORT_POOL_WIDGET_BET_LOWER, 8, 36, 156, 132, PORT_POOL_CIRCLE, "LOWER BET");
-        AddWidget(out, PORT_POOL_WIDGET_BET_RAISE, 164, 36, 312, 132, PORT_POOL_SQUARE, "RAISE BET");
-        AddWidget(out, PORT_POOL_WIDGET_START, 8, 140, 204, 232, PORT_POOL_CROSS, "START GAME");
-        AddWidget(out, PORT_POOL_WIDGET_LEAVE, 212, 140, 312, 232, PORT_POOL_TRIANGLE, "LEAVE");
-        break;
     case PORT_POOL_PHASE_CHALK:
         AddWidget(out, PORT_POOL_WIDGET_SKIP, 8, 36, 312, 180, PORT_POOL_CROSS, "SKIP");
         AddWidget(out, PORT_POOL_WIDGET_QUIT, 212, 188, 312, 232, PORT_POOL_TRIANGLE, "HOLD TO QUIT");

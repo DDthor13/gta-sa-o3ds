@@ -60,8 +60,12 @@ void CheckActivation()
 
 void CheckPhases()
 {
-    CHECK(PortPoolPhaseForStage(0, true, false) == PORT_POOL_PHASE_WAIT);
-    CHECK(PortPoolPhaseForStage(1, true, false) == PORT_POOL_PHASE_WAGER);
+    // Setup, betting and leaving keep the normal bottom layout.
+    CHECK(PortPoolPhaseForStage(0, true, false) == PORT_POOL_PHASE_NONE);
+    CHECK(PortPoolPhaseForStage(1, true, false) == PORT_POOL_PHASE_NONE);
+    CHECK(PortPoolPhaseForStage(1, false, true) == PORT_POOL_PHASE_NONE);
+    CHECK(PortPoolPhaseForStage(99, true, false) == PORT_POOL_PHASE_NONE);
+    CHECK(PortPoolPhaseForStage(2, true, false) == PORT_POOL_PHASE_WAIT);
     CHECK(PortPoolPhaseForStage(3, true, false) == PORT_POOL_PHASE_CHALK);
     CHECK(PortPoolPhaseForStage(4, true, false) == PORT_POOL_PHASE_PLACE);
     CHECK(PortPoolPhaseForStage(5, true, false) == PORT_POOL_PHASE_AIM);
