@@ -80,7 +80,7 @@ static void CheckDefaults()
         const Port3dsMappedState before = Press(i);
         Port3dsMappedState after = before;
         Port3dsRemapState remap = {};
-        Port3dsRemapButtons(map, &remap, &after);
+        Port3dsRemapButtons(map, false, &remap, &after);
         CHECK(memcmp(before.buttons, after.buttons, sizeof(before.buttons)) == 0);
         CHECK(before.actions == after.actions);
     }
@@ -97,15 +97,38 @@ static void CheckSwap()
 
     Port3dsRemapState remap = {};
     Port3dsMappedState state = Press(PORT3DS_MAP_SELECT);
-    Port3dsRemapButtons(map, &remap, &state);
+    Port3dsRemapButtons(map, false, &remap, &state);
     CHECK(Port3dsHeldMapInputs(state) == (1u << PORT3DS_MAP_SELECT_L));
     state = Press(PORT3DS_MAP_SELECT_L);
-    Port3dsRemapButtons(map, &remap, &state);
+    Port3dsRemapButtons(map, false, &remap, &state);
     CHECK(Port3dsHeldMapInputs(state) == (1u << PORT3DS_MAP_SELECT));
     CHECK(strcmp(Port3dsJoyButtonInputName(map, 9), "Select+L") == 0);
     CHECK(strcmp(Port3dsJoyButtonInputName(map, 10), "Select") == 0);
     CHECK(strcmp(Port3dsJoyButtonInputName(map, 12), "Start") == 0);
     CHECK(strcmp(Port3dsJoyButtonInputName(map, 13), "D-Pad Up") == 0);
+
+    // R held before Select keeps its function in this layout while L chords.
+    Port3dsAssignButton(&map, PORT3DS_MAP_R, PORT3DS_MAP_L);
+    const unsigned frames[][2] = {
+        {PORT3DS_BUTTON_R, 1u << PORT3DS_MAP_L},
+        {PORT3DS_BUTTON_SELECT | PORT3DS_BUTTON_R, 1u << PORT3DS_MAP_L},
+        {PORT3DS_BUTTON_SELECT | PORT3DS_BUTTON_R | PORT3DS_BUTTON_L,
+         1u << PORT3DS_MAP_L | 1u << PORT3DS_MAP_SELECT},
+        {PORT3DS_BUTTON_SELECT | PORT3DS_BUTTON_L, 1u << PORT3DS_MAP_SELECT},
+        {PORT3DS_BUTTON_L, 0},
+        {0, 0},
+        {PORT3DS_BUTTON_L, 1u << PORT3DS_MAP_R},
+        {PORT3DS_BUTTON_SELECT | PORT3DS_BUTTON_L, 1u << PORT3DS_MAP_R},
+    };
+    Port3dsChordState chord = {};
+    remap = Port3dsRemapState();
+    for (unsigned i = 0; i < sizeof(frames) / sizeof(frames[0]); i++) {
+        const Port3dsInputState input = {frames[i][0], 0, 0, 0, 0};
+        state = MapInput(input, &chord);
+        Port3dsRemapButtons(map, false, &remap, &state);
+        CHECK(Port3dsHeldMapInputs(state) == frames[i][1]);
+    }
+    Port3dsAssignButton(&map, PORT3DS_MAP_R, PORT3DS_MAP_R);
 
     // Repeating the current assignment and unknown ids change nothing.
     const Port3dsControlMap before = map;
@@ -126,7 +149,7 @@ static void CheckSwap()
     for (int input = 0; input < PORT3DS_MAP_INPUTS; input++) {
         Port3dsRemapState fresh = {};
         state = Press(input);
-        Port3dsRemapButtons(map, &fresh, &state);
+        Port3dsRemapButtons(map, false, &fresh, &state);
         const unsigned held = Port3dsHeldMapInputs(state);
         CHECK(held != 0 && (held & (held - 1)) == 0);
     }
@@ -143,22 +166,22 @@ static void CheckStartAndDiagnostics()
     Port3dsChordState chord = {};
     Port3dsInputState input = {PORT3DS_BUTTON_START, 0, 0, 0, 0};
     Port3dsMappedState state = MapInput(input, &chord);
-    Port3dsRemapButtons(map, &remap, &state);
+    Port3dsRemapButtons(map, false, &remap, &state);
     CHECK(state.buttons[11] != 0 && Port3dsHeldMapInputs(state) == 0);
 
     input.buttons = PORT3DS_BUTTON_SELECT | PORT3DS_BUTTON_DPAD_RIGHT;
     state = MapInput(input, &chord);
     const unsigned actions = state.actions;
     CHECK(actions != 0);
-    Port3dsRemapButtons(map, &remap, &state);
+    Port3dsRemapButtons(map, false, &remap, &state);
     CHECK(state.actions == actions && Port3dsHeldMapInputs(state) == 0);
 
     // A chord can drive a button, and the button then drives the walk action.
     state = Press(PORT3DS_MAP_SELECT_UP);
-    Port3dsRemapButtons(map, &remap, &state);
+    Port3dsRemapButtons(map, false, &remap, &state);
     CHECK(state.buttons[1] != 0 && (state.actions & PORT3DS_ACTION_WALK) == 0);
     state = Press(PORT3DS_MAP_A);
-    Port3dsRemapButtons(map, &remap, &state);
+    Port3dsRemapButtons(map, false, &remap, &state);
     CHECK(state.buttons[1] == 0 && (state.actions & PORT3DS_ACTION_WALK) != 0);
 }
 
@@ -168,22 +191,129 @@ static void CheckHeldAcrossChange()
     Port3dsAssignButton(&swapped, PORT3DS_MAP_A, PORT3DS_MAP_B);
     Port3dsRemapState remap = {};
     Port3dsMappedState state = Press(PORT3DS_MAP_B);
-    Port3dsRemapButtons(Port3dsDefaultControlMap(), &remap, &state);
+    Port3dsRemapButtons(Port3dsDefaultControlMap(), false, &remap, &state);
     CHECK(state.buttons[0] != 0);
 
     // B stays quiet until released, while an unchanged button still works.
     state = Press(PORT3DS_MAP_B);
     state.buttons[2] = state.buttons[0];
-    Port3dsRemapButtons(swapped, &remap, &state);
+    Port3dsRemapButtons(swapped, false, &remap, &state);
     CHECK(Port3dsHeldMapInputs(state) == (1u << PORT3DS_MAP_X));
     state = Press(PORT3DS_MAP_B);
-    Port3dsRemapButtons(swapped, &remap, &state);
+    Port3dsRemapButtons(swapped, false, &remap, &state);
     CHECK(Port3dsHeldMapInputs(state) == 0);
     Port3dsMappedState neutral = {};
-    Port3dsRemapButtons(swapped, &remap, &neutral);
+    Port3dsRemapButtons(swapped, false, &remap, &neutral);
     state = Press(PORT3DS_MAP_B);
-    Port3dsRemapButtons(swapped, &remap, &state);
+    Port3dsRemapButtons(swapped, false, &remap, &state);
     CHECK(Port3dsHeldMapInputs(state) == (1u << PORT3DS_MAP_A));
+}
+
+// One frame with these physical inputs down; returns the functions that act.
+static unsigned Frame(const Port3dsControlMap &map, bool inMenu, Port3dsRemapState *remap, unsigned inputs)
+{
+    Port3dsMappedState state = {};
+    Port3dsMapHeldInputs(Port3dsDefaultControlMap(), inputs, &state);
+    CHECK(Port3dsHeldMapInputs(state) == inputs);
+    Port3dsRemapButtons(inMenu ? Port3dsDefaultControlMap() : map, inMenu, remap, &state);
+    return Port3dsHeldMapInputs(state);
+}
+
+static unsigned FunctionOf(const Port3dsControlMap &map, int input)
+{
+    for (int i = 0; i < PORT3DS_MAP_INPUTS; i++)
+        if (map.buttons[i] == input)
+            return 1u << i;
+    return 0;
+}
+
+static bool UsedByMenus(int input)
+{
+    return input != PORT3DS_MAP_L && input != PORT3DS_MAP_R && input != PORT3DS_MAP_SELECT &&
+           input != PORT3DS_MAP_SELECT_L && input != PORT3DS_MAP_SELECT_R && input != PORT3DS_MAP_SELECT_UP &&
+           input != PORT3DS_MAP_SELECT_DOWN;
+}
+
+static void CheckMenuSides(const Port3dsControlMap &map)
+{
+    for (int i = 0; i < PORT3DS_MAP_INPUTS; i++) {
+        const unsigned input = 1u << i;
+        const unsigned function = FunctionOf(map, i);
+
+        // Held since before the menu opened: inert there, then working again in play.
+        Port3dsRemapState remap = {};
+        CHECK(Frame(map, false, &remap, 0) == 0);
+        CHECK(Frame(map, false, &remap, input) == function);
+        CHECK(Frame(map, true, &remap, input) == 0);
+        CHECK(Frame(map, true, &remap, input) == 0);
+        CHECK(remap.resumed == 0);
+        CHECK(Frame(map, false, &remap, input) == function);
+        CHECK(remap.resumed == input);
+        CHECK(Frame(map, false, &remap, input) == function);
+        CHECK(remap.resumed == 0);
+
+        // Released and pressed again in the menu, it is a press of the menu.
+        CHECK(Frame(map, true, &remap, input) == 0);
+        CHECK(Frame(map, true, &remap, 0) == 0);
+        CHECK(Frame(map, true, &remap, input) == input);
+        CHECK(Frame(map, true, &remap, input) == input);
+
+        // In play it waits for its release, unless no menu uses the button.
+        const unsigned passed = UsedByMenus(i) ? 0 : function;
+        CHECK(Frame(map, false, &remap, input) == passed);
+        CHECK(remap.resumed == 0);
+        CHECK(Frame(map, false, &remap, input) == passed);
+        // A menu opened and closed meanwhile does not bring it back.
+        CHECK(Frame(map, true, &remap, input) == 0);
+        CHECK(Frame(map, false, &remap, input) == passed);
+        CHECK(Frame(map, false, &remap, 0) == 0);
+        CHECK(Frame(map, false, &remap, input) == function);
+
+        // First pressed after the menu closed, it acts at once.
+        CHECK(Frame(map, true, &remap, 0) == 0);
+        CHECK(Frame(map, false, &remap, input) == function);
+        CHECK(remap.resumed == 0);
+    }
+
+    // Each button keeps its own side while several are down.
+    const unsigned a = 1u << PORT3DS_MAP_A, b = 1u << PORT3DS_MAP_B, r = 1u << PORT3DS_MAP_R;
+    Port3dsRemapState remap = {};
+    CHECK(Frame(map, false, &remap, a) == FunctionOf(map, PORT3DS_MAP_A));
+    CHECK(Frame(map, true, &remap, a) == 0);
+    CHECK(Frame(map, true, &remap, a | b | r) == (b | r));
+    CHECK(Frame(map, false, &remap, a | b | r) ==
+          (FunctionOf(map, PORT3DS_MAP_A) | FunctionOf(map, PORT3DS_MAP_R)));
+    CHECK(remap.resumed == a);
+
+    // Start opens and closes the menu, so it always passes.
+    remap = Port3dsRemapState();
+    for (int frame = 0; frame < 6; frame++) {
+        const bool inMenu = frame == 2 || frame == 3;
+        Port3dsMappedState state = {};
+        state.buttons[11] = 0x80;
+        Port3dsRemapButtons(inMenu ? Port3dsDefaultControlMap() : map, inMenu, &remap, &state);
+        CHECK(state.buttons[11] == 0x80);
+    }
+}
+
+static void CheckMenuPresses()
+{
+    CheckMenuSides(Port3dsDefaultControlMap());
+    Port3dsControlMap swapped = Port3dsDefaultControlMap();
+    Port3dsAssignButton(&swapped, PORT3DS_MAP_A, PORT3DS_MAP_B);
+    Port3dsAssignButton(&swapped, PORT3DS_MAP_L, PORT3DS_MAP_R);
+    Port3dsAssignButton(&swapped, PORT3DS_MAP_SELECT_UP, PORT3DS_MAP_X);
+    CheckMenuSides(swapped);
+
+    // An input that was given another function in the menu waits for its release.
+    const unsigned r = 1u << PORT3DS_MAP_R;
+    Port3dsRemapState remap = {};
+    CHECK(Frame(Port3dsDefaultControlMap(), false, &remap, r) == r);
+    CHECK(Frame(Port3dsDefaultControlMap(), true, &remap, r) == 0);
+    CHECK(Frame(swapped, false, &remap, r) == 0);
+    CHECK(remap.resumed == 0);
+    CHECK(Frame(swapped, false, &remap, 0) == 0);
+    CHECK(Frame(swapped, false, &remap, r) == FunctionOf(swapped, PORT3DS_MAP_R));
 }
 
 static Port3dsStickConfig Config(int sensitivity, int deadzone, int curve)
@@ -438,6 +568,7 @@ int main()
     CheckSwap();
     CheckStartAndDiagnostics();
     CheckHeldAcrossChange();
+    CheckMenuPresses();
     CheckDefaultRouting();
     CheckAxisInvariants();
     CheckPresetsAndInversion();

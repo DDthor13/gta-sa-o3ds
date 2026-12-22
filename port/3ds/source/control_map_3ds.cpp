@@ -11,6 +11,10 @@ const unsigned char BUTTON_DOWN = 0x80;
 // Virtual joypad button 12 is Start, which always pauses.
 const int START_SLOT = 11;
 const int CHORD_INPUTS = PORT3DS_MAP_SELECT_UP;
+// Inputs that some menu page reads; L, R, Select and its chords do nothing there.
+const unsigned MENU_INPUTS = 1u << PORT3DS_MAP_A | 1u << PORT3DS_MAP_B | 1u << PORT3DS_MAP_X | 1u << PORT3DS_MAP_Y |
+                             1u << PORT3DS_MAP_ZL | 1u << PORT3DS_MAP_ZR | 1u << PORT3DS_MAP_DPAD_UP |
+                             1u << PORT3DS_MAP_DPAD_RIGHT | 1u << PORT3DS_MAP_DPAD_DOWN | 1u << PORT3DS_MAP_DPAD_LEFT;
 
 const Port3dsControlMap defaultMap = {
     {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16},
@@ -261,22 +265,43 @@ unsigned Port3dsHeldMapInputs(const Port3dsMappedState &state)
     return held;
 }
 
-void Port3dsRemapButtons(const Port3dsControlMap &map, Port3dsRemapState *remap, Port3dsMappedState *state)
+void Port3dsRemapButtons(const Port3dsControlMap &map, bool inMenu, Port3dsRemapState *remap,
+                         Port3dsMappedState *state)
 {
-    unsigned held = Port3dsHeldMapInputs(*state);
+    const unsigned held = Port3dsHeldMapInputs(*state);
+    const unsigned pressed = held & ~remap->held;
+    remap->held = held;
     if (!remap->started) {
         remap->started = true;
-        remap->suppressed = 0;
-        memcpy(remap->buttons, map.buttons, sizeof(remap->buttons));
-    } else if (memcmp(remap->buttons, map.buttons, sizeof(remap->buttons)) != 0) {
-        for (int i = 0; i < PORT3DS_MAP_INPUTS; i++)
-            if (remap->buttons[i] != map.buttons[i])
-                remap->suppressed |= held & (1u << map.buttons[i]);
         memcpy(remap->buttons, map.buttons, sizeof(remap->buttons));
     }
-    remap->suppressed &= held;
-    held &= ~remap->suppressed;
+    if (inMenu && !remap->inMenu)
+        remap->carried = held;
+    else if (inMenu)
+        remap->menuPressed |= pressed & MENU_INPUTS;
+    remap->carried &= held;
+    remap->menuPressed &= held;
 
+    remap->resumed = 0;
+    if (!inMenu) {
+        // A press made in the menu was never used under the old assignment.
+        const unsigned used = remap->inMenu ? remap->carried : held;
+        for (int i = 0; i < PORT3DS_MAP_INPUTS; i++)
+            if (remap->buttons[i] != map.buttons[i])
+                remap->suppressed |= used & (1u << map.buttons[i]);
+        memcpy(remap->buttons, map.buttons, sizeof(remap->buttons));
+        remap->suppressed |= remap->menuPressed;
+        remap->resumed = remap->carried & ~remap->suppressed;
+        remap->carried = 0;
+        remap->menuPressed = 0;
+    }
+    remap->inMenu = inMenu;
+    remap->suppressed &= held;
+    Port3dsMapHeldInputs(map, held & ~remap->suppressed & ~remap->carried, state);
+}
+
+void Port3dsMapHeldInputs(const Port3dsControlMap &map, unsigned held, Port3dsMappedState *state)
+{
     for (int i = 0; i < CHORD_INPUTS; i++)
         state->buttons[ButtonSlot(i)] = held & (1u << map.buttons[i]) ? BUTTON_DOWN : 0;
     for (int i = CHORD_INPUTS; i < PORT3DS_MAP_INPUTS; i++) {

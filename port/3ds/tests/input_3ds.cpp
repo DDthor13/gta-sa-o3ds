@@ -142,6 +142,14 @@ static void CheckChordOutput(const Port3dsMappedState &output, const SelectChord
     }
 }
 
+// Only these buttons are down, -1 for none, and no action is sent.
+static void CheckOnly(const Port3dsMappedState &output, int first, int second)
+{
+    for (int button = 0; button < 16; button++)
+        CHECK(output.buttons[button] == (button == first || button == second ? 0x80 : 0));
+    CHECK(output.actions == 0);
+}
+
 static void CheckSelectChords()
 {
     const SelectChordCase cases[] = {
@@ -184,19 +192,52 @@ static void CheckSelectChords()
         Port3dsMappedState fresh = MapStep(&chord, c.partner);
         CHECK(fresh.buttons[c.bareButton] == 0x80 && fresh.buttons[8] == 0 && fresh.actions == 0);
 
-        // Partner pressed before Select suppresses trailing leak
+        // A partner down before Select keeps its own function, and Select stays a tap
         chord = Port3dsChordState();
-        Port3dsMappedState before = MapStep(&chord, c.partner);
-        CHECK(before.buttons[c.bareButton] == 0x80 && before.buttons[8] == 0);
+        CheckOnly(MapStep(&chord, c.partner), c.bareButton, -1);
+        CheckOnly(MapStep(&chord, PORT3DS_BUTTON_SELECT | c.partner), c.bareButton, -1);
+        CheckOnly(MapStep(&chord, PORT3DS_BUTTON_SELECT | c.partner), c.bareButton, -1);
+        CheckOnly(MapStep(&chord, c.partner), c.bareButton, 8);
+        CheckOnly(MapStep(&chord, c.partner), c.bareButton, -1);
+        CheckOnly(MapStep(&chord, 0), -1, -1);
+
+        // Released during Select and pressed again, it forms the chord
+        MapStep(&chord, c.partner);
+        CheckOnly(MapStep(&chord, PORT3DS_BUTTON_SELECT | c.partner), c.bareButton, -1);
+        CheckOnly(MapStep(&chord, PORT3DS_BUTTON_SELECT), -1, -1);
         CheckChordOutput(MapStep(&chord, PORT3DS_BUTTON_SELECT | c.partner), c, true);
         CheckChordOutput(MapStep(&chord, c.partner), c, false);
-        CheckChordOutput(MapStep(&chord, 0), c, false);
-        fresh = MapStep(&chord, c.partner);
-        CHECK(fresh.buttons[c.bareButton] == 0x80 && fresh.buttons[8] == 0);
+        // Select pressed again finds it down, so it neither chords nor acts alone
+        CheckOnly(MapStep(&chord, PORT3DS_BUTTON_SELECT | c.partner), -1, -1);
+        CheckOnly(MapStep(&chord, 0), -1, 8);
+
+        // Pressed on the same frame as Select, it forms the chord
+        chord = Port3dsChordState();
+        CheckChordOutput(MapStep(&chord, PORT3DS_BUTTON_SELECT | c.partner), c, true);
     }
 
-    // Suppressed L does not block unrelated R
+    // One shoulder held first keeps working while the other forms a chord
+    const unsigned select = PORT3DS_BUTTON_SELECT, left = PORT3DS_BUTTON_L, right = PORT3DS_BUTTON_R;
     Port3dsChordState chord = {};
+    CheckOnly(MapStep(&chord, right), 7, -1);
+    CheckOnly(MapStep(&chord, select | right), 7, -1);
+    CheckOnly(MapStep(&chord, select | right | left), 7, 9);
+    CheckOnly(MapStep(&chord, right | left), 7, -1);
+    chord = Port3dsChordState();
+    MapStep(&chord, left);
+    CheckOnly(MapStep(&chord, select | left | right), 6, 10);
+    CheckOnly(MapStep(&chord, select | left), 6, -1);
+    CheckOnly(MapStep(&chord, left), 6, -1);
+
+    // Both held first keep both functions
+    chord = Port3dsChordState();
+    MapStep(&chord, left | right);
+    CheckOnly(MapStep(&chord, select | left | right), 6, 7);
+    Port3dsMappedState both = MapStep(&chord, left | right);
+    CHECK(both.buttons[6] == 0x80 && both.buttons[7] == 0x80 && both.buttons[8] == 0x80);
+
+    // Suppressed L does not block unrelated R
+    chord = Port3dsChordState();
     MapStep(&chord, PORT3DS_BUTTON_SELECT | PORT3DS_BUTTON_L);
     Port3dsMappedState mixed = MapStep(&chord, PORT3DS_BUTTON_L | PORT3DS_BUTTON_R);
     CHECK(mixed.buttons[6] == 0 && mixed.buttons[7] == 0x80 && mixed.buttons[8] == 0 && mixed.buttons[9] == 0);

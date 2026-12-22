@@ -115,15 +115,29 @@ const char *Port3dsAxisDirectionName(const Port3dsControlMap &map, int axis, boo
 // Bit mask of remappable inputs held in a state that is not remapped yet.
 unsigned Port3dsHeldMapInputs(const Port3dsMappedState &state);
 
-// Holds back inputs whose function changed while they were down until release.
+// Keeps each press on the side of the menu it began on; the masks hold physical inputs.
 struct Port3dsRemapState
 {
     bool started;
+    bool inMenu;
+    // Assignment last used in play, because menus always use the default layout.
     unsigned char buttons[PORT3DS_MAP_INPUTS];
+    unsigned held;
+    // Down since before the menu opened: nothing in the menu, working again in play.
+    unsigned carried;
+    // Pressed in the menu on a button that menus use: held back in play.
+    unsigned menuPressed;
+    // Does nothing on either side until the button is released.
     unsigned suppressed;
+    // Carried inputs that work again on this first frame of play, otherwise zero.
+    unsigned resumed;
 };
 
-void Port3dsRemapButtons(const Port3dsControlMap &map, Port3dsRemapState *remap, Port3dsMappedState *state);
+void Port3dsRemapButtons(const Port3dsControlMap &map, bool inMenu, Port3dsRemapState *remap,
+                         Port3dsMappedState *state);
+
+// Replace a state's remappable inputs by the functions of the given physical inputs.
+void Port3dsMapHeldInputs(const Port3dsControlMap &map, unsigned held, Port3dsMappedState *state);
 
 enum Port3dsCaptureResult
 {

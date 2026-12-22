@@ -231,11 +231,18 @@ void Port3dsMapInput(const Port3dsInputState &input, Port3dsMappedState *output,
     if (input.buttons & PORT3DS_BUTTON_START)
         output->actions |= PORT3DS_ACTION_ESCAPE;
 
-    if (chord)
+    unsigned activePartners = input.buttons & SELECT_CHORD_PARTNERS;
+    if (chord) {
         chord->suppressedPartners &= input.buttons;
+        if ((input.buttons & PORT3DS_BUTTON_SELECT) && !chord->selectHeld)
+            chord->heldBeforeSelect = chord->partnersHeld;
+        chord->heldBeforeSelect &= input.buttons;
+        chord->partnersHeld = activePartners;
+        // A button that was down before Select stays what it was until released.
+        activePartners &= ~chord->heldBeforeSelect;
+    }
 
     if (input.buttons & PORT3DS_BUTTON_SELECT) {
-        unsigned activePartners = input.buttons & SELECT_CHORD_PARTNERS;
         if (chord) {
             if (activePartners) {
                 chord->selectChordUsed = true;
@@ -245,27 +252,27 @@ void Port3dsMapInput(const Port3dsInputState &input, Port3dsMappedState *output,
         } else if (!activePartners) {
             SetButton(output, 8, true);
         }
-        if (input.buttons & PORT3DS_BUTTON_L) {
+        if (activePartners & PORT3DS_BUTTON_L) {
             output->buttons[6] = 0;
             SetButton(output, 9, true);
         }
-        if (input.buttons & PORT3DS_BUTTON_R) {
+        if (activePartners & PORT3DS_BUTTON_R) {
             output->buttons[7] = 0;
             SetButton(output, 10, true);
         }
-        if (input.buttons & PORT3DS_BUTTON_DPAD_UP) {
+        if (activePartners & PORT3DS_BUTTON_DPAD_UP) {
             output->buttons[12] = 0;
             output->actions |= PORT3DS_ACTION_WALK;
         }
-        if (input.buttons & PORT3DS_BUTTON_DPAD_DOWN) {
+        if (activePartners & PORT3DS_BUTTON_DPAD_DOWN) {
             output->buttons[14] = 0;
             output->actions |= PORT3DS_ACTION_RADIO_TRACK_SKIP;
         }
-        if (input.buttons & PORT3DS_BUTTON_DPAD_RIGHT) {
+        if (activePartners & PORT3DS_BUTTON_DPAD_RIGHT) {
             output->buttons[13] = 0;
             output->actions |= PORT3DS_ACTION_SCREEN_PAGE;
         }
-        if (input.buttons & PORT3DS_BUTTON_DPAD_LEFT) {
+        if (activePartners & PORT3DS_BUTTON_DPAD_LEFT) {
             output->buttons[15] = 0;
             output->actions |= PORT3DS_ACTION_SCREEN_LOG;
         }
@@ -275,6 +282,8 @@ void Port3dsMapInput(const Port3dsInputState &input, Port3dsMappedState *output,
             SetButton(output, 8, true);
         chord->selectHeld = false;
         chord->selectChordUsed = false;
+    }
+    if (chord) {
         if (chord->suppressedPartners & PORT3DS_BUTTON_L)
             output->buttons[6] = 0;
         if (chord->suppressedPartners & PORT3DS_BUTTON_R)

@@ -994,11 +994,11 @@ void TestInputLog(int step, unsigned elapsed)
     // screen: menu screen, then foot 0 or vehicle 1
     snprintf(detail, sizeof(detail),
              "%d t=%u f=%u pos=%.1f,%.1f,%.1f head=%.0f cam=%.0f,%.0f veh=%d speed=%.2f ls=%d,%d rs=%d,%d "
-             "x=%d sq=%d tr=%d ci=%d menu=%d,%d screen=%d,%d",
+             "x=%d sq=%d tr=%d ci=%d r1=%d menu=%d,%d screen=%d,%d",
              step, elapsed, (unsigned)CTimer::m_FrameCounter, position.x, position.y, position.z, heading, camera, pitch,
              vehicle ? (int)vehicle->GetModelIndex() : -1, speed, pad.LeftStickX, pad.LeftStickY, pad.RightStickX,
              pad.RightStickY, pad.ButtonCross, pad.ButtonSquare, pad.ButtonTriangle, pad.ButtonCircle,
-             FrontEndMenuManager.m_field5c ? 1 : 0, FrontEndMenuManager.CurrentOption,
+             pad.RightShoulder1, FrontEndMenuManager.m_field5c ? 1 : 0, FrontEndMenuManager.CurrentOption,
              (int)FrontEndMenuManager.PortCurrentScreen(), (int)FrontEndMenuManager.RedefiningControls);
     PortDiagEvent("test input: step", detail);
 }
@@ -2871,6 +2871,20 @@ void TestInputSnapFires(const Port3dsScriptStep &step)
     PortDiagEvent("test input: fires", detail);
 }
 
+// Log the player's held weapon and its ammunition at a labeled snap.
+void TestInputSnapWeapon(const char *label)
+{
+    CPlayerPed *ped = FindPlayerPed();
+    if (!ped)
+        return;
+    CWeapon *weapon = ped->GetWeapon();
+    char detail[96];
+    snprintf(detail, sizeof(detail), "%s type=%d state=%d clip=%d total=%d menu=%d", label, (int)weapon->GetWeaponType(),
+             (int)weapon->GetWeaponState(), weapon->GetWeaponAmmoInClip(), weapon->GetWeaponAmmoTotal(),
+             FrontEndMenuManager.m_field5c ? 1 : 0);
+    PortDiagEvent("test input: weapon", detail);
+}
+
 // Log what the game has sent after the player, as a labeled snap finds it:
 // - the wanted stars, police and news helicopters not brought down, and roadblocks met so far
 // - the health of the player's vehicle
@@ -2911,6 +2925,7 @@ void TestInputSnapCounters(const Port3dsScriptStep &step)
     if (strcmp(step.label, "-") != 0) {
         PortRenderLinearSnap(step.label);
         TestInputSnapFires(step);
+        TestInputSnapWeapon(step.label);
         if (testRoadBlockWatch)
             TestInputSnapPursuit(step.label);
     }

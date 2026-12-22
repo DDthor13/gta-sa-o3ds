@@ -194,6 +194,23 @@ void ScreenActions(unsigned actions)
     previousScreenActions = actions;
 }
 
+// The cleared pad would read a button held through the menu as pressed again:
+// - put it into the last frame, which the pad update takes as old
+void ResumeHeldInputs(const Port3dsControlMap &map, unsigned held)
+{
+    Port3dsMappedState mapped;
+    memset(&mapped, 0, sizeof(mapped));
+    Port3dsMapHeldInputs(map, held, &mapped);
+    const DIJOYSTATE2 last = ControlsManager.m_NewJoyState;
+    memcpy(ControlsManager.m_NewJoyState.rgbButtons, mapped.buttons, sizeof(mapped.buttons));
+    int padID = 0;
+    RsPadEventHandler(rsPADBUTTONDOWN, &padID);
+    ControlsManager.m_NewJoyState = last;
+    CPad *pad = CPad::GetPad(0);
+    pad->NewState = pad->PCTempJoyState;
+    pad->PCTempJoyState.Clear();
+}
+
 bool DescribeSystem()
 {
     char text[48];
@@ -952,7 +969,7 @@ int CapturePad(unsigned int padID)
     Port3dsRouteSticks(input, controlMap, circleCfg, cstickAxisCfg, &mapped);
     // The physical D-Pad drives hydraulics, so buttons are remapped only afterwards.
     Port3dsApplyLowriderDpadHydraulics(&mapped, IsLowriderChallengeHydraulicsActive());
-    Port3dsRemapButtons(controlMap, &inputRemapState, &mapped);
+    Port3dsRemapButtons(controlMap, FrontEndMenuManager.m_field5c, &inputRemapState, &mapped);
     SendNativeActions(mapped.actions);
     ScreenActions(mapped.actions);
 
@@ -969,6 +986,8 @@ int CapturePad(unsigned int padID)
     if (skipPress)
         state.rgbButtons[1] = 0x80;
 
+    if (inputRemapState.resumed)
+        ResumeHeldInputs(controlMap, inputRemapState.resumed);
     if (ControlsManager.m_bJoyJustInitialised) {
         ControlsManager.m_OldJoyState = state;
         ControlsManager.m_NewJoyState = state;
