@@ -807,6 +807,8 @@ void CMenuManager::DrawStandardMenus(bool8 DrawingCurrentScreen)
     {
 #ifdef PLATFORM_3DS
         SyncMainMenuUpdateEntry();
+        if (DrawingCurrentScreen)
+            PortFrontendDrawVersionLabel(this);
 #endif
     }
 #ifdef PLATFORM_3DS

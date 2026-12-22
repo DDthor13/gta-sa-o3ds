@@ -90,6 +90,8 @@ void PortFrontendResetDisplayHudDefaults();
 void PortFrontendResetGraphicsDefaults();
 void PortFrontendResetControlsDefaults();
 bool PortFrontendDrawHelperText(CMenuManager *menu, char *passedHelper);
+// Print the build version in the bottom-left corner of the main menu.
+void PortFrontendDrawVersionLabel(CMenuManager *menu);
 bool8 PortFrontendScanMissionPacks(CMenuManager *menu);
 int PortFrontendRedefineFirst(int selection, int rows);
 void PortFrontendRedefineFit(char *text, float scaleX, float scaleY, float width);

@@ -1285,6 +1285,28 @@ bool8 PortFrontendScanMissionPacks(CMenuManager *menu)
     return packFound;
 }
 
+void PortFrontendDrawVersionLabel(CMenuManager *menu)
+{
+    char ascii[48];
+    snprintf(ascii, sizeof(ascii), "v%s", PortUpdateCurrentVersion());
+
+    float sx = 0.0f;
+    float sy = 0.0f;
+    PortUiFrontendFontScale(PORT_UI_TIER_HINT_FOOTER, (float)RsGlobal.screenWidth, (float)RsGlobal.screenHeight, &sx,
+                            &sy);
+    CFont::SetFontStyle(FO_FONT_STYLE_STANDARD);
+    CFont::SetScaleLang(sx, sy);
+    CFont::SetOrientation(FO_LEFT);
+    CFont::SetWrapx((float)RsGlobal.screenWidth);
+    CFont::SetEdge(1);
+    CFont::SetDropColor(CRGBA(0, 0, 0, 255));
+    CFont::SetColor(CRGBA(172, 203, 241, 255));
+    AsciiToGxtChar(ascii, gGxtString);
+    // Mirror the helper footer margin so both corners share one baseline.
+    CFont::PrintStringFromBottom(menu->StretchX(640.0f - HELPER_TEXT_X),
+                                 RsGlobal.screenHeight - menu->StretchY(HELPER_TEXT_BOTTOM), gGxtString);
+}
+
 int PortFrontendRedefineFirst(int selection, int rows)
 {
     if (selection < gRedefineFirstRow)
