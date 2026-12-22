@@ -273,6 +273,7 @@ AZAHAR_CONFIG = Path(".config/azahar-emu") if is_linux() else AZAHAR_DATA / "con
 _LINUX_LAUNCHERS = {}
 FAULT_TYPE = re.compile(r"Exception Type:\s*([^\r\n]+)", re.IGNORECASE)
 FAULT_PC = re.compile(r"\bPC\s+0x([0-9a-fA-F]+)(?=\s|$)", re.MULTILINE)
+UNMAPPED = re.compile(r"unmapped ((?:Read|Write)\w+)[^@\r\n]*@ 0x([0-9a-fA-F]+)[^\r\n]*? at PC 0x([0-9a-fA-F]+)")
 CPU_JIT = re.compile(r"Core_UseCpuJit:\s*(true|false)")
 
 
@@ -1369,6 +1370,15 @@ def find_fault(emulator_log):
     return {"type": match.group(1), "address": int(pc.group(1), 16), "report": report}
 
 
+def find_unmapped(emulator_log):
+    # The emulator logs these and carries on, where the console stops with a data abort.
+    found = [{"access": access, "target": int(target, 16), "address": int(pc, 16)}
+             for access, target, pc in UNMAPPED.findall(emulator_log)]
+    # The runner itself reads the display pages, which the game maps only while it draws.
+    return [entry for entry in found
+            if not (entry["access"] == "ReadBlock" and entry["target"] & ~0xfff in DISPLAY_PAGES)]
+
+
 def default_addr2line():
     devkitarm = os.environ.get("DEVKITARM")
     if devkitarm:
@@ -1577,12 +1587,17 @@ def run_attempt(options, profile, app, mode):
         result["fault"] = fault
         with (output / "fault.log").open("w", encoding="utf-8") as fault_log:
             fault_log.write(fault["report"].rstrip() + "\n\nResolved faulting PC:\n" + fault["resolution"] + "\n")
+    unmapped = find_unmapped(emulator_text)
+    if unmapped:
+        first = unmapped[0]
+        where = " ".join(resolve_fault(first, options.elf, options.addr2line).split())
+        result["unmapped"] = {"count": len(unmapped), **first, "resolution": where}
     return result
 
 
 def completed(attempt):
     return (attempt["marker_seen"] and (attempt["screenshots"] or attempt.get("left") is not None)
-            and not attempt["fault"] and not attempt["error"])
+            and not attempt["fault"] and not attempt["error"] and not attempt.get("unmapped"))
 
 
 def summarize(options, attempts):
@@ -1598,6 +1613,11 @@ def summarize(options, attempts):
         return "unconfirmed-fault", "FAIL: JIT faulted and the interpreter retry did not complete"
     if last["fault"]:
         return "port-defect", "FAIL: interpreter guest fault; see resolved fault.log"
+    if last.get("unmapped"):
+        entry = last["unmapped"]
+        message = (f"FAIL: {entry['count']} accesses to unmapped memory, which stop the console; first "
+                   f"{entry['access']} at 0x{entry['target']:08x} from {entry['resolution']}")
+        return "port-defect", message + (f"; also {last['error']}" if last["error"] else "")
     return "fail", f"FAIL: {last['error'] or 'run did not complete'}"
 
 
