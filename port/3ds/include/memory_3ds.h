@@ -33,7 +33,8 @@
 #define GTASA_3DS_AUDIO_OUTPUT_FRAMES 512
 // Six buffers provide a 93.9 ms NDSP queue at 32728 Hz.
 #define GTASA_3DS_AUDIO_OUTPUT_BUFFERS 6
-#define GTASA_3DS_AUDIO_MAX_BUFFERS 32
+// One stream, 23 static channels, and a stop fade for each of the 24.
+#define GTASA_3DS_AUDIO_MAX_BUFFERS 48
 #define GTASA_3DS_AUDIO_MAX_BUFFER_BYTES (1024 * 1024)
 #define GTASA_3DS_AUDIO_PCM_BUDGET (4 * 1024 * 1024)
 // Buffer creation flag skipping zero-fill when the caller writes every byte.

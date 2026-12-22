@@ -143,7 +143,13 @@ void CAEScriptAudioEntity::PlayLoadedMissionAudio(UInt8 Slot)
 
     if (Slot < NUM_MISSION_AUDIO_SLOTS && m_MissionSlotSettings[Slot].BankID >= 0 &&
         m_MissionSlotSettings[Slot].SoundID >= 0 &&
+#ifdef PLATFORM_3DS
+        // A line given up reports as loaded while its slot can hold another line.
+        AEAudioHardware.IsSoundLoaded(m_MissionSlotSettings[Slot].BankID, m_MissionSlotSettings[Slot].SoundID,
+                                      Slot + SND_BANK_SLOT_MISSION1))
+#else
         GetMissionAudioLoadingStatus(Slot) == 1)
+#endif
     {
         if (m_MissionSlotSettings[Slot].AudioEvent == 0xffff)  // no event given: the sound plays silent
             fEventVolume = AE_VOLUME_SILENT;

@@ -620,6 +620,41 @@ bool PortStatPath(const char *path, struct stat *info)
     return stat(resolved, info) == 0;
 }
 
+bool PortFindBrokenAudioFile(char *name, size_t nameSize)
+{
+    // Sizes in bytes: a table holds whole records after its header.
+    struct AudioTable {
+        const char *name;
+        long header;
+        long record;
+    };
+    static const AudioTable TABLES[] = {
+        {"BANKSLOT.DAT", 2, 4820}, {"BANKLKUP.DAT", 0, 12}, {"PAKFILES.DAT", 0, 52},
+        {"TRAKLKUP.DAT", 0, 12},   {"STRMPAKS.DAT", 0, 16},
+        // The game reads 45401 event volumes and leaves out any later byte.
+        {"EVENTVOL.DAT", 45400, 1},
+    };
+    for (size_t i = 0; i < sizeof(TABLES) / sizeof(TABLES[0]); i++) {
+        snprintf(name, nameSize, "AUDIO\\CONFIG\\%s", TABLES[i].name);
+        struct stat info;
+        if (!PortStatPath(name, &info))
+            return true;
+        const long bytes = (long)info.st_size - TABLES[i].header;
+        if (bytes <= 0 || bytes % TABLES[i].record != 0)
+            return true;
+    }
+
+    // The game starts only with its first track pack; later ones may be absent.
+    char packName[17] = "";  // The first record opens with this name.
+    FILE *packs = PortOpenPath("AUDIO\\CONFIG\\STRMPAKS.DAT", "rb");
+    if (packs) {
+        packName[fread(packName, 1, sizeof(packName) - 1, packs)] = '\0';
+        fclose(packs);
+    }
+    snprintf(name, nameSize, "AUDIO\\STREAMS\\%s", packName);
+    return !FoundReadable(name);
+}
+
 extern "C" int gtasa_chdir(const char *path)
 {
     char folder[MAX_CACHED_PATH_LENGTH];

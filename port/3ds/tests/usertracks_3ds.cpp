@@ -112,6 +112,58 @@ bool WriteSyntheticVbrMp3(const std::string &path, int framesCount)
     return true;
 }
 
+void PutBe32(unsigned char *out, uint32_t v)
+{
+    out[0] = (unsigned char)(v >> 24);
+    out[1] = (unsigned char)(v >> 16);
+    out[2] = (unsigned char)(v >> 8);
+    out[3] = (unsigned char)v;
+}
+
+// Build a VBR file: a quiet first quarter, then mixed 192 and 320 kbps frames.
+// - tag names an optional leading "VBRI" or "Xing" header frame
+// - writtenFrames below framesCount cuts the file short of what its header counts
+bool WriteLongVbrMp3(const std::string &path, int framesCount, const char *tag, int writtenFrames)
+{
+    static const unsigned char BITRATE_BYTE[3] = {0x90, 0xB0, 0xE0};  // 128, 192, 320 kbps
+    static const size_t FRAME_BYTES[3] = {417, 626, 1044};
+    std::vector<int> kinds;
+    uint32_t audioBytes = tag ? 626 : 0;
+    for (int i = 0; i < framesCount; i++) {
+        kinds.push_back(i < framesCount / 4 ? 0 : (i % 3 == 0 ? 2 : 1));
+        audioBytes += (uint32_t)FRAME_BYTES[kinds.back()];
+    }
+
+    FILE *f = fopen(path.c_str(), "wb");
+    if (!f)
+        return false;
+    unsigned char frame[1044];
+    memset(frame, 0, sizeof(frame));
+    frame[0] = 0xFF;
+    frame[1] = 0xFB;  // MPEG-1, Layer III, no CRC
+    if (tag) {
+        frame[2] = BITRATE_BYTE[1];
+        memcpy(frame + 36, tag, 4);
+        if (memcmp(tag, "VBRI", 4) == 0) {
+            frame[41] = 1;
+            PutBe32(frame + 46, audioBytes);
+            PutBe32(frame + 50, (uint32_t)framesCount);
+        } else {
+            PutBe32(frame + 40, 3);  // Frame and byte counts follow
+            PutBe32(frame + 44, (uint32_t)framesCount);
+            PutBe32(frame + 48, audioBytes);
+        }
+        fwrite(frame, 1, FRAME_BYTES[1], f);
+        memset(frame + 36, 0, 20);
+    }
+    for (int i = 0; i < writtenFrames; i++) {
+        frame[2] = BITRATE_BYTE[kinds[(size_t)i]];
+        fwrite(frame, 1, FRAME_BYTES[kinds[(size_t)i]], f);
+    }
+    fclose(f);
+    return true;
+}
+
 std::vector<unsigned char> BuildWav(uint16_t formatTag, uint16_t channels, uint32_t sampleRate, uint16_t bitsPerSample,
                                     int durationMs, bool withExtraChunks)
 {
@@ -247,6 +299,74 @@ ULONG CAEDataStream::AddRef() { return ++m_cRefs; }
 ULONG CAEDataStream::Release() { return --m_cRefs; }
 
 namespace {
+
+long AbsDiff(long a, long b)
+{
+    return a > b ? a - b : b - a;
+}
+
+// Open, play, and seek a long VBR file while counting the bytes read from the card.
+void CheckLongVbr(const char *name, const char *tag, int writtenFrames, long openTolerancePercent)
+{
+    const int FRAMES = 4000;
+    const unsigned long REFILL_BYTES = 0x18000;
+    char path[128];
+    snprintf(path, sizeof(path), "/tmp/gtasa-3ds-utrax-%ld-%s.mp3", (long)getpid(), name);
+    CHECK(WriteLongVbrMp3(path, FRAMES, tag, writtenFrames));
+
+    // The decoder plays the VBRI header frame as silence and leaves out the Xing one.
+    const unsigned long long pcmFrames =
+        (unsigned long long)(writtenFrames + (tag && strcmp(tag, "VBRI") == 0 ? 1 : 0)) * 1152ull;
+    const long realMs = (long)(pcmFrames * 1000ull / 44100ull);
+
+    PortMp3ResetHostIoStats();
+    CAudioFileQT dec(DupPath(path), 60);
+    CHECK(dec.Initialise());
+    const unsigned long long openBytes = PortMp3GetHostBytesRead();
+    const long openMs = dec.GetStreamLengthMs();
+    CHECK(openBytes < 64ull * 1024ull);
+    CHECK(AbsDiff(openMs, realMs) <= realMs * openTolerancePercent / 100 + 30);
+
+    std::vector<unsigned char> pcm(REFILL_BYTES);
+    unsigned long long played = 0;
+    unsigned long long mostPerRefill = 0;
+    long exactAtMs = -1;
+    for (;;) {
+        PortMp3ResetHostIoStats();
+        const long got = dec.FillBuffer(&pcm[0], REFILL_BYTES);
+        if (PortMp3GetHostBytesRead() > mostPerRefill)
+            mostPerRefill = PortMp3GetHostBytesRead();
+        if (got <= 0)
+            break;
+        played += (unsigned long long)got / 4ull;
+        CHECK(AbsDiff(dec.GetStreamPlayTimeMs(), (long)(played * 1000ull / 44100ull)) <= 1);
+        if (exactAtMs < 0 && AbsDiff(dec.GetStreamLengthMs(), realMs) <= 30)
+            exactAtMs = dec.GetStreamPlayTimeMs();
+    }
+    printf("%s: open read %llu bytes, length %ld of %ld ms, most per refill %llu bytes, exact at %ld ms\n", name,
+           openBytes, openMs, realMs, mostPerRefill, exactAtMs);
+    CHECK(played == pcmFrames);
+    CHECK(mostPerRefill < 96ull * 1024ull);
+    CHECK(exactAtMs >= 0 && exactAtMs < realMs * 3 / 4);
+    CHECK(AbsDiff(dec.GetStreamLengthMs(), realMs) <= 30);
+
+    // Restart, then seek straight after opening as a radio start does
+    dec.SetCursor(1);
+    CHECK(dec.GetStreamPlayTimeMs() == 0);
+    CHECK(dec.FillBuffer(&pcm[0], REFILL_BYTES) == (long)REFILL_BYTES);
+
+    CAudioFileQT seeker(DupPath(path), 61);
+    CHECK(seeker.Initialise());
+    const long targetMs = realMs * 2 / 3;
+    seeker.SetCursor((unsigned long)targetMs);
+    CHECK(AbsDiff(seeker.GetStreamPlayTimeMs(), targetMs) <= 1);
+    CHECK(AbsDiff(seeker.GetStreamLengthMs(), realMs) <= 30);
+    unsigned long long rest = 0;
+    for (long got; (got = seeker.FillBuffer(&pcm[0], REFILL_BYTES)) > 0;)
+        rest += (unsigned long long)got / 4ull;
+    CHECK(AbsDiff((long)(rest * 1000ull / 44100ull), realMs - targetMs) <= 30);
+    unlink(path);
+}
 
 void CheckMp3Decoder()
 {
@@ -644,6 +764,10 @@ void CheckAutoScanIndexComparison()
 int main()
 {
     CheckMp3Decoder();
+    CheckLongVbr("vbri", "VBRI", 4000, 0);
+    CheckLongVbr("vbri-cut-short", "VBRI", 2000, 5);
+    CheckLongVbr("no-header", NULL, 4000, 5);
+    CheckLongVbr("xing", "Xing", 4000, 0);
     CheckWaveDecoder();
     CheckAutoScanIndexComparison();
     if (failures) {

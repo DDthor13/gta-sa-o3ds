@@ -106,6 +106,9 @@ protected:
     void *m_pReadScratch;
     UInt32 m_nReadScratchSize;
     Bool8 m_bReadScratchInUse;
+    // Per bank slot, the last sound given up; scripts stop waiting for it.
+    Int16 m_GivenUpBank[60];
+    Int16 m_GivenUpSound[60];
 #endif
 
 public:
@@ -126,6 +129,11 @@ protected:
     // real name unknown: named from what it does: lays the bank slots out in SRAMAddress order (was sub_4dfba0)
     void CalculateBankSlotAddresses();
     void ReleaseBankRequest(int Index);
+    void GiveUpBankRequest(int Index);
+#ifdef PLATFORM_3DS
+    void MarkSoundGivenUp(Int16 BankID, Int16 SoundID, Int16 BankSlotID);
+    bool IsSoundGivenUp(Int16 BankID, Int16 SoundID, Int16 BankSlotID) const;
+#endif
     void ReleaseReadBuffer(void *pBuffer);
     int FindFreeRequestSlot();
     Bool8 StartBankRequestRead(int Index, UInt32 NumSectors, int32 NextStatus, int &ChannelStatus);

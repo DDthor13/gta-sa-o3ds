@@ -5,9 +5,11 @@
 #include "Audio/AEAudioHardware.h"
 #include "Audio/AEAudioUtility.h"
 #include "Audio/AESmoothFadeThread.h"
+#include "Audio/AEStaticChannel.h"
 #include "Audio/AEStreamingChannel.h"
 #include "Audio/AEStreamingDecoder.h"
 #include "Audio/eax.h"
+#include "Core/Timer.h"
 #include "audio_stats_3ds.h"
 #include "diagnostics_3ds.h"
 #include "memory_3ds.h"
@@ -21,6 +23,7 @@
 
 CAEAudioHardware AEAudioHardware;
 CAESmoothFadeThread AESmoothFadeThread;
+uint32 CTimer::m_snTimeInMilliseconds;
 
 struct Thread_tag {
     pthread_t thread;
@@ -823,6 +826,70 @@ void TestEaxReverbPropertySetAndWetTail()
     device->Release();
 }
 
+// Every channel stops an audible sound and starts another in the same pass
+void TestReplaceAllChannelsInOnePass()
+{
+    // Channels as the game allocates them: one stream and the rest static
+    const unsigned int STATIC_CHANNELS = 23;
+    const unsigned int SOUND_BYTES = 8 * 1024;
+    static short sound[SOUND_BYTES / 2];
+    for (unsigned int i = 0; i < SOUND_BYTES / 2; i++)
+        sound[i] = 8000;
+
+    ResetHostStubs(0);
+    LPDIRECTSOUND8 device = NULL;
+    CHECK(DirectSoundCreate8(NULL, &device, NULL) == DS_OK);
+    AESmoothFadeThread.SetSmoothFadeLimit(STATIC_CHANNELS + 1);
+    CHECK(AESmoothFadeThread.Initialise());
+    AESmoothFadeThread.Start();
+
+    CAEStreamingChannel stream(device, 0);
+    CHECK(stream.Initialise());
+    CAEStaticChannel *channels[STATIC_CHANNELS];
+    unsigned int started = 0;
+    for (unsigned int i = 0; i < STATIC_CHANNELS; i++) {
+        channels[i] = new CAEStaticChannel(device, (UInt16)(i + 1), false, 32728, 16);
+        if (channels[i]->SetAudioData(sound, SOUND_BYTES, (UInt16)i, 0, 0, 32728)) {
+            started++;
+            channels[i]->SetVolume(0.0f);
+            channels[i]->Play(0, 0, 1.0f);
+            channels[i]->SynchPlayback();
+            channels[i]->Service();
+        }
+    }
+    CHECK(started == STATIC_CHANNELS);
+    StepMixerBlocks(1);
+
+    for (unsigned int pass = 0; pass < 3; pass++) {
+        unsigned int replaced = 0;
+        for (unsigned int i = 0; i < STATIC_CHANNELS; i++)
+            channels[i]->Stop();
+        for (unsigned int i = 0; i < STATIC_CHANNELS; i++) {
+            if (!channels[i]->SetAudioData(sound, SOUND_BYTES, (UInt16)i, 0, 0, 32728))
+                continue;
+            replaced++;
+            channels[i]->SetVolume(0.0f);
+            channels[i]->Play(0, 0, 1.0f);
+            channels[i]->SynchPlayback();
+            channels[i]->Service();
+        }
+        printf("replaced in pass %u: %u of %u\n", pass, replaced, STATIC_CHANNELS);
+        CHECK(replaced == STATIC_CHANNELS);
+
+        // The stopped sounds fade out and give their places back
+        for (unsigned int step = 0; step < 6; step++) {
+            fakeTimeMs += 16;
+            StepMixerBlocks(1);
+        }
+    }
+
+    for (unsigned int i = 0; i < STATIC_CHANNELS; i++)
+        delete channels[i];
+    AESmoothFadeThread.Stop();
+    AESmoothFadeThread.WaitForExit();
+    device->Release();
+}
+
 }  // namespace
 
 // Libctru, port, and Win32 stubs
@@ -977,15 +1044,6 @@ void PortDiagReport(const char *event, const char *detail)
 CAEStreamThread::CAEStreamThread() {}
 CAEStreamThread::~CAEStreamThread() {}
 CAEAudioHardware::CAEAudioHardware() : m_nDA8(0) {}
-CAESmoothFadeThread::CAESmoothFadeThread() {}
-CAESmoothFadeThread::~CAESmoothFadeThread() {}
-bool CAESmoothFadeThread::RequestFade(IDirectSoundBuffer *, float, Int16, bool) { return false; }
-void CAESmoothFadeThread::CancelFade(IDirectSoundBuffer *) {}
-void CAESmoothFadeThread::SetBufferVolume(IDirectSoundBuffer *buffer, float volume)
-{
-    if (buffer)
-        buffer->SetVolume((LONG)(volume * 100.0f));
-}
 uint64 CAEAudioUtility::GetCurrentTimeInMilliseconds() { return fakeTimeMs; }
 Int32 CAEAudioUtility::ConvertFromBytesToMS(UInt32 bytes, UInt32 rate, UInt16 channels)
 {
@@ -1015,6 +1073,7 @@ int main()
     TestDeferredAndImmediate3D();
     TestConcurrentMixAndRelease();
     TestEaxReverbPropertySetAndWetTail();
+    TestReplaceAllChannelsInOnePass();
     if (failures) {
         printf("%d checks failed\n", failures);
         return 1;
