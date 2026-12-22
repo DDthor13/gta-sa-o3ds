@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include <string>
 #include <vector>
@@ -815,6 +816,79 @@ void TestPack()
           !TexCache::IsTxdName("txd"));
 }
 
+// The checksum of the caches already on players' cards, four bits at a time
+uint32_t ReferenceCrc32(uint32_t crc, const uint8_t *data, size_t bytes)
+{
+    static const uint32_t nibbles[16] = {
+        0x00000000, 0x1db71064, 0x3b6e20c8, 0x26d930ac, 0x76dc4190, 0x6b6b51f4, 0x4db26158, 0x5005713c,
+        0xedb88320, 0xf00f9344, 0xd6d6a3e8, 0xcb61b38c, 0x9b64c2b0, 0x86d3d2d4, 0xa00ae278, 0xbdbdf21c,
+    };
+    crc = ~crc;
+    for (size_t i = 0; i < bytes; i++) {
+        crc ^= data[i];
+        crc = (crc >> 4) ^ nibbles[crc & 15];
+        crc = (crc >> 4) ^ nibbles[crc & 15];
+    }
+    return ~crc;
+}
+
+// Shortest of many runs in processor time, so that a loaded host changes little
+double CrcMicroseconds(uint32_t (*crc)(uint32_t, const uint8_t *, size_t), const Bytes &data)
+{
+    volatile uint32_t sink = 0;
+    double shortest = 0;
+    for (int run = 0; run < 200; run++) {
+        struct timespec start, end;
+        clock_gettime(CLOCK_THREAD_CPUTIME_ID, &start);
+        sink = crc(sink, &data[0], data.size());
+        clock_gettime(CLOCK_THREAD_CPUTIME_ID, &end);
+        double elapsed = (end.tv_sec - start.tv_sec) * 1e6 + (end.tv_nsec - start.tv_nsec) / 1e3;
+        if (run == 0 || elapsed < shortest)
+            shortest = elapsed;
+    }
+    return shortest;
+}
+
+uint32_t CacheCrc32(uint32_t crc, const uint8_t *data, size_t bytes)
+{
+    return TexCache::Crc32(crc, data, bytes);
+}
+
+void TestCrc()
+{
+    Bytes data(100000);
+    uint32_t random = 0x2545f491;
+    for (size_t i = 0; i < data.size(); i++) {
+        random ^= random << 13;
+        random ^= random >> 17;
+        random ^= random << 5;
+        data[i] = (uint8_t)(random >> 11);
+    }
+
+    // Every short length from every alignment, from a fresh and a running checksum
+    for (size_t start = 0; start < 16; start++)
+        for (size_t bytes = 0; bytes <= 64; bytes++) {
+            const uint8_t *at = &data[start * 17];
+            CHECK(TexCache::Crc32(0, at, bytes) == ReferenceCrc32(0, at, bytes));
+            CHECK(TexCache::Crc32(random + bytes, at, bytes) == ReferenceCrc32(random + bytes, at, bytes));
+        }
+    // Every value of a byte in every table
+    for (int value = 0; value < 256; value++)
+        for (int place = 0; place < 4; place++) {
+            uint8_t word[4] = {0, 0, 0, 0};
+            word[place] = (uint8_t)value;
+            CHECK(TexCache::Crc32(0, word, 4) == ReferenceCrc32(0, word, 4));
+        }
+    uint32_t whole = ReferenceCrc32(0, &data[0], data.size());
+    CHECK(TexCache::Crc32(0, &data[0], data.size()) == whole);
+    CHECK(TexCache::Crc32(TexCache::Crc32(0, &data[0], 33333), &data[33333], data.size() - 33333) == whole);
+
+    double before = CrcMicroseconds(ReferenceCrc32, data);
+    double now = CrcMicroseconds(CacheCrc32, data);
+    printf("checksum of 100000 bytes: %.1f us, four bits at a time: %.1f us\n", now, before);
+    CHECK(now * 1.5 < before);
+}
+
 void TestLookup()
 {
     CHECK(TexCache::IsExcludedSource("models/player.img"));
@@ -922,6 +996,7 @@ int main()
     TestMalformed();
     TestNativeHeader();
     TestPack();
+    TestCrc();
     TestLookup();
     TestImg();
     TestMipPolicy();
