@@ -62,6 +62,10 @@ SFX_PACK_RECORD_BYTES = 52
 STREAM_PACK_RECORD_BYTES = 16
 # Beat list and stream list ahead of a track's Ogg data
 TRACK_HEADER_BYTES = 8068
+# The header's stream list: data size, rate and headroom of up to 8 streams
+TRACK_STREAMS_OFFSET = 8000
+TRACK_STREAMS = 8
+TRACK_STREAM_BYTES = 8
 # Stream archives are XOR-ed with this key, by file offset
 STREAM_KEY = bytes.fromhex("ea3ac4a19aa814f348b0d7239de8fff1")
 ARCHIVE_SECTOR_BYTES = 2048
@@ -283,19 +287,43 @@ def read_speech(game, event):
     return name, rate, to_samples(data)
 
 
+def unscramble(data, offset):
+    """Return stream archive data read from a file offset in the clear."""
+    size = len(data)
+    turn = offset % len(STREAM_KEY)
+    mask = (STREAM_KEY[turn:] + STREAM_KEY[:turn]) * (size // len(STREAM_KEY) + 1)
+    return (int.from_bytes(data, "little") ^ int.from_bytes(mask[:size], "little")).to_bytes(size, "little")
+
+
+def track_data_bytes(header, size):
+    """Return the size of a track's Ogg data from its header and lookup size.
+
+    The lookup size of most radio station tracks counts the header as well.
+    All other tracks, some of the same stations too, have the data size alone.
+    The header's stream list tells which, as it always holds the data size.
+    """
+    sizes = [
+        struct.unpack_from("<I", header, TRACK_STREAMS_OFFSET + stream * TRACK_STREAM_BYTES)[0]
+        for stream in range(TRACK_STREAMS)
+    ]
+    data_bytes = size - TRACK_HEADER_BYTES
+    return data_bytes if data_bytes > 0 and size not in sizes and data_bytes in sizes else size
+
+
 def read_track(game, track):
     """Return the pack name and the Ogg data of a stream track."""
     name, offset, size = lookup_record(game, "TrakLkup.dat", "StrmPaks.dat", STREAM_PACK_RECORD_BYTES, track)
     start = offset + TRACK_HEADER_BYTES
     with open(resolve(game, "audio", "streams", name), "rb") as handle:
-        handle.seek(start)
+        handle.seek(offset)
+        header = handle.read(TRACK_HEADER_BYTES)
+        if len(header) != TRACK_HEADER_BYTES:
+            raise ValueError(f"track {track} is cut short")
+        size = track_data_bytes(unscramble(header, offset), size)
         data = handle.read(size)
     if len(data) != size:
         raise ValueError(f"track {track} is cut short")
-    turn = start % len(STREAM_KEY)
-    mask = (STREAM_KEY[turn:] + STREAM_KEY[:turn]) * (size // len(STREAM_KEY) + 1)
-    data = (int.from_bytes(data, "little") ^ int.from_bytes(mask[:size], "little")).to_bytes(size, "little")
-    return name, data
+    return name, unscramble(data, start)
 
 
 def vorbis_format(data):

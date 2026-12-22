@@ -1953,6 +1953,17 @@ static void CheckHud()
     CHECK(Port3dsParseInputScript("0 hud -1\n", &script) == 1);
     CHECK(Port3dsParseInputScript("0 hud off\n", &script) == 1);
     CHECK(Port3dsParseInputScript("0 hud 0 1\n", &script) == 1);
+    // The second level leaves the texts out too, and only hiding has one
+    CHECK(Port3dsParseInputScript("0 hud 0 texts\n10 hud 0\n20 HUD 0 TEXTS\n30 hud 1\n", &script) == 0);
+    CHECK(script.count == 4);
+    CHECK(script.steps[0].args[0] == 0 && script.steps[0].args[1] == 1);
+    CHECK(script.steps[1].args[0] == 0 && script.steps[1].args[1] == 0);
+    CHECK(script.steps[2].args[0] == 0 && script.steps[2].args[1] == 1);
+    CHECK(script.steps[3].args[0] == 1 && script.steps[3].args[1] == 0);
+    CHECK(Port3dsParseInputScript("0 hud 1 texts\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 hud 0 text\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 hud texts\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 hud 0 texts 1\n", &script) == 1);
 }
 
 int main()

@@ -137,6 +137,8 @@ static_assert(PORT3DS_CUTSCENE_NAME == CUTSCENE_NAME_LENGTH, "a cutscene step ho
 static_assert(PORT3DS_CUTSCENE_AREA_MAX == MAX_VISIBLE_AREAS - 1, "a cutscene step names any interior area");
 // Set while a script hides the top screen HUD and help texts.
 bool testHudHidden;
+// Set while the texts of the top screen are left out as well.
+bool testTextsHidden;
 // The game's script switches as they stood before, put back afterwards.
 bool testHudInfo, testHudRadarOff, testHudAreaOff, testHudVehicleOff, testHudMarkers;
 // Slot index of the saved game a script starts from, or -1 for a new game.
@@ -3656,9 +3658,13 @@ void TestHudHold()
     }
 }
 
-// Hide the top screen HUD for a shot, or put it back as it was.
-void TestInputHud(bool shown)
+// Hide the top screen HUD for a shot, with its texts or without, or put it back as it was.
+void TestInputHud(bool shown, bool textsHidden)
 {
+    if (textsHidden != testTextsHidden) {
+        testTextsHidden = textsHidden;
+        PortDiagEvent("test input: hud", textsHidden ? "texts hidden" : "texts shown");
+    }
     if (shown == !testHudHidden) {
         PortDiagEvent("test input: hud", shown ? "already shown" : "already hidden");
         return;
@@ -4186,7 +4192,7 @@ void TestInputCommandUpdate()
             PortGyroCaptureStop();
             TestInputPhotoRestore();
             if (testHudHidden)
-                TestInputHud(true);
+                TestInputHud(true, false);
             testHealthHold = 0;
             TestInputCarFiresClear();
             PortFxFillSetFlameShare(-1);
@@ -4255,7 +4261,7 @@ void TestInputCommandUpdate()
             TestInputCutscene(step);
             break;
         case PORT3DS_SCRIPT_HUD:
-            TestInputHud(step.args[0] != 0);
+            TestInputHud(step.args[0] != 0, step.args[1] != 0);
             break;
         default:
             break;
@@ -4651,6 +4657,11 @@ int PortTestHarnessTopHudMode(int persisted)
 bool PortTestHudHidden()
 {
     return testHudHidden;
+}
+
+bool PortTestTextsHidden()
+{
+    return testTextsHidden && !FrontEndMenuManager.m_field5c && !PortRenderIsBottomPass();
 }
 
 bool PortTestHarnessNewGameActive()

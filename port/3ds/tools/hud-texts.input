@@ -1,0 +1,48 @@
+# Test input script: the texts of the top screen left out of a shot, then back.
+# hud 0 texts hides the HUD as hud 0 does and leaves out every text drawn over
+# the top screen too: mission text lines, subtitles, mission titles and the
+# radio station name. hud 0 draws the texts again without the HUD, and hud 1
+# brings both back. A text left out runs its time as if it were seen, so one
+# that ends meanwhile does not come up later.
+# The run starts main.scm mission 11 twice. That mission prints a title between
+# its two cutscenes, so the first is skipped and the second kept. The title
+# shows the first time and is left out the second time. Then mission 22 prints
+# a text line that stays for more than ten seconds: it is seen, left out, seen
+# without the HUD and seen with it.
+# Log: "test input: hud: texts hidden" and "test input: hud: texts shown".
+# A capture can land up to two seconds after its snap.
+# Use: emulator-run.py --until-control --hold 300 --hold-until "clean exit"
+#      --capture-on 'test input: snap: \S+ ' --input-script FILE
+0 name texts
+# Captures hold 400 columns, so the 800-column mono picture would be cut
+150 top2d 0
+300 endmission
+1000 cutscenes 1
+1500 mission 11
+6000 cutscenes 0
+6150 cutscenes 1
+7000 snap title.shown
+9000 snap title.shown2
+11000 snap title.shown3
+13500 cutscenes 0
+17000 endmission
+18000 hud 0 texts
+18500 cutscenes 1
+19000 mission 11
+23500 cutscenes 0
+23650 cutscenes 1
+24500 snap title.hidden
+26500 snap title.hidden2
+28500 snap title.hidden3
+31000 cutscenes 0
+34500 endmission
+35000 hud 1
+36000 mission 22
+39500 snap line.shown
+42000 hud 0 texts
+42500 snap line.hidden
+45000 hud 0
+45500 snap line.only
+48000 hud 1
+48500 snap line.back
+51000 quit

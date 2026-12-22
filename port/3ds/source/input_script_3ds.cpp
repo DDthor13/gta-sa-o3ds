@@ -953,8 +953,13 @@ bool ParseCommand(int command, char **fields, int count, Port3dsScriptStep *step
             return false;
         break;
     case PORT3DS_SCRIPT_HUD:
-        if (count != 1 || !ParseNumber(fields[0], 0, 1, &value[0]))
+        if (count < 1 || count > 2 || !ParseNumber(fields[0], 0, 1, &value[0]))
             return false;
+        if (count == 2) {
+            if (value[0] != 0 || strcasecmp(fields[1], "texts") != 0)
+                return false;
+            value[1] = 1;
+        }
         break;
     }
     step->command = command;

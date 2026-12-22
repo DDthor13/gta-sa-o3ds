@@ -115,6 +115,13 @@ def ogg_page(channels, rate):
     return b"OggS" + bytes([0, 2]) + bytes(20) + bytes([1, len(packet)]) + packet
 
 
+# Track header with the data size of its first streams, unused places filled as the game's are
+def track_header(*sizes):
+    streams = b"".join(struct.pack("<IHh", size, TRACK_RATE, 0) for size in sizes)
+    filler = voice_line.TRACK_STREAMS * voice_line.TRACK_STREAM_BYTES + 4
+    return bytes(voice_line.TRACK_STREAMS_OFFSET) + streams.ljust(filler, b"\xcd")
+
+
 def scramble(data, offset):
     key = voice_line.STREAM_KEY
     return bytes(value ^ key[(offset + place) % len(key)] for place, value in enumerate(data))
@@ -264,6 +271,7 @@ class SourceTests(unittest.TestCase):
         loader = self.source("Audio", "AETrackLoader.h")
         beats, streams = self.defined(loader, "MAX_TRACK_BEATS"), self.defined(loader, "MAX_TRACK_STREAMS")
         self.assertEqual(voice_line.TRACK_HEADER_BYTES, beats * 8 + streams * 8 + 4)
+        self.assertEqual((voice_line.TRACK_STREAMS_OFFSET, voice_line.TRACK_STREAMS), (beats * 8, streams))
 
     def test_stream_key_matches_the_game_sources(self):
         transformer = self.source("Audio", "AEStreamTransformer.cpp")
@@ -335,6 +343,40 @@ class CutsceneTests(VoiceLineCase):
         self.assertEqual(voice_line.vorbis_format(data), (1, TRACK_RATE))
         with self.assertRaisesRegex(ValueError, "not an Ogg Vorbis stream"):
             voice_line.vorbis_format(scramble(data, 1))
+
+    # A stream whose tracks have lookup sizes with the header or without it
+    def make_stream(self, tracks):
+        pack, records = b"", {}
+        for number, (header, data, with_header) in enumerate(tracks):
+            records[number] = (0, len(pack), len(data) + with_header * voice_line.TRACK_HEADER_BYTES)
+            pack += header + data
+        self.write("audio", "CONFIG", "TrakLkup.dat", content=lookup(records, len(tracks)))
+        self.write("audio", "streams", "SCENES", content=scramble(pack, 0))
+
+    def test_tracks_are_read_to_their_own_end(self):
+        data = [ogg_page(1, TRACK_RATE) + samples_of(sound(number, 5000 + number)) for number in range(4)]
+        unused = 0xCDCDCDCD
+        self.make_stream([
+            (track_header(len(data[0])), data[0], True),
+            (track_header(len(data[1])), data[1], False),
+            (track_header(unused, len(data[2])), data[2], False),
+            (track_header(len(data[3])), data[3], True),
+        ])
+        for number, content in enumerate(data):
+            self.assertEqual(voice_line.read_track(self.game, number), ("SCENES", content))
+        # The last track ends with the file and decodes to its own samples
+        last = voice_line.read_track(self.game, 3)[1]
+        self.assertEqual(voice_line.decode_track(self.stub_decoder(), last), sound(3, 5003))
+
+    def test_track_past_the_end_of_its_file_is_cut_short(self):
+        data = ogg_page(1, TRACK_RATE) + samples_of(sound(0, 5000))
+        self.make_stream([(track_header(len(data)), data, True)])
+        path = self.game / "audio" / "streams" / "SCENES"
+        whole = path.read_bytes()
+        for length in (len(whole) - 1, voice_line.TRACK_HEADER_BYTES - 1):
+            path.write_bytes(whole[:length])
+            with self.assertRaisesRegex(ValueError, "track 0 is cut short"):
+                voice_line.read_track(self.game, 0)
 
     def test_span_is_cut_with_a_margin_on_both_sides(self):
         output = self.root / "line.wav"
