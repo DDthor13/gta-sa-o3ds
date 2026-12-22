@@ -321,6 +321,16 @@ float testDriveOffset;
 unsigned testDriveOffsetUntil;
 const float DRIVE_OFFSET_METRES = 2.5f;
 const unsigned DRIVE_OFFSET_MS = 6000;
+// Scripted chase of a moving vehicle by pad input:
+// - its step, the target and the trail it leaves, and the passenger's shots since the start
+int testChaseStep = -1;
+CVehicle *testChaseTarget;
+Port3dsChaseTrail testChaseTrail;
+uint32 testChaseLogged;
+CPed *testChaseGunner;
+uint32 testChaseShotTimer;
+int testChaseShots;
+const uint32 CHASE_LOG_MS = 1000;
 // Lengths of the last driven line added past its end for a halt.
 const float HALT_LINE_SCALE = 4.0f;
 // Road samples of the driven tank, from the wheels' ground and the traffic lanes:
@@ -721,6 +731,19 @@ void TestInputEnexReset()
     testInteriorTargetArea = AREA_MAIN_MAP;
 }
 
+// Forget the chased vehicle, its trail and the counted shots.
+void TestInputChaseEnd()
+{
+    if (testChaseTarget && CPools::GetVehiclePool().IsValidPtr(testChaseTarget))
+        testChaseTarget->CleanUpOldReference((CEntity **)&testChaseTarget);
+    testChaseStep = -1;
+    testChaseTarget = NULL;
+    testChaseGunner = NULL;
+    testChaseShots = 0;
+    testChaseLogged = 0;
+    memset(&testChaseTrail, 0, sizeof(testChaseTrail));
+}
+
 // Clear scripted aiming, driving and roadblock state with their counters.
 void TestInputStripReset()
 {
@@ -741,6 +764,7 @@ void TestInputStripReset()
     testAimAboveSeconds = testAimAboveLongest = 0.0f;
     testAimPitchPeak = -90.0f;
     testDriveStep = testDriveDone = -1;
+    TestInputChaseEnd();
     testDriveOwnsTank = testDriveLegOpen = false;
     testDriveLegs = testDriveStalls = 0;
     testDriveOffset = 0.0f;
@@ -1183,6 +1207,97 @@ void TestRhythmApply(Port3dsInputState *input)
         Port3dsRhythmPress(testRhythmCue, input);
 }
 
+// Return whether a vehicle can be chased: a train runs without a driver, any other needs a living one.
+bool TestInputChaseable(CVehicle *vehicle)
+{
+    return vehicle->GetVehicleType() == VEHICLE_TYPE_TRAIN ||
+           (vehicle->pDriver && vehicle->pDriver->m_nHealth > 0.0f);
+}
+
+// Return the vehicle of a model nearest the player that can be chased.
+CVehicle *TestInputChaseFind(const char *name, CVehicle *own)
+{
+    char *end;
+    int32 model = (int32)strtol(name, &end, 10);
+    if (*end && !CModelInfo::GetModelInfo(name, &model))
+        return NULL;
+    CVehicle *nearest = NULL;
+    float range = 0.0f;
+    CVehiclePool &pool = CPools::GetVehiclePool();
+    for (int i = 0; i < pool.GetSize(); i++) {
+        CVehicle *vehicle = pool.GetSlot(i);
+        if (!vehicle || vehicle == own || vehicle->GetModelIndex() != model || !TestInputChaseable(vehicle))
+            continue;
+        float away = (vehicle->GetPosition() - own->GetPosition()).Magnitude();
+        if (!nearest || away < range) {
+            nearest = vehicle;
+            range = away;
+        }
+    }
+    return nearest;
+}
+
+// Count the first passenger's shots: each one sets his weapon's timer for the next.
+void TestInputChaseShots(CVehicle *own)
+{
+    CPed *gunner = NULL;
+    for (int i = 0; i < MAX_PASSENGERS && !gunner; i++)
+        gunner = own->pPassengers[i];
+    uint32 timer = gunner ? gunner->GetWeapon()->m_nTimer : 0;
+    if (gunner && gunner == testChaseGunner && timer != testChaseShotTimer)
+        testChaseShots++;
+    testChaseGunner = gunner;
+    testChaseShotTimer = timer;
+}
+
+// Ride along the trail of the chased vehicle at the step's place beside it.
+// While a drive step steers, only the trail and the log go on.
+void TestInputChaseApply(CVehicle *own, bool steering, bool stalled, Port3dsInputState *input)
+{
+    const Port3dsScriptStep &step = testInput.steps[testChaseStep];
+    char detail[200];
+    if (TIMER_PAUSED)
+        return;
+    if (!testChaseTarget || !TestInputChaseable(testChaseTarget)) {
+        CVehicle *found = TestInputChaseFind(step.label, own);
+        if (!found)
+            return;
+        if (testChaseTarget)
+            testChaseTarget->CleanUpOldReference((CEntity **)&testChaseTarget);
+        testChaseTarget = found;
+        REGREF(found, (CEntity **)&testChaseTarget);
+        memset(&testChaseTrail, 0, sizeof(testChaseTrail));
+        CVector place = found->GetPosition();
+        snprintf(detail, sizeof(detail), "%s at %.0f,%.0f,%.1f dist=%.0f", step.label, place.x, place.y, place.z,
+                 (place - own->GetPosition()).Magnitude());
+        PortDiagEvent("test input: chase target", detail);
+    }
+    CVector place = own->GetPosition(), target = testChaseTarget->GetPosition();
+    float speed = own->m_vecMoveSpeed.Magnitude() * 50.0f;
+    float targetSpeed = testChaseTarget->m_vecMoveSpeed.Magnitude() * 50.0f;
+    Port3dsChaseTrailAdd(&testChaseTrail, target.x, target.y);
+    Port3dsChasePoint point;
+    Port3dsChaseFollow(&testChaseTrail, place.x, place.y, target.x, target.y,
+                       testChaseTarget->GetHeading() * 180.0f / PI, Port3dsChaseAhead(speed), (float)step.args[0],
+                       &point);
+    float heading = own->GetHeading() * 180.0f / PI;
+    float bearing = atan2f(place.x - point.x, point.y - place.y) * 180.0f / PI;
+    if (!steering)
+        Port3dsChaseInput(bearing - heading, own->m_vecTurnSpeed.z * 50.0f * 180.0f / PI, speed, targetSpeed,
+                          point.gap + step.args[1], (float)step.args[2], stalled, input);
+    TestInputChaseShots(own);
+    uint32 now = CTimer::GetTimeInMilliseconds();
+    if (now - testChaseLogged < CHASE_LOG_MS)
+        return;
+    testChaseLogged = now;
+    snprintf(detail, sizeof(detail),
+             "pos=%.0f,%.0f,%.1f speed=%.1f target=%.1f gap=%.1f right=%.1f dist=%.0f stick=%d riders=%d shots=%d "
+             "health=%.0f,%.0f",
+             place.x, place.y, place.z, speed, targetSpeed, point.gap, point.right, (target - place).Magnitude(),
+             input->circleX, (int)own->m_nNumPassengers, testChaseShots, FindPlayerPed()->m_nHealth, own->m_nHealth);
+    PortDiagEvent("test input: chase", detail);
+}
+
 // Script state replaces native input
 void TestInputApply(Port3dsInputState *input)
 {
@@ -1259,11 +1374,14 @@ void TestInputApply(Port3dsInputState *input)
         }
         Port3dsInputScriptHalt(DotProduct(body->m_vecMoveSpeed, body->GetMatrix().GetForward()) * 50.0f, input);
     }
+    bool chasing = testChaseStep >= 0 && vehicle;
     bool steering = step >= 0 && testInput.steps[step].steer && body;
     // Cannon recoil holds the tank back, which is no reason to steer round anything.
     bool recoil = testAimOn && testAimShots && CTimer::GetTimeInMilliseconds() - testAimLastShot < AIM_HIT_WINDOW_MS;
-    float aside = Port3dsInputScriptAside(&testSteer, steering && (!recoil || testSteer.asideUntil), position.x,
-                                          position.y, elapsed);
+    float aside = Port3dsInputScriptAside(&testSteer, (steering || chasing) && (!recoil || testSteer.asideUntil),
+                                          position.x, position.y, elapsed);
+    if (chasing)
+        TestInputChaseApply(vehicle, steering, aside != 0.0f, input);
     if (!steering)
         return;
     // Log each side-step maneuver once when its timer changes.
@@ -3676,6 +3794,8 @@ void TestInputVehicleCreate(CPlayerPed *ped)
         return;
     }
     const bool high = step.args[4] != PORT3DS_SCRIPT_NO_HEIGHT;
+    if (step.args[5] != PORT3DS_SCRIPT_ANY_EXTRA)
+        CVehicleModelInfo::SetComponentsToUse((int8)step.args[5], -1);
     CVehicle *vehicle = CCarCtrl::CreateCarForScript(
         model, CVector((float)step.args[0], (float)step.args[1], high ? (float)step.args[4] : SCRIPT_FIND_GROUND_Z),
         false);
@@ -4460,6 +4580,14 @@ void TestInputCommandUpdate()
             testRhythmMiss = step.args[1];
             snprintf(detail, sizeof(detail), "%s miss=%d%%", testRhythmOn ? "on" : "off", testRhythmMiss);
             PortDiagEvent("test input: rhythm", detail);
+            break;
+        case PORT3DS_SCRIPT_CHASE:
+            // A new place beside the same kind of target keeps the target and its trail.
+            if (!step.args[3] || testChaseStep < 0 ||
+                strcmp(step.label, testInput.steps[testChaseStep].label) != 0)
+                TestInputChaseEnd();
+            if (step.args[3])
+                testChaseStep = (int)(&step - testInput.steps);
             break;
         default:
             break;

@@ -1414,6 +1414,83 @@ static bool Near(float value, float expected)
     return fabsf(value - expected) < 0.05f;
 }
 
+// Verify the chase command, the trail it follows, and its stick, throttle and brake.
+static void CheckChase()
+{
+    CHECK(Port3dsParseInputScript("0 chase freight 5 -12 35\n10 CHASE 471 -2 -200 40\n20 chase -\n", &script) == 0);
+    CHECK(script.count == 3);
+    CHECK(script.steps[0].command == PORT3DS_SCRIPT_CHASE && !script.steps[0].steer &&
+          strcmp(script.steps[0].label, "freight") == 0 && script.steps[0].args[0] == 5 &&
+          script.steps[0].args[1] == -12 && script.steps[0].args[2] == 35 && script.steps[0].args[3] == 1);
+    CHECK(strcmp(script.steps[1].label, "471") == 0 && script.steps[1].args[0] == -2 &&
+          script.steps[1].args[1] == -200 && script.steps[1].args[2] == 40);
+    CHECK(script.steps[2].command == PORT3DS_SCRIPT_CHASE && script.steps[2].label[0] == '\0' &&
+          script.steps[2].args[3] == 0);
+    static const char *const bad[] = {"0 chase",              "0 chase quad",          "0 chase quad 5 -12",
+                                      "0 chase quad 5 -12 0", "0 chase quad 5 -12 41", "0 chase quad 51 -12 30",
+                                      "0 chase quad 5 201 30", "0 chase a/b 5 -12 30", "0 chase - 5 -12 30",
+                                      "0 chase quad 5 -12 30 1"};
+    for (unsigned i = 0; i < sizeof(bad) / sizeof(bad[0]); i++)
+        CHECK(Port3dsParseInputScript(bad[i], &script) == 1);
+
+    // Points closer than the spacing are left out, and the ring drops the oldest ones
+    static Port3dsChaseTrail trail;
+    memset(&trail, 0, sizeof(trail));
+    for (int i = 0; i <= 60; i++)
+        Port3dsChaseTrailAdd(&trail, 0.0f, (float)i);
+    CHECK(trail.count == 21 && Near(trail.y[20], 60.0f));
+
+    // Far from the start the follower is led to it, and the gap counts that way too
+    Port3dsChasePoint point;
+    Port3dsChaseFollow(&trail, 0.0f, -40.0f, 0.0f, 61.0f, 0.0f, 20.0f, 5.0f, &point);
+    CHECK(Near(point.x, 0.0f) && Near(point.y, 0.0f) && Near(point.gap, 101.0f) && trail.passed == 0);
+    // On the trail the point lies ahead and to its right
+    Port3dsChaseFollow(&trail, 4.0f, 10.0f, 0.0f, 61.0f, 0.0f, 20.0f, 5.0f, &point);
+    CHECK(Near(point.x, 5.0f) && Near(point.y, 30.0f) && Near(point.gap, 51.0f) && Near(point.right, 4.0f));
+    CHECK(trail.passed == 3);
+    // Past the end the line runs on through the target along its heading, here west
+    Port3dsChaseFollow(&trail, 0.0f, 55.0f, 0.0f, 61.0f, 90.0f, 20.0f, 5.0f, &point);
+    CHECK(Near(point.x, -14.0f) && Near(point.y, 66.0f) && Near(point.gap, 6.0f));
+    // A passed point is never gone back to
+    Port3dsChaseFollow(&trail, 0.0f, 10.0f, 0.0f, 61.0f, 0.0f, 20.0f, 0.0f, &point);
+    CHECK(trail.passed >= 18);
+    for (int i = 0; i < 2 * PORT3DS_CHASE_POINTS; i++)
+        Port3dsChaseTrailAdd(&trail, 0.0f, 100.0f + 4.0f * i);
+    CHECK(trail.count == 21 + 2 * PORT3DS_CHASE_POINTS && trail.passed == trail.count - PORT3DS_CHASE_POINTS);
+
+    CHECK(Near(Port3dsChaseAhead(0.0f), 8.0f) && Near(Port3dsChaseAhead(20.0f), 20.0f) &&
+          Near(Port3dsChaseAhead(40.0f), 26.0f));
+
+    Port3dsInputState input;
+    memset(&input, 0, sizeof(input));
+    // Behind its place it speeds up past the target, up to the limit
+    Port3dsChaseInput(0.0f, 0.0f, 32.0f, 30.0f, 10.0f, 35.0f, false, &input);
+    CHECK(input.buttons == PORT3DS_BUTTON_A && input.circleX == 0);
+    input.buttons = PORT3DS_BUTTON_B;
+    Port3dsChaseInput(0.0f, 0.0f, 36.0f, 30.0f, 50.0f, 35.0f, false, &input);
+    CHECK(input.buttons == PORT3DS_BUTTON_B);
+    // Ahead of it, it falls back
+    input.buttons = 0;
+    Port3dsChaseInput(0.0f, 0.0f, 30.0f, 30.0f, -20.0f, 35.0f, false, &input);
+    CHECK(input.buttons == PORT3DS_BUTTON_X);
+    // A point to the left takes left stick, a turn already under way eases it
+    input.buttons = 0;
+    Port3dsChaseInput(15.0f, 0.0f, 20.0f, 30.0f, 0.0f, 35.0f, false, &input);
+    CHECK(input.buttons == PORT3DS_BUTTON_A && input.circleX == -119);
+    Port3dsChaseInput(15.0f, 50.0f, 20.0f, 30.0f, 0.0f, 35.0f, false, &input);
+    CHECK(input.circleX == -80);
+    Port3dsChaseInput(-350.0f, 66.0f, 20.0f, 30.0f, 0.0f, 35.0f, false, &input);
+    CHECK(input.circleX == 0);
+    // A sharp turn is taken slowly
+    input.buttons = 0;
+    Port3dsChaseInput(-90.0f, 0.0f, 20.0f, 30.0f, 0.0f, 35.0f, false, &input);
+    CHECK(input.buttons == PORT3DS_BUTTON_X && input.circleX == 156);
+    // A stall reverses on opposite lock
+    input.buttons = 0;
+    Port3dsChaseInput(-90.0f, 0.0f, 0.0f, 30.0f, 0.0f, 35.0f, true, &input);
+    CHECK(input.buttons == PORT3DS_BUTTON_X && input.circleX == -156);
+}
+
 // Verify cannon angles, reach limits, target choice, stick deflection and alignment.
 static void CheckAim()
 {
@@ -1898,6 +1975,7 @@ static void CheckVehicleStart()
           script.steps[2].args[3] == 100 && script.steps[2].args[4] == -1000);
     CHECK(script.steps[3].args[0] == 4000 && script.steps[3].args[1] == -4000 && script.steps[3].args[2] == 360 &&
           script.steps[3].args[3] == 0 && script.steps[3].args[4] == 1000);
+    CHECK(script.steps[0].args[5] == PORT3DS_SCRIPT_ANY_EXTRA && script.steps[1].args[5] == PORT3DS_SCRIPT_ANY_EXTRA);
     // Command steps hold no steering target
     CHECK(!script.steps[0].steer && script.steps[0].input.buttons == 0);
     CHECK(Port3dsParseInputScript("0 vehicle\n", &script) == 1);
@@ -1916,7 +1994,12 @@ static void CheckVehicleStart()
     CHECK(Port3dsParseInputScript("0 vehicle dodo 1700,-900 west\n", &script) == 1);
     CHECK(Port3dsParseInputScript("0 vehicle dodo 1700,-900 90 101\n", &script) == 1);
     CHECK(Port3dsParseInputScript("0 vehicle dodo 1700,-900 90 -1\n", &script) == 1);
-    CHECK(Port3dsParseInputScript("0 vehicle dodo 1700,-900 90 45 1\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 vehicle stallion 1700,-900 90 0 2\n10 vehicle mesa 1700,-900 90 5 -1\n", &script) ==
+          0);
+    CHECK(script.steps[0].args[3] == 0 && script.steps[0].args[5] == 2 && script.steps[1].args[5] == -1);
+    CHECK(Port3dsParseInputScript("0 vehicle dodo 1700,-900 90 45 6\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 vehicle dodo 1700,-900 90 45 -2\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 vehicle dodo 1700,-900 90 45 1 1\n", &script) == 1);
     CHECK(Port3dsParseInputScript("0 vehicle do/do 1700,-900 90\n", &script) == 1);
     CHECK(Port3dsParseInputScript("0 vehicle 0123456789abcdef 1700,-900 90\n", &script) == 1);
 
@@ -2109,6 +2192,7 @@ int main()
     CheckGyroRateAndLockTest();
     CheckStripCommands();
     CheckDrive();
+    CheckChase();
     CheckAim();
     CheckMission();
     CheckSteer();

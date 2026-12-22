@@ -228,10 +228,11 @@ enum Port3dsScriptCommand
     PORT3DS_SCRIPT_BODY,
     // rebuild: rebuild the player model from its clothes and body statistics, on foot only.
     PORT3DS_SCRIPT_REBUILD,
-    // vehicle MODEL X,Y[,Z] H [SPEED]: create a vehicle with the player driving it:
+    // vehicle MODEL X,Y[,Z] H [SPEED [EXTRA]]: create a vehicle with the player driving it:
     // - MODEL is a vehicle model name or number, but no train
     // - X,Y stands it on the ground, X,Y,Z starts it in the air at that height
     // - SPEED is its forward speed in metres per second, 0 by default
+    // - EXTRA picks its optional part 0 to 5, such as a roof, -1 none; the game picks by default
     PORT3DS_SCRIPT_VEHICLE,
     // train KIND X,Y[,Z] H [SPEED]: place a train on the track nearest the point, the player driving it:
     // - KIND is passenger or freight, and H picks the track direction nearest that heading
@@ -265,6 +266,15 @@ enum Port3dsScriptCommand
     // - MISS is the percentage of cues left without a press, 0 by default
     // - logs each cue as hit or missed by the score, and a tally at the end
     PORT3DS_SCRIPT_RHYTHM,
+    // chase TARGET RIGHT FRONT SPEED / chase -: ride with a moving target by pad input, or stop doing so:
+    // - TARGET is a vehicle model name or number, the nearest such train or driven vehicle
+    // - the player's vehicle follows the trail the target leaves from this step on
+    // - RIGHT is metres right of that trail, FRONT metres ahead of the target, both negative the other way
+    // - SPEED is the highest speed in metres per second
+    // - it lasts over later steps, whose own buttons are pressed as well
+    // - a drive step takes the pad over while the trail goes on
+    // - a line each second logs the gap, the passenger's shots and the target
+    PORT3DS_SCRIPT_CHASE,
 };
 
 // Cue types of the beat window that name a stick direction:
@@ -365,10 +375,12 @@ struct Port3dsScriptStep
     // clothes: part, then the texture name packed four characters to an argument, model name as label
     // body: FAT, MUSCLE
     // vehicle and train: X, Y, H, SPEED, Z or PORT3DS_SCRIPT_NO_HEIGHT, model or kind as label
+    // vehicle: EXTRA or PORT3DS_SCRIPT_ANY_EXTRA last
     // cutscene: AREA
     // hud: shown, 1 for texts hidden or 2 for all
     // rhythm: on, MISS
-    int args[5];
+    // chase: RIGHT, FRONT, SPEED, started, target as label
+    int args[6];
     char label[PORT3DS_SCRIPT_LABEL];
 };
 
@@ -447,6 +459,43 @@ void Port3dsInputScriptHalt(float speed, Port3dsInputState *input);
 void Port3dsInputScriptFollow(Port3dsScriptStep *step, float startX, float startY, float x, float y, float offset);
 // Return true once a vehicle has crossed the line through the target, square to its approach.
 bool Port3dsInputScriptPassed(const Port3dsScriptStep &step, float startX, float startY, float x, float y);
+
+// Trail points kept behind a chased vehicle, two kilobytes, and their spacing in metres.
+enum
+{
+    PORT3DS_CHASE_POINTS = 256,
+};
+const float PORT3DS_CHASE_SPACING = 3.0f;
+
+struct Port3dsChaseTrail
+{
+    // Points added so far, and the number of the one last passed; older points are overwritten.
+    int count, passed;
+    float x[PORT3DS_CHASE_POINTS], y[PORT3DS_CHASE_POINTS];
+};
+
+struct Port3dsChasePoint
+{
+    // Point to steer to, and how far the target is ahead along its trail.
+    float x, y, gap;
+    // Distance right of the trail, 0 before its start is reached.
+    float right;
+};
+
+// Add the target's place to its trail once it has moved on by the point spacing.
+void Port3dsChaseTrailAdd(Port3dsChaseTrail *trail, float x, float y);
+// Find the point ahead metres along the trail and right metres beside it, for a follower at x, y:
+// - past the trail's end the line runs on through the target along its heading in degrees
+// - a follower far from the trail's start is led there first
+void Port3dsChaseFollow(Port3dsChaseTrail *trail, float x, float y, float targetX, float targetY, float targetHeading,
+                        float ahead, float right, Port3dsChasePoint *point);
+// Return the distance ahead steered to at a speed in metres per second.
+float Port3dsChaseAhead(float speed);
+// Set stick, throttle and brake for a chase:
+// - error is the bearing to the point off the heading, turnRate the present turn, both positive to the left
+// - shortBy is how many metres the follower still lags behind its place
+void Port3dsChaseInput(float error, float turnRate, float speed, float targetSpeed, float shortBy, float limit,
+                       bool stalled, Port3dsInputState *input);
 
 // Reach of the Rhino cannon in its own frame:
 // - the shot is a line of fixed horizontal length whose rise is the sine of the gun elevation
@@ -578,5 +627,7 @@ bool Port3dsRhythmMissed(int index, int percent);
 
 // Height argument of a vehicle or train step whose point names no height.
 const int PORT3DS_SCRIPT_NO_HEIGHT = -10000;
+// Vehicle steps with this extra leave its optional part to the game.
+const int PORT3DS_SCRIPT_ANY_EXTRA = -2;
 
 #endif
