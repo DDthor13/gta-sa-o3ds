@@ -7,9 +7,9 @@
 # the game. A date brings the girlfriend instead and needs a saved game.
 # The rhythm command reads each cue from the beat window that the challenge's
 # own script asks for and pushes the Circle Pad the way a player would.
-# A camera circles the dancers from 40 to 56 s, with the HUD hidden but for
-# the cue arrows, the verdict lines and the quit hint, which the challenge
-# itself draws.
+# A camera passes in front of the player from 40 to 56 s, on the side the
+# club's light falls on. Everything drawn over the picture is hidden then,
+# the cue arrows, verdict lines, score and quit hint of the challenge too.
 # Log lines: "test input: rhythm: cue N beat= type= at= hit +POINTS" or
 # "missed withheld|refused|late" for each cue, "at" in ms before the beat,
 # and "test input: rhythm tally" with the totals once the track is over.
@@ -23,9 +23,9 @@
 600    enex BAR1 488 -14 0 1001
 4000   snap floor
 20000  snap game
-# The shot: slowly past the side of the pair, who dance face to face
-39500  hud 0
-40000  camorbit 3.6 0.7 56000 16000 40
+# The shot: slowly past the front of the player, over the partner's shoulder
+39500  hud 0 all
+40000  camorbit 3.8 1.0 144000 16000 -24
 42000  snap orbit.start
 46500  snap orbit.mid
 51000  snap orbit.end

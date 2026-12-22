@@ -1384,6 +1384,11 @@ void CHud::DrawHelpText()
             return;
 
         m_HelpMessageQuick += CTimer::GetTimeElapsedInMilliseconds();
+#if defined(PLATFORM_3DS) && defined(GTASA_3DS_TEST_HARNESS)
+        // The message has run its time above, so only its box, bar and text are left out.
+        if (PortTestOverlaysHidden())
+            return;
+#endif
         CFont::SetAlphaFade(fAlpha);
         CFont::SetProportional(true);
         CFont::SetScaleLang(SCALE_HUD_X(HUD_HELP_SCALE_X), SCALE_HUD_Y(HUD_HELP_SCALE_Y));

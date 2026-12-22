@@ -47,6 +47,8 @@ void PortTestDrawIm2DLines();
 bool PortTestHudHidden();
 // True while a text about to be printed on the top screen is left out of a shot.
 bool PortTestTextsHidden();
+// True while the help box and a script's own drawing are left out of a shot too.
+bool PortTestOverlaysHidden();
 #endif
 
 #endif

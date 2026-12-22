@@ -957,9 +957,9 @@ bool ParseCommand(int command, char **fields, int count, Port3dsScriptStep *step
         if (count < 1 || count > 2 || !ParseNumber(fields[0], 0, 1, &value[0]))
             return false;
         if (count == 2) {
-            if (value[0] != 0 || strcasecmp(fields[1], "texts") != 0)
+            value[1] = strcasecmp(fields[1], "texts") == 0 ? 1 : strcasecmp(fields[1], "all") == 0 ? 2 : 0;
+            if (value[0] != 0 || value[1] == 0)
                 return false;
-            value[1] = 1;
         }
         break;
     case PORT3DS_SCRIPT_RHYTHM:

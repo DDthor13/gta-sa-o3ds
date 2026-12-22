@@ -1964,6 +1964,16 @@ static void CheckHud()
     CHECK(Port3dsParseInputScript("0 hud 0 text\n", &script) == 1);
     CHECK(Port3dsParseInputScript("0 hud texts\n", &script) == 1);
     CHECK(Port3dsParseInputScript("0 hud 0 texts 1\n", &script) == 1);
+    // The third level leaves out the script's own drawing and the help box as well
+    CHECK(Port3dsParseInputScript("0 hud 0 all\n10 HUD 0 ALL\n20 hud 0 texts\n30 hud 1\n", &script) == 0);
+    CHECK(script.count == 4);
+    CHECK(script.steps[0].args[0] == 0 && script.steps[0].args[1] == 2);
+    CHECK(script.steps[1].args[0] == 0 && script.steps[1].args[1] == 2);
+    CHECK(script.steps[2].args[1] == 1 && script.steps[3].args[1] == 0);
+    CHECK(Port3dsParseInputScript("0 hud 1 all\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 hud all\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 hud 0 alls\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 hud 0 texts all\n", &script) == 1);
 }
 
 // Verify the rhythm challenge autoplay switch and its share of missed cues.
