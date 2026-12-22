@@ -12,6 +12,8 @@ void PortPersistRecoverUserFiles();
 // Return true, and log the attempt, in a scripted run that keeps saved games as they are.
 // - action names the attempt in the log, and slot is a slot index or -1 for none
 bool PortTestSaveRefused(const char *action, int slot);
+// True while a test script holds this key code for the mission scripts.
+bool PortTestMissionKeyDown(int key);
 #endif
 
 #endif
