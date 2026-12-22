@@ -281,7 +281,6 @@ void CheckEmptyAndIdleUnobtrusiveness()
                     CHECK(!PortBottomFindButtonRect(layout, PORT_BOTTOM_HIT_QUICK_RADIO, NULL));
                     CHECK(!PortBottomFindButtonRect(layout, PORT_BOTTOM_HIT_WEAPON_ICON, NULL));
                     CHECK(!PortBottomFindButtonRect(layout, PORT_BOTTOM_HIT_RADIO_CARD, NULL));
-                    CHECK(!PortBottomComputeMapPickerClearance(layout, NULL));
                 }
             }
         }
@@ -396,9 +395,9 @@ void CheckTouchFlowsAndMapIsolation()
     state.mapOriginX = 100.0f;
     state.mapOriginY = -200.0f;
 
-    // GROVE_SPLIT and PANORAMA keep < / > instant cycling while center icon and radio card open pickers.
-    const int hudModes[2] = {PORT_BOTTOM_MODE_GROVE_SPLIT, PORT_BOTTOM_MODE_PANORAMA};
-    for (int mi = 0; mi < 2; mi++) {
+    // HUD layouts keep < / > instant cycling while center icon and radio card open pickers.
+    const int hudModes[3] = {PORT_BOTTOM_MODE_GROVE_SPLIT, PORT_BOTTOM_MODE_PANORAMA, PORT_BOTTOM_MODE_TOUCH_STICKS};
+    for (int mi = 0; mi < 3; mi++) {
         PortBottomStateSetScreenMode(state, hudModes[mi]);
         PortBottomLayout layout;
         PortBottomGetLayout(PortBottomResolveView(state), false, false, true, &layout);
@@ -491,10 +490,10 @@ void CheckTouchFlowsAndMapIsolation()
     CHECK(PortBottomApplyStateAction(state, closeAct));
     CHECK(state.overlayMode == PORT_BOTTOM_OVERLAY_NONE);
 
-    // On foot in FULL_MAP, RAD pill area falls through to map tap cleanly.
+    // On foot in FULL_MAP, RAD pill area does nothing.
     state.radioTunable = false;
     PortBottomTouchDown(state, 252, 24, 0.0f, 1.0f);
-    CHECK(PortBottomTouchUp(state, 252, 24) == PORT_BOTTOM_ACT_MAP_TAP);
+    CHECK(PortBottomTouchUp(state, 252, 24) == PORT_BOTTOM_ACT_NONE);
 }
 
 void CheckMapMiniPillNonOverlapMatrix()
@@ -502,19 +501,10 @@ void CheckMapMiniPillNonOverlapMatrix()
     const PortBottomUiView mapViews[2] = {PORT_BOTTOM_VIEW_FULL_MAP, PORT_BOTTOM_VIEW_EXPANDED_MAP};
     for (int vi = 0; vi < 2; vi++) {
         const PortBottomUiView view = mapViews[vi];
-        const PortBottomRect horizonCard =
-            (view == PORT_BOTTOM_VIEW_FULL_MAP) ? MakeRect(218, 165, 309, 229) : MakeRect(218, 136, 309, 198);
-        const PortBottomRect interiorBadge =
-            (view == PORT_BOTTOM_VIEW_FULL_MAP) ? MakeRect(248, 213, 314, 231) : MakeRect(248, 184, 314, 202);
-
         for (int d = 0; d < 2; d++) {
             const bool diag = d != 0;
             const int expectedY0 = diag ? 42 : 10;
             const int expectedY1 = expectedY0 + 28;
-            const PortBottomRect altCard =
-                (view == PORT_BOTTOM_VIEW_FULL_MAP) ? MakeRect(287, diag ? 74 : 40, 309, 218)
-                                                    : MakeRect(287, diag ? 74 : 40, 309, 190);
-
             for (int wp = 0; wp < 2; wp++) {
                 const bool waypoint = wp != 0;
                 for (int rad = 0; rad < 2; rad++) {
@@ -524,49 +514,22 @@ void CheckMapMiniPillNonOverlapMatrix()
 
                     PortBottomRect wpnRect;
                     CHECK(PortBottomFindButtonRect(layout, PORT_BOTTOM_HIT_QUICK_WEAPONS, &wpnRect));
-                    CHECK(RectEquals(wpnRect, 274, expectedY0, 310, expectedY1));
+                    CHECK(RectEquals(wpnRect, 282, expectedY0, 316, expectedY1));
 
                     PortBottomRect radRect;
                     const bool hasRad = PortBottomFindButtonRect(layout, PORT_BOTTOM_HIT_QUICK_RADIO, &radRect);
                     CHECK(hasRad == tunable);
                     if (hasRad) {
-                        CHECK(RectEquals(radRect, 234, expectedY0, 270, expectedY1));
+                        CHECK(RectEquals(radRect, 244, expectedY0, 278, expectedY1));
                         CHECK(!RectsOverlap(radRect, wpnRect));
                     }
 
-                    PortBottomRect clearance;
-                    CHECK(PortBottomComputeMapPickerClearance(layout, &clearance));
-                    CHECK(RectEquals(clearance, tunable ? 234 : 274, expectedY0, 310, expectedY1));
-
-                    // Non-overlap with DIAG, bottom zoom pill/footer, horizon card, altimeter, interior badge, and scrim.
+                    // Pills stay in the side column, clear of the map and its other controls.
+                    CHECK(!RectsOverlap(wpnRect, layout.mapViewport));
+                    CHECK(!RectsOverlap(wpnRect, layout.footerRect));
                     PortBottomRect diagRect;
                     if (PortBottomFindButtonRect(layout, PORT_BOTTOM_HIT_DIAG, &diagRect))
-                        CHECK(!RectsOverlap(clearance, diagRect));
-                    CHECK(!RectsOverlap(clearance, layout.footerRect));
-                    CHECK(!RectsOverlap(clearance, horizonCard));
-                    CHECK(!RectsOverlap(clearance, altCard));
-                    CHECK(!RectsOverlap(clearance, interiorBadge));
-
-                    if (view == PORT_BOTTOM_VIEW_FULL_MAP) {
-                        const PortBottomRect worstScrim =
-                            MakeRect(11, 10, layout.districtX + layout.districtMaxWidth + 8, layout.rangeY + 14);
-                        CHECK(!RectsOverlap(clearance, worstScrim));
-                    }
-
-                    // Registering mini-pill clearance pushes top-right compass North cleanly below pills.
-                    PortBottomRect overlays[PORT_BOTTOM_MAX_MAP_OVERLAYS];
-                    int count = 0;
-                    if (diag)
-                        overlays[count++] = diagRect;
-                    overlays[count++] = clearance;
-                    PortBottomSetMapOverlayClearance(count, overlays);
-                    float nx = 290.0f;
-                    float ny = 8.0f;
-                    uint8_t alpha = 0;
-                    PortBottomApplyActiveNorthClearance(layout.mapViewport, 6.0f, &nx, &ny, &alpha);
-                    CHECK(ny >= (float)expectedY1 + 8.0f - 0.01f);
-                    CHECK(alpha == 255);
-                    PortBottomSetMapOverlayClearance(0, NULL);
+                        CHECK(!RectsOverlap(wpnRect, diagRect));
                 }
             }
         }

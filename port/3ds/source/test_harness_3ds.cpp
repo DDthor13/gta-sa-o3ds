@@ -2237,6 +2237,28 @@ void TestInputCommandUpdate()
             else
                 TestInputFireTestClear(ped);
             break;
+        case PORT3DS_SCRIPT_TOUCH: {
+            static bool touchHeld;
+            static int touchX, touchY;
+            const bool press = step.args[0] >= 0;
+            if (press) {
+                touchX = step.args[0];
+                touchY = step.args[1];
+                if (touchHeld)
+                    PortBottomUiTouchMove(touchX, touchY);
+                else
+                    PortBottomUiTouchDown(touchX, touchY);
+            } else if (touchHeld) {
+                PortBottomUiTouchUp(touchX, touchY);
+            }
+            touchHeld = press;
+            int leftX = 0, leftY = 0, rightX = 0, rightY = 0;
+            PortBottomUiMergeTouchSticks(&leftX, &leftY, &rightX, &rightY);
+            snprintf(detail, sizeof(detail), "touch %s %d,%d raw left=%d,%d right=%d,%d", press ? "held" : "released",
+                     touchX, touchY, leftX, leftY, rightX, rightY);
+            PortDiagEvent("test input", detail);
+            break;
+        }
         case PORT3DS_SCRIPT_MAP_ROADS: {
             int32 links, dropped;
             CRadar::PortSetMapRoads(step.args[0] != 0);

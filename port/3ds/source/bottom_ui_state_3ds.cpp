@@ -127,14 +127,21 @@ void PopulateWeaponSlot(PortBottomLayout *layout, int prevX0)
     layout->weaponIconRect = MakeRect(iconHitX0 + 6, 32, iconHitX1 - 6, 76);
 }
 
-void PopulateMapPickerPills(PortBottomLayout *layout, bool diagCompiled, bool radioTunable)
+// Fill the 80-pixel column right of a full-height square map with its controls.
+void PopulateMapSidePanel(PortBottomLayout *layout, bool diagCompiled, bool radioTunable)
 {
-    // Place quick picker pills below the top-right diagnostic trigger when present.
+    layout->mapViewport = MakeRect(0, 0, PORT_BOTTOM_SCREEN_HEIGHT, PORT_BOTTOM_SCREEN_HEIGHT);
+    if (diagCompiled)
+        AddButton(layout, PORT_BOTTOM_HIT_DIAG, 244, 10, 316, 38, false, true);
+    // Place quick picker pills below the diagnostic trigger when present.
     const int pillY0 = diagCompiled ? 42 : 10;
     const int pillY1 = pillY0 + 28;
     if (radioTunable)
-        AddButton(layout, PORT_BOTTOM_HIT_QUICK_RADIO, 234, pillY0, 270, pillY1, true, true);
-    AddButton(layout, PORT_BOTTOM_HIT_QUICK_WEAPONS, 274, pillY0, 310, pillY1, true, true);
+        AddButton(layout, PORT_BOTTOM_HIT_QUICK_RADIO, 244, pillY0, 278, pillY1, false, true);
+    AddButton(layout, PORT_BOTTOM_HIT_QUICK_WEAPONS, 282, pillY0, 316, pillY1, false, true);
+    AddButton(layout, PORT_BOTTOM_HIT_ZOOM_OUT, 244, 106, 280, 134, false, true);
+    AddButton(layout, PORT_BOTTOM_HIT_ZOOM_IN, 280, 106, 316, 134, false, true);
+    AddButton(layout, PORT_BOTTOM_HIT_CENTER, 244, 134, 316, 162, false, true);
 }
 
 }  // namespace
@@ -170,7 +177,7 @@ void PortBottomStateInit(PortBottomUiState &state, bool diagCompiled)
 
 int PortBottomClampScreenMode(int mode)
 {
-    if (mode < PORT_BOTTOM_MODE_FULL_MAP || mode > PORT_BOTTOM_MODE_OFF)
+    if (mode < PORT_BOTTOM_MODE_FULL_MAP || mode >= PORT_BOTTOM_MODE_COUNT)
         return PORT_BOTTOM_MODE_FULL_MAP;
     return mode;
 }
@@ -261,6 +268,8 @@ PortBottomUiView PortBottomResolveView(const PortBottomUiState &state)
         return PORT_BOTTOM_VIEW_EXPANDED_MAP;
     if (state.screenMode == PORT_BOTTOM_MODE_PANORAMA)
         return PORT_BOTTOM_VIEW_PANORAMA;
+    if (state.screenMode == PORT_BOTTOM_MODE_TOUCH_STICKS)
+        return PORT_BOTTOM_VIEW_TOUCH_STICKS;
     return PORT_BOTTOM_VIEW_GROVE_SPLIT;
 }
 
@@ -310,12 +319,14 @@ bool PortBottomBuildActivePickerLayout(const PortBottomUiState &state, PortBotto
 bool PortBottomViewHasMap(PortBottomUiView view)
 {
     return view == PORT_BOTTOM_VIEW_FULL_MAP || view == PORT_BOTTOM_VIEW_GROVE_SPLIT ||
-           view == PORT_BOTTOM_VIEW_PANORAMA || view == PORT_BOTTOM_VIEW_EXPANDED_MAP;
+           view == PORT_BOTTOM_VIEW_PANORAMA || view == PORT_BOTTOM_VIEW_EXPANDED_MAP ||
+           view == PORT_BOTTOM_VIEW_TOUCH_STICKS;
 }
 
 bool PortBottomViewHasHud(PortBottomUiView view)
 {
-    return view == PORT_BOTTOM_VIEW_GROVE_SPLIT || view == PORT_BOTTOM_VIEW_PANORAMA;
+    return view == PORT_BOTTOM_VIEW_GROVE_SPLIT || view == PORT_BOTTOM_VIEW_PANORAMA ||
+           view == PORT_BOTTOM_VIEW_TOUCH_STICKS;
 }
 
 bool PortBottomWantsGpuOutput(const PortBottomUiState &state)
@@ -376,32 +387,22 @@ void PortBottomGetLayout(PortBottomUiView view, bool diagCompiled, bool waypoint
         return;
     memset(outLayout, 0, sizeof(*outLayout));
     outLayout->view = view;
+    outLayout->starsPerRow = PORT_BOTTOM_WANTED_STARS;
 
     if (view == PORT_BOTTOM_VIEW_FULL_MAP) {
         outLayout->hasMap = true;
         outLayout->hasFloatingPill = true;
-        outLayout->mapViewport = MakeRect(0, 0, PORT_BOTTOM_SCREEN_WIDTH, PORT_BOTTOM_SCREEN_HEIGHT);
+        PopulateMapSidePanel(outLayout, diagCompiled, radioTunable);
         outLayout->districtX = 15;
         outLayout->districtY = 11;
-        const int rightLimit = radioTunable ? 230 : (diagCompiled ? 253 : 270);
-        outLayout->districtMaxWidth = rightLimit - outLayout->districtX - 8;
+        outLayout->districtMaxWidth = 206;
         outLayout->rangeX = 15;
         outLayout->rangeY = 32;
         outLayout->rangeRightAlign = false;
         outLayout->rangeMaxWidth = 80;
-
-        AddButton(outLayout, PORT_BOTTOM_HIT_ZOOM_OUT, 11, 201, 43, 229, true, true);
-        AddButton(outLayout, PORT_BOTTOM_HIT_ZOOM_IN, 43, 201, 75, 229, true, true);
-        AddButton(outLayout, PORT_BOTTOM_HIT_CENTER, 75, 201, 151, 229, true, true);
-        if (waypointActive) {
-            AddButton(outLayout, PORT_BOTTOM_HIT_CLEAR_WP, 151, 201, 215, 229, true, true);
-            outLayout->footerRect = MakeRect(11, 201, 215, 229);
-        } else {
-            outLayout->footerRect = MakeRect(11, 201, 151, 229);
-        }
-        if (diagCompiled)
-            AddButton(outLayout, PORT_BOTTOM_HIT_DIAG, 257, 10, 309, 38, true, true);
-        PopulateMapPickerPills(outLayout, diagCompiled, radioTunable);
+        outLayout->footerRect = MakeRect(244, 106, 316, waypointActive ? 190 : 162);
+        if (waypointActive)
+            AddButton(outLayout, PORT_BOTTOM_HIT_CLEAR_WP, 244, 162, 316, 190, false, true);
         return;
     }
 
@@ -409,7 +410,7 @@ void PortBottomGetLayout(PortBottomUiView view, bool diagCompiled, bool waypoint
         outLayout->hasMap = true;
         outLayout->hasHud = true;
         PopulateHeaderAndDiag(outLayout, diagCompiled);
-        outLayout->mapViewport = MakeRect(0, 28, 192, 208);
+        outLayout->mapViewport = MakeRect(6, 28, 186, 208);
 
         PopulateWeaponSlot(outLayout, 200);
         outLayout->healthBar = MakeRect(204, 96, 312, 108);
@@ -432,41 +433,84 @@ void PortBottomGetLayout(PortBottomUiView view, bool diagCompiled, bool waypoint
         outLayout->hasHud = true;
         PopulateHeaderAndDiag(outLayout, diagCompiled);
 
-        PopulateWeaponSlot(outLayout, 0);
-        outLayout->healthBar = MakeRect(120, 36, 212, 48);
-        outLayout->armourBar = MakeRect(120, 52, 212, 64);
-        outLayout->oxygenBar = MakeRect(120, 68, 212, 80);
-        outLayout->clockRect = MakeRect(220, 32, 312, 47);
-        outLayout->cashRect = MakeRect(220, 54, 312, 69);
+        outLayout->mapViewport = MakeRect(70, 28, 250, 208);
 
-        const int stars[PORT_BOTTOM_WANTED_STARS] = {222, 238, 254, 270, 286, 302};
+        AddButton(outLayout, PORT_BOTTOM_HIT_WEAPON_ICON, 7, 34, 63, 92, false, true);
+        AddButton(outLayout, PORT_BOTTOM_HIT_WEAPON_PREV, 4, 96, 34, 126, false, true);
+        AddButton(outLayout, PORT_BOTTOM_HIT_WEAPON_NEXT, 36, 96, 66, 126, false, true);
+        outLayout->weaponIconRect = MakeRect(13, 34, 57, 78);
+        outLayout->clockRect = MakeRect(4, 140, 66, 156);
+        outLayout->cashRect = MakeRect(4, 166, 66, 181);
+
+        outLayout->healthBar = MakeRect(256, 40, 314, 52);
+        outLayout->armourBar = MakeRect(256, 58, 314, 70);
+        outLayout->oxygenBar = MakeRect(256, 76, 314, 88);
+        const int stars[PORT_BOTTOM_WANTED_STARS] = {266, 285, 304, 266, 285, 304};
         for (int i = 0; i < PORT_BOTTOM_WANTED_STARS; i++)
             outLayout->starCenterX[i] = stars[i];
-        outLayout->starY = 78;
+        outLayout->starY = 100;
+        outLayout->starsPerRow = 3;
+        outLayout->starRowStep = 18;
 
-        outLayout->mapViewport = MakeRect(0, 96, PORT_BOTTOM_SCREEN_WIDTH, 208);
         PopulateSplitFooter(outLayout, radioTunable, 192, 256, 112);
         return;
     }
 
     if (view == PORT_BOTTOM_VIEW_EXPANDED_MAP) {
         outLayout->hasMap = true;
-        outLayout->hasFooter = true;
-        outLayout->mapViewport = MakeRect(0, 0, PORT_BOTTOM_SCREEN_WIDTH, 208);
+        PopulateMapSidePanel(outLayout, diagCompiled, radioTunable);
         outLayout->rangeX = 15;
         outLayout->rangeY = 12;
         outLayout->rangeRightAlign = false;
         outLayout->rangeMaxWidth = 80;
-        outLayout->footerRect = MakeRect(0, 208, PORT_BOTTOM_SCREEN_WIDTH, PORT_BOTTOM_SCREEN_HEIGHT);
+        outLayout->footerRect = MakeRect(244, 106, 316, 218);
+        AddButton(outLayout, PORT_BOTTOM_HIT_CLEAR_WP, 244, 162, 316, 190, false, waypointActive);
+        AddButton(outLayout, PORT_BOTTOM_HIT_FULL_TOGGLE, 244, 190, 316, 218, false, true);
+        return;
+    }
 
-        AddButton(outLayout, PORT_BOTTOM_HIT_ZOOM_OUT, 0, 208, 32, 240, false, true);
-        AddButton(outLayout, PORT_BOTTOM_HIT_ZOOM_IN, 32, 208, 64, 240, false, true);
-        AddButton(outLayout, PORT_BOTTOM_HIT_CENTER, 64, 208, 144, 240, false, true);
-        AddButton(outLayout, PORT_BOTTOM_HIT_CLEAR_WP, 144, 208, 224, 240, false, waypointActive);
-        AddButton(outLayout, PORT_BOTTOM_HIT_FULL_TOGGLE, 224, 208, PORT_BOTTOM_SCREEN_WIDTH, 240, false, true);
+    if (view == PORT_BOTTOM_VIEW_TOUCH_STICKS) {
+        outLayout->hasMap = true;
+        outLayout->hasHud = true;
+        outLayout->mapViewport = MakeRect(0, 0, PORT_TOUCH_STICK_TOP, PORT_TOUCH_STICK_TOP);
+        outLayout->districtX = 128;
+        outLayout->districtY = 2;
+        outLayout->districtMaxWidth = diagCompiled ? 132 : 184;
+        outLayout->rangeX = 128;
+        outLayout->rangeY = 19;
+        outLayout->rangeMaxWidth = 44;
         if (diagCompiled)
-            AddButton(outLayout, PORT_BOTTOM_HIT_DIAG, 257, 10, 309, 38, true, true);
-        PopulateMapPickerPills(outLayout, diagCompiled, radioTunable);
+            AddButton(outLayout, PORT_BOTTOM_HIT_DIAG, 264, 0, PORT_BOTTOM_SCREEN_WIDTH, 28, false, true);
+
+        PopulateWeaponSlot(outLayout, 122);
+        outLayout->healthBar = MakeRect(240, 34, 312, 44);
+        outLayout->armourBar = MakeRect(240, 48, 312, 58);
+        outLayout->oxygenBar = MakeRect(240, 62, 312, 72);
+        outLayout->clockRect = MakeRect(240, 77, 312, 92);
+        outLayout->cashRect = MakeRect(128, 100, 214, 115);
+        const int stars[PORT_BOTTOM_WANTED_STARS] = {228, 244, 260, 276, 292, 308};
+        for (int i = 0; i < PORT_BOTTOM_WANTED_STARS; i++)
+            outLayout->starCenterX[i] = stars[i];
+        outLayout->starY = 100;
+
+        // Map and radio controls fill the gap between the two stick zones.
+        const int gapX0 = PORT_TOUCH_STICK_ZONE_WIDTH;
+        const int gapX1 = PORT_BOTTOM_SCREEN_WIDTH - PORT_TOUCH_STICK_ZONE_WIDTH;
+        outLayout->footerRect = MakeRect(gapX0, PORT_TOUCH_STICK_TOP, gapX1, PORT_BOTTOM_SCREEN_HEIGHT);
+        AddButton(outLayout, PORT_BOTTOM_HIT_ZOOM_OUT, gapX0, 122, 160, 150, false, true);
+        AddButton(outLayout, PORT_BOTTOM_HIT_ZOOM_IN, 160, 122, gapX1, 150, false, true);
+        AddButton(outLayout, PORT_BOTTOM_HIT_CENTER, gapX0, 150, gapX1, 178, false, true);
+        AddButton(outLayout, PORT_BOTTOM_HIT_FULL_TOGGLE, gapX0, 178, gapX1, 206, false, true);
+        outLayout->radioRect = MakeRect(gapX0, 208, gapX1, PORT_BOTTOM_SCREEN_HEIGHT);
+        outLayout->radioSingleCenterX = 160;
+        outLayout->radioSingleY = 218;
+        outLayout->radioLine1X = 160;
+        outLayout->radioLine1Y = 210;
+        outLayout->radioLine2X = 160;
+        outLayout->radioLine2Y = 224;
+        outLayout->radioMaxWidth = 80;
+        if (radioTunable)
+            AddButton(outLayout, PORT_BOTTOM_HIT_RADIO_CARD, gapX0, 208, gapX1, PORT_BOTTOM_SCREEN_HEIGHT, false, true);
         return;
     }
 
@@ -491,6 +535,8 @@ PortBottomHitId PortBottomHitTest(PortBottomUiView view, bool diagCompiled, bool
     }
     if (layout.hasMap && PortBottomRectContains(layout.mapViewport, x, y))
         return PORT_BOTTOM_HIT_MAP_VIEWPORT;
+    if (view == PORT_BOTTOM_VIEW_TOUCH_STICKS && PortTouchStickAt(x, y) != PORT_TOUCH_STICK_NONE)
+        return PORT_BOTTOM_HIT_TOUCH_STICK;
     return PORT_BOTTOM_HIT_NONE;
 }
 
@@ -506,28 +552,24 @@ bool PortBottomFindButtonRect(const PortBottomLayout &layout, PortBottomHitId id
     return false;
 }
 
-bool PortBottomComputeMapPickerClearance(const PortBottomLayout &layout, PortBottomRect *outRect)
+bool PortBottomGetAircraftCardRects(PortBottomUiView view, PortBottomRect *outAlt, PortBottomRect *outHorizon)
 {
-    PortBottomRect wpnRect;
-    PortBottomRect radRect;
-    const bool hasWpn = PortBottomFindButtonRect(layout, PORT_BOTTOM_HIT_QUICK_WEAPONS, &wpnRect);
-    const bool hasRad = PortBottomFindButtonRect(layout, PORT_BOTTOM_HIT_QUICK_RADIO, &radRect);
-    if (!hasWpn && !hasRad)
+    // Cards sit inside the map frame, altimeter on the right and horizon at the lower left.
+    if (view == PORT_BOTTOM_VIEW_FULL_MAP || view == PORT_BOTTOM_VIEW_EXPANDED_MAP) {
+        *outAlt = MakeRect(206, 40, 228, 200);
+        *outHorizon = MakeRect(12, 165, 77, 228);
+    } else if (view == PORT_BOTTOM_VIEW_GROVE_SPLIT) {
+        *outAlt = MakeRect(152, 44, 176, 192);
+        *outHorizon = MakeRect(16, 142, 78, 198);
+    } else if (view == PORT_BOTTOM_VIEW_PANORAMA) {
+        *outAlt = MakeRect(216, 44, 240, 192);
+        *outHorizon = MakeRect(80, 142, 142, 198);
+    } else if (view == PORT_BOTTOM_VIEW_TOUCH_STICKS) {
+        *outAlt = MakeRect(90, 12, 112, 108);
+        *outHorizon = MakeRect(8, 72, 66, 112);
+    } else {
         return false;
-
-    PortBottomRect combined = hasWpn ? wpnRect : radRect;
-    if (hasWpn && hasRad) {
-        if (radRect.x0 < combined.x0)
-            combined.x0 = radRect.x0;
-        if (radRect.y0 < combined.y0)
-            combined.y0 = radRect.y0;
-        if (radRect.x1 > combined.x1)
-            combined.x1 = radRect.x1;
-        if (radRect.y1 > combined.y1)
-            combined.y1 = radRect.y1;
     }
-    if (outRect)
-        *outRect = combined;
     return true;
 }
 
@@ -658,6 +700,8 @@ void PortBottomTouchDown(PortBottomUiState &state, int x, int y, float sinHeadin
 
     state.pointerDown = true;
     state.pressedHit = hit;
+    if (hit == PORT_BOTTOM_HIT_TOUCH_STICK)
+        state.touchStick = PortTouchStickAt(x, y);
     state.startX = x;
     state.startY = y;
     state.lastX = x;
@@ -680,6 +724,10 @@ void PortBottomTouchMove(PortBottomUiState &state, int x, int y, float sinHeadin
         state.touchActionCounter++;
         return;
     }
+
+    // A stick held still leaves the picture unchanged, so it needs no redraw.
+    if (state.pressedHit == PORT_BOTTOM_HIT_TOUCH_STICK && x == state.lastX && y == state.lastY)
+        return;
 
     if (state.pressedHit == PORT_BOTTOM_HIT_MAP_VIEWPORT) {
         bool wasDragging = state.draggingMap;
@@ -781,6 +829,16 @@ void PortBottomTouchCancel(PortBottomUiState &state)
     state.pressedHit = PORT_BOTTOM_HIT_NONE;
     state.pressedPickerValue = -1;
     state.draggingMap = false;
+    state.touchStick = PORT_TOUCH_STICK_NONE;
+}
+
+PortTouchStick PortBottomActiveTouchStick(const PortBottomUiState &state)
+{
+    if (!state.pointerDown || state.pressedHit != PORT_BOTTOM_HIT_TOUCH_STICK ||
+        PortBottomResolveView(state) != PORT_BOTTOM_VIEW_TOUCH_STICKS ||
+        PortBottomResolveOverlay(state) != PORT_BOTTOM_OVERLAY_NONE)
+        return PORT_TOUCH_STICK_NONE;
+    return state.touchStick;
 }
 
 bool PortBottomApplyStateAction(PortBottomUiState &state, PortBottomAction action)
@@ -800,7 +858,8 @@ bool PortBottomApplyStateAction(PortBottomUiState &state, PortBottomAction actio
         state.touchActionCounter++;
         return true;
     case PORT_BOTTOM_ACT_TOGGLE_FULL:
-        if (state.screenMode == PORT_BOTTOM_MODE_GROVE_SPLIT || state.screenMode == PORT_BOTTOM_MODE_PANORAMA) {
+        if (state.screenMode == PORT_BOTTOM_MODE_GROVE_SPLIT || state.screenMode == PORT_BOTTOM_MODE_PANORAMA ||
+            state.screenMode == PORT_BOTTOM_MODE_TOUCH_STICKS) {
             state.fullMapOverride = !state.fullMapOverride;
             state.overlayMode = PORT_BOTTOM_OVERLAY_NONE;
             state.pendingSelectionValue = -1;
@@ -1000,6 +1059,7 @@ void PortBottomGetMapBezelMetrics(PortBottomUiView view, float *outInsetPx, floa
         break;
     case PORT_BOTTOM_VIEW_GROVE_SPLIT:
     case PORT_BOTTOM_VIEW_PANORAMA:
+    case PORT_BOTTOM_VIEW_TOUCH_STICKS:
         inset = 5.0f;
         radius = 10.0f;
         break;
@@ -1464,7 +1524,7 @@ void PortBottomDescribeMenuOption(PortBottomMenuItemId itemId, bool inMainMenu, 
     case PORT_MENU_ITEM_VFX_BOTTOM_SCREEN:
         outDesc->screenTitle = "DISPLAY & HUD";
         outDesc->optionTitle = "BOTTOM SCREEN";
-        outDesc->body = "Gameplay lower layout: Full Map, Grove Split (map + side HUD), Panorama (top HUD + wide map), or Off to keep gameplay bottom blank.";
+        outDesc->body = "Gameplay lower layout: Full Map, Grove Split (map + side HUD), Panorama (map between HUD columns), Off, or Touch Sticks: two on-screen sticks. The screen senses one touch, so hold one stick there and use the real pad or C-Stick for the other.";
         break;
     case PORT_MENU_ITEM_VFX_TOP_HUD:
         outDesc->screenTitle = "DISPLAY & HUD";

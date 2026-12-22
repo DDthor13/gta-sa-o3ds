@@ -1,0 +1,46 @@
+# Test input script: show every bottom-screen layout, then drive the touch sticks.
+# Use: emulator-run.py --until-control --hold 150 --hold-until 'clean exit'
+#      --capture-on 'test input: snap: \S+ ' --input-script FILE
+# The touch lines log raw stick axes; the step lines log the resulting pad.
+0 name layouts
+100   time 10:00
+150   weather 0
+200   density 0 0
+250   tophud auto
+300   bottom full
+400   warp 2495 -1668 90
+6000  snap full
+8000  bottom split
+9000  snap split
+11000 bottom panorama
+12000 snap panorama
+14000 touch 164 224     # MAP button expands the map
+14100 touch -
+15000 snap expanded
+17000 bottom sticks
+18000 snap sticks-rest
+20000 touch 60 180
+20300 touch 60 165
+20600 touch 60 150
+20900 touch 60 130      # beyond the travel, so full forward
+22900 snap stick-left
+24500 touch -
+24800 -
+25500 touch 260 180
+25800 touch 275 180
+26100 touch 290 180
+27300 snap stick-right
+28000 touch -
+28300 -
+29000 touch 235 180     # right stick held while the physical pad walks
+29100 - 0 156
+30500 -
+30600 snap stick-both
+31500 touch -
+32000 bike 2495 -1668 90
+35000 snap sticks-bike
+36000 bottom panorama
+37000 snap panorama-bike
+38000 bottom full
+39000 snap full-bike
+41000 quit

@@ -871,6 +871,7 @@ int CapturePad(unsigned int padID)
     Port3dsInputState input = nativeInput;
     bool skipPress = false;
     PortTestHarnessApplyInput(&input, &skipPress);
+    PortBottomUiMergeTouchSticks(&input.circleX, &input.circleY, &input.cStickX, &input.cStickY);
     // Apply C-Stick sensitivity to camera rates while keeping pad axes full-range.
     Port3dsSetCStickCameraSensitivity(GetCStickSensitivity());
     Port3dsCStickConfig cstickCfg;

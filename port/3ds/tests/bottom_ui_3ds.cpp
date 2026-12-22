@@ -70,37 +70,66 @@ void CheckLayoutValidity(PortBottomUiView view, bool diagCompiled, bool waypoint
             CHECK(!RectsOverlap(layout.mapViewport, layout.headerRect));
         if (layout.hasFooter)
             CHECK(!RectsOverlap(layout.mapViewport, layout.footerRect));
+        // Every gameplay layout shows the same distance in each direction.
+        const PortBottomRect &map = layout.mapViewport;
+        CHECK(map.x1 - map.x0 == map.y1 - map.y0);
+        CHECK(map.x1 - map.x0 >= 120);
+
+        PortBottomRect altCard;
+        PortBottomRect horizonCard;
+        CHECK(PortBottomGetAircraftCardRects(view, &altCard, &horizonCard));
+        CHECK(RectContainsRect(map, altCard));
+        CHECK(RectContainsRect(map, horizonCard));
+        CHECK(!RectsOverlap(altCard, horizonCard));
+        // The player arrow at the map centre stays visible beside both cards.
+        PortBottomRect arrow;
+        arrow.x0 = (map.x0 + map.x1) / 2 - 6;
+        arrow.y0 = (map.y0 + map.y1) / 2 - 6;
+        arrow.x1 = arrow.x0 + 12;
+        arrow.y1 = arrow.y0 + 12;
+        CHECK(!RectsOverlap(arrow, altCard));
+        CHECK(!RectsOverlap(arrow, horizonCard));
     }
 
     if (view == PORT_BOTTOM_VIEW_FULL_MAP) {
-        CHECK(layout.mapViewport.x0 == 0 && layout.mapViewport.y0 == 0 && layout.mapViewport.x1 == 320 &&
+        CHECK(layout.mapViewport.x0 == 0 && layout.mapViewport.y0 == 0 && layout.mapViewport.x1 == 240 &&
               layout.mapViewport.y1 == 240);
         CHECK(layout.rangeY - layout.districtY >= 21);
-        const int expectedRight = radioTunable ? 230 : (diagCompiled ? 253 : 270);
-        CHECK(layout.districtMaxWidth == expectedRight - layout.districtX - 8);
-        CHECK(layout.districtX + layout.districtMaxWidth <= expectedRight);
+        CHECK(layout.districtX + layout.districtMaxWidth <= layout.mapViewport.x1 - 11);
         CHECK(sawClear == waypointActive);
         PortBottomHitId hitClearArea =
-            PortBottomHitTest(view, diagCompiled, waypointActive, radioTunable, 170, 215);
-        CHECK(hitClearArea == (waypointActive ? PORT_BOTTOM_HIT_CLEAR_WP : PORT_BOTTOM_HIT_MAP_VIEWPORT));
+            PortBottomHitTest(view, diagCompiled, waypointActive, radioTunable, 280, 176);
+        CHECK(hitClearArea == (waypointActive ? PORT_BOTTOM_HIT_CLEAR_WP : PORT_BOTTOM_HIT_NONE));
     }
 
     if (view == PORT_BOTTOM_VIEW_EXPANDED_MAP) {
-        CHECK(layout.mapViewport.x0 == 0 && layout.mapViewport.y0 == 0 && layout.mapViewport.x1 == 320 &&
-              layout.mapViewport.y1 == 208);
+        CHECK(layout.mapViewport.x0 == 0 && layout.mapViewport.y0 == 0 && layout.mapViewport.x1 == 240 &&
+              layout.mapViewport.y1 == 240);
         CHECK(sawClear);
         PortBottomHitId hitClearArea =
-            PortBottomHitTest(view, diagCompiled, waypointActive, radioTunable, 184, 224);
+            PortBottomHitTest(view, diagCompiled, waypointActive, radioTunable, 280, 176);
         CHECK(hitClearArea == (waypointActive ? PORT_BOTTOM_HIT_CLEAR_WP : PORT_BOTTOM_HIT_NONE));
     }
 
     if (PortBottomViewHasHud(view)) {
-        CHECK(layout.districtMaxWidth == (diagCompiled ? 196 : 252));
-        CHECK(layout.districtX + layout.districtMaxWidth < layout.rangeX - layout.rangeMaxWidth);
+        if (view == PORT_BOTTOM_VIEW_TOUCH_STICKS) {
+            CHECK(!RectsOverlap(layout.mapViewport, layout.radioRect));
+            CHECK(layout.mapViewport.y1 <= PORT_TOUCH_STICK_TOP);
+            // Every control stays clear of the two stick zones.
+            for (int i = 0; i < layout.buttonCount; i++) {
+                const PortBottomRect &r = layout.buttons[i].rect;
+                CHECK(PortTouchStickAt(r.x0, r.y0) == PORT_TOUCH_STICK_NONE);
+                CHECK(PortTouchStickAt(r.x1 - 1, r.y1 - 1) == PORT_TOUCH_STICK_NONE);
+            }
+        } else {
+            CHECK(layout.districtMaxWidth == (diagCompiled ? 196 : 252));
+            CHECK(layout.districtX + layout.districtMaxWidth < layout.rangeX - layout.rangeMaxWidth);
+        }
         CHECK(layout.radioLine1X == layout.radioSingleCenterX);
         CHECK(layout.radioLine2X == layout.radioSingleCenterX);
         CHECK(sawRadio == radioTunable);
-        PortBottomHitId hitRadio = PortBottomHitTest(view, diagCompiled, waypointActive, radioTunable, 250, 224);
+        PortBottomHitId hitRadio = PortBottomHitTest(view, diagCompiled, waypointActive, radioTunable,
+                                                     (layout.radioRect.x0 + layout.radioRect.x1) / 2, 224);
         CHECK(hitRadio == (radioTunable ? PORT_BOTTOM_HIT_RADIO_CARD : PORT_BOTTOM_HIT_NONE));
 
         PortBottomRect weaponIconHit;
@@ -122,8 +151,10 @@ void CheckLayoutValidity(PortBottomUiView view, bool diagCompiled, bool waypoint
         CHECK(!RectsOverlap(layout.radioRect, layout.mapViewport));
         for (int s = 0; s < PORT_BOTTOM_WANTED_STARS; s++) {
             CHECK(layout.starCenterX[s] > 0 && layout.starCenterX[s] < PORT_BOTTOM_SCREEN_WIDTH);
-            if (s > 0)
+            if (s % layout.starsPerRow > 0)
                 CHECK(layout.starCenterX[s] > layout.starCenterX[s - 1]);
+            else if (s > 0)
+                CHECK(layout.starCenterX[s] == layout.starCenterX[0] && layout.starRowStep >= 14);
         }
     }
 }
@@ -135,6 +166,7 @@ void CheckLayouts()
         PORT_BOTTOM_VIEW_GROVE_SPLIT,
         PORT_BOTTOM_VIEW_PANORAMA,
         PORT_BOTTOM_VIEW_EXPANDED_MAP,
+        PORT_BOTTOM_VIEW_TOUCH_STICKS,
         PORT_BOTTOM_VIEW_IDLE,
         PORT_BOTTOM_VIEW_MENU,
     };
@@ -151,7 +183,8 @@ void CheckLayouts()
 void CheckModesAndTopHudCoupling()
 {
     CHECK(PortBottomClampScreenMode(-1) == PORT_BOTTOM_MODE_FULL_MAP);
-    CHECK(PortBottomClampScreenMode(4) == PORT_BOTTOM_MODE_FULL_MAP);
+    CHECK(PortBottomClampScreenMode(PORT_BOTTOM_MODE_TOUCH_STICKS) == PORT_BOTTOM_MODE_TOUCH_STICKS);
+    CHECK(PortBottomClampScreenMode(PORT_BOTTOM_MODE_COUNT) == PORT_BOTTOM_MODE_FULL_MAP);
     CHECK(PortBottomClampTopHudMode(-1) == PORT_TOP_HUD_AUTO);
     CHECK(PortBottomClampTopHudMode(3) == PORT_TOP_HUD_AUTO);
 
@@ -299,6 +332,7 @@ void CheckZoomAndCoordinates()
         PORT_BOTTOM_VIEW_GROVE_SPLIT,
         PORT_BOTTOM_VIEW_PANORAMA,
         PORT_BOTTOM_VIEW_EXPANDED_MAP,
+        PORT_BOTTOM_VIEW_TOUCH_STICKS,
     };
     for (int v = 0; v < (int)(sizeof(mapViews) / sizeof(mapViews[0])); v++) {
         PortBottomLayout layout;
@@ -455,6 +489,66 @@ void CheckTouchInteraction()
     CHECK(PortBottomWantsGpuOutput(state));
 }
 
+void CheckTouchSticks()
+{
+    PortBottomUiState state;
+    PortBottomStateInit(state, true);
+    state.gameplayStarted = true;
+    state.inGameplayScene = true;
+    PortBottomStateSetScreenMode(state, PORT_BOTTOM_MODE_TOUCH_STICKS);
+    CHECK(PortBottomResolveView(state) == PORT_BOTTOM_VIEW_TOUCH_STICKS);
+    CHECK(PortBottomIsMapHudSplitActive(state));
+    CHECK(PortBottomShouldHideTopRadar(state));
+    CHECK(PortBottomShouldHideTopStats(state));
+    CHECK(PortBottomActiveTouchStick(state) == PORT_TOUCH_STICK_NONE);
+
+    // A stick keeps its touch across the other zone, and release centres it.
+    PortBottomTouchDown(state, 60, 180, 0.0f, 1.0f);
+    CHECK(PortBottomActiveTouchStick(state) == PORT_TOUCH_STICK_LEFT);
+    PortBottomTouchMove(state, 260, 100, 0.0f, 1.0f);
+    CHECK(PortBottomActiveTouchStick(state) == PORT_TOUCH_STICK_LEFT);
+    CHECK(state.lastX == 260 && state.lastY == 100);
+    CHECK(state.followPlayer && !state.draggingMap);
+    CHECK(PortBottomTouchUp(state, 260, 100) == PORT_BOTTOM_ACT_NONE);
+    CHECK(PortBottomActiveTouchStick(state) == PORT_TOUCH_STICK_NONE);
+
+    // Holding still requests no redraw, and moving requests one.
+    PortBottomTouchDown(state, 260, 180, 0.0f, 1.0f);
+    CHECK(PortBottomActiveTouchStick(state) == PORT_TOUCH_STICK_RIGHT);
+    const uint32_t counter = state.touchActionCounter;
+    PortBottomTouchMove(state, 260, 180, 0.0f, 1.0f);
+    CHECK(state.touchActionCounter == counter);
+    PortBottomTouchMove(state, 270, 180, 0.0f, 1.0f);
+    CHECK(state.touchActionCounter == counter + 1);
+
+    // Leaving gameplay stops a held stick without waiting for the release.
+    state.inMenu = true;
+    CHECK(PortBottomActiveTouchStick(state) == PORT_TOUCH_STICK_NONE);
+    state.inMenu = false;
+    PortBottomTouchCancel(state);
+    CHECK(PortBottomActiveTouchStick(state) == PORT_TOUCH_STICK_NONE);
+
+    // Only stick touches steer: the map still taps and the middle column still acts.
+    PortBottomTouchDown(state, 60, 60, 0.0f, 1.0f);
+    CHECK(PortBottomActiveTouchStick(state) == PORT_TOUCH_STICK_NONE);
+    CHECK(PortBottomTouchUp(state, 60, 60) == PORT_BOTTOM_ACT_MAP_TAP);
+    PortBottomTouchDown(state, 160, 192, 0.0f, 1.0f);
+    const PortBottomAction toggle = PortBottomTouchUp(state, 160, 192);
+    CHECK(toggle == PORT_BOTTOM_ACT_TOGGLE_FULL);
+    CHECK(PortBottomApplyStateAction(state, toggle));
+    CHECK(PortBottomResolveView(state) == PORT_BOTTOM_VIEW_EXPANDED_MAP);
+    PortBottomTouchDown(state, 60, 180, 0.0f, 1.0f);
+    CHECK(PortBottomActiveTouchStick(state) == PORT_TOUCH_STICK_NONE);
+    PortBottomTouchCancel(state);
+    CHECK(PortBottomApplyStateAction(state, PORT_BOTTOM_ACT_TOGGLE_FULL));
+    CHECK(PortBottomResolveView(state) == PORT_BOTTOM_VIEW_TOUCH_STICKS);
+
+    // Other layouts never read a touch as a stick.
+    PortBottomStateSetScreenMode(state, PORT_BOTTOM_MODE_GROVE_SPLIT);
+    PortBottomTouchDown(state, 60, 180, 0.0f, 1.0f);
+    CHECK(PortBottomActiveTouchStick(state) == PORT_TOUCH_STICK_NONE);
+}
+
 void CheckOffMapLiveOrigin()
 {
     PortBottomUiState state;
@@ -476,9 +570,9 @@ void CheckOffMapLiveOrigin()
     PortBottomLayout layout;
     PortBottomGetLayout(PORT_BOTTOM_VIEW_FULL_MAP, false, false, false, &layout);
     const PortBottomRect &vp = layout.mapViewport;
-    const float cx = 160.0f;
+    const float cx = 120.0f;
     const float cy = 120.0f;
-    const float scale = 160.0f;
+    const float scale = 120.0f;
 
     // North-up projection places a northeast off-map target at the exact screen offset.
     float sx = 0.0f;
@@ -1329,6 +1423,7 @@ int main()
     CheckModesAndTopHudCoupling();
     CheckZoomAndCoordinates();
     CheckTouchInteraction();
+    CheckTouchSticks();
     CheckOffMapLiveOrigin();
     CheckCompassNorthClearance();
     CheckBezelMetricsAndRoundedRectClamp();

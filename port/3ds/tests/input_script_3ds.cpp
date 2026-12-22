@@ -1004,12 +1004,12 @@ static void CheckBottomScreenAndTopHud()
     CHECK(script.steps[16].command == PORT3DS_SCRIPT_TOP_HUD && script.steps[16].args[0] == 2);
 
     CHECK(Port3dsParseInputScript("0 bottom\n", &script) == 1);
-    CHECK(Port3dsParseInputScript("0 bottom 4\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 bottom 5\n", &script) == 1);
     CHECK(Port3dsParseInputScript("0 bottom -1\n", &script) == 1);
     CHECK(Port3dsParseInputScript("0 bottom bogus\n", &script) == 1);
     CHECK(Port3dsParseInputScript("0 bottom 0 1\n", &script) == 1);
     CHECK(Port3dsParseInputScript("0 vfx bottom\n", &script) == 1);
-    CHECK(Port3dsParseInputScript("0 vfx bottom 4\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 vfx bottom 5\n", &script) == 1);
     CHECK(Port3dsParseInputScript("0 tophud\n", &script) == 1);
     CHECK(Port3dsParseInputScript("0 tophud 3\n", &script) == 1);
     CHECK(Port3dsParseInputScript("0 tophud bogus\n", &script) == 1);
@@ -1172,6 +1172,22 @@ static void CheckMapRoads()
     CHECK(Port3dsParseInputScript("0 maproads 2\n", &script) == 1);
 }
 
+static void CheckTouch()
+{
+    CHECK(Port3dsParseInputScript("0 bottom sticks\n10 touch 60 180\n20 TOUCH 319 239\n30 touch -\n", &script) == 0);
+    CHECK(script.count == 4);
+    CHECK(script.steps[0].command == PORT3DS_SCRIPT_BOTTOM_SCREEN && script.steps[0].args[0] == 4);
+    CHECK(script.steps[1].command == PORT3DS_SCRIPT_TOUCH);
+    CHECK(script.steps[1].args[0] == 60 && script.steps[1].args[1] == 180);
+    CHECK(script.steps[2].args[0] == 319 && script.steps[2].args[1] == 239);
+    CHECK(script.steps[3].command == PORT3DS_SCRIPT_TOUCH && script.steps[3].args[0] == -1);
+    CHECK(Port3dsParseInputScript("0 touch\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 touch 60\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 touch 320 10\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 touch 10 240\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 touch - 1\n", &script) == 1);
+}
+
 static void CheckOpaqueSortAndEarlyDepth()
 {
     CHECK(Port3dsParseInputScript("0 opaque_sort 0\n"
@@ -1281,6 +1297,7 @@ int main()
     CheckEndMission();
     CheckOpaqueSortAndEarlyDepth();
     CheckMapRoads();
+    CheckTouch();
     CheckBike();
     CheckPhoto();
     CheckSteer();

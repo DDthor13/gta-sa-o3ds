@@ -4,6 +4,7 @@
 #include <stdint.h>
 
 #include "bottom_pickers_3ds.h"
+#include "touch_sticks_3ds.h"
 
 const float PORT_BOTTOM_MAP_MIN_RANGE = 120.0f;
 const float PORT_BOTTOM_MAP_MAX_RANGE = 900.0f;
@@ -22,7 +23,9 @@ enum PortBottomScreenMode {
     PORT_BOTTOM_MODE_FULL_MAP = 0,
     PORT_BOTTOM_MODE_GROVE_SPLIT = 1,
     PORT_BOTTOM_MODE_PANORAMA = 2,
-    PORT_BOTTOM_MODE_OFF = 3
+    PORT_BOTTOM_MODE_OFF = 3,
+    PORT_BOTTOM_MODE_TOUCH_STICKS = 4,
+    PORT_BOTTOM_MODE_COUNT = 5
 };
 
 enum PortBottomTopHudMode {
@@ -38,7 +41,8 @@ enum PortBottomUiView {
     PORT_BOTTOM_VIEW_FULL_MAP,
     PORT_BOTTOM_VIEW_GROVE_SPLIT,
     PORT_BOTTOM_VIEW_PANORAMA,
-    PORT_BOTTOM_VIEW_EXPANDED_MAP
+    PORT_BOTTOM_VIEW_EXPANDED_MAP,
+    PORT_BOTTOM_VIEW_TOUCH_STICKS
 };
 
 enum PortBottomAircraftTelemetryMode {
@@ -171,7 +175,8 @@ enum PortBottomHitId {
     PORT_BOTTOM_HIT_QUICK_WEAPONS,
     PORT_BOTTOM_HIT_QUICK_RADIO,
     PORT_BOTTOM_HIT_PICKER_TILE,
-    PORT_BOTTOM_HIT_PICKER_CLOSE
+    PORT_BOTTOM_HIT_PICKER_CLOSE,
+    PORT_BOTTOM_HIT_TOUCH_STICK
 };
 
 enum PortBottomAction {
@@ -228,6 +233,9 @@ struct PortBottomLayout {
     int rangeMaxWidth;
     int starCenterX[PORT_BOTTOM_WANTED_STARS];
     int starY;
+    // Stars per row, with later rows drawn starRowStep pixels lower.
+    int starsPerRow;
+    int starRowStep;
     int radioSingleCenterX;
     int radioSingleY;
     int radioLine1X;
@@ -275,6 +283,8 @@ struct PortBottomUiState {
     int activeRadioStation;
     bool hasUserTracks;
     int pressedPickerValue;
+    // Stick that owns the current touch until release.
+    PortTouchStick touchStick;
 };
 
 struct PortBottomRenderFingerprint {
@@ -370,7 +380,8 @@ void PortBottomGetLayout(PortBottomUiView view, bool diagCompiled, bool waypoint
 PortBottomHitId PortBottomHitTest(PortBottomUiView view, bool diagCompiled, bool waypointActive, bool radioTunable, int x,
                                   int y);
 bool PortBottomFindButtonRect(const PortBottomLayout &layout, PortBottomHitId id, PortBottomRect *outRect);
-bool PortBottomComputeMapPickerClearance(const PortBottomLayout &layout, PortBottomRect *outRect);
+// Aircraft altimeter and horizon card rectangles inside a view's map.
+bool PortBottomGetAircraftCardRects(PortBottomUiView view, PortBottomRect *outAlt, PortBottomRect *outHorizon);
 
 void PortBottomSetLiveOrigin(PortBottomUiState &state, float worldX, float worldY);
 void PortBottomWorldToScreen(const PortBottomRect &viewport, float originX, float originY, float range, float sinHeading,
@@ -384,6 +395,8 @@ void PortBottomTouchDown(PortBottomUiState &state, int x, int y, float sinHeadin
 void PortBottomTouchMove(PortBottomUiState &state, int x, int y, float sinHeading, float cosHeading);
 PortBottomAction PortBottomTouchUp(PortBottomUiState &state, int x, int y);
 void PortBottomTouchCancel(PortBottomUiState &state);
+// Return the stick held by touch, or none outside the touch stick view.
+PortTouchStick PortBottomActiveTouchStick(const PortBottomUiState &state);
 bool PortBottomApplyStateAction(PortBottomUiState &state, PortBottomAction action);
 
 int PortBottomQuantizeMapCoord(float coord, bool stereoActive);

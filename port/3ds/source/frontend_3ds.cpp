@@ -573,7 +573,7 @@ int32 GetBottomScreenMode()
     {
         int32 value = 0;
         gChosenBottomScreenMode = 0;
-        if (ReadRegistryNumber("BottomScreen", &value) && value >= 0 && value <= 3)
+        if (ReadRegistryNumber("BottomScreen", &value) && value >= 0 && value < PORT_BOTTOM_MODE_COUNT)
             gChosenBottomScreenMode = (int8)value;
         PortBottomUiSetScreenMode(gChosenBottomScreenMode);
     }
@@ -582,7 +582,7 @@ int32 GetBottomScreenMode()
 
 void SetBottomScreenMode(int32 mode)
 {
-    int32 cleanMode = (mode >= 0 && mode <= 3) ? mode : 0;
+    int32 cleanMode = (mode >= 0 && mode < PORT_BOTTOM_MODE_COUNT) ? mode : 0;
     gChosenBottomScreenMode = (int8)cleanMode;
     char value[16];
     sprintf(value, "%d", (int)cleanMode);
@@ -977,7 +977,8 @@ bool PortFrontendHandleOption(CMenuManager *menu, uint8 action, int8 leftRight)
         SetVfxGpuSkinning(!GetVfxGpuSkinning());
         return true;
     case MENUOPT_3DS_BOTTOM_SCREEN:
-        SetBottomScreenMode((GetBottomScreenMode() + (leftRight < 0 ? 3 : 1)) % 4);
+        SetBottomScreenMode((GetBottomScreenMode() + (leftRight < 0 ? PORT_BOTTOM_MODE_COUNT - 1 : 1)) %
+                            PORT_BOTTOM_MODE_COUNT);
         return true;
     case MENUOPT_3DS_TOP_HUD:
         SetTopHudMode((GetTopHudMode() + (leftRight < 0 ? 2 : 1)) % 3);
@@ -1586,9 +1587,10 @@ char *PortFrontendGetOptionValue(uint8 action, char *printBuf)
         return TheText.Get(GetVfxGpuSkinning() ? "FEM_ON" : "FEM_OFF");
     case MENUOPT_3DS_BOTTOM_SCREEN:
     {
-        static const char *const kModeLabels[4] = {"FULL MAP", "GROVE SPLIT", "PANORAMA", "OFF"};
+        static const char *const kModeLabels[PORT_BOTTOM_MODE_COUNT] = {"FULL MAP", "GROVE SPLIT", "PANORAMA", "OFF",
+                                                                         "TOUCH STICKS"};
         int32 mode = GetBottomScreenMode();
-        if (mode < 0 || mode > 3)
+        if (mode < 0 || mode >= PORT_BOTTOM_MODE_COUNT)
             mode = 0;
         AsciiToGxtChar(kModeLabels[mode], printBuf);
         return printBuf;
