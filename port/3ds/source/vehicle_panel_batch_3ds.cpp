@@ -1704,18 +1704,14 @@ void BeginPanelBatch(RpClump *clump, RwUInt32 intactPanelMask)
 
 namespace PortPipeInternal {
 
-// Submit neighbouring panel-batch buckets as one draw with the first one's material:
-// - lasting IBO slices where possible, else transient index gathering
-bool RenderPanelBatchMesh(const GeometryInstance *instance, const PanelBatch *batch, RwUInt16 i, RwUInt16 count,
-                          RwUInt32 activeMask, RwUInt32 flags, PortAtomicRender render, bool lit,
-                          const PortWorldVertex *vertices, bool counted, PortDrawClass drawClass)
+// Submit one panel-batch bucket using lasting IBO slices or transient index gathering.
+bool RenderPanelBatchMesh(const GeometryInstance *instance, const PanelBatch *batch, RwUInt16 i, RwUInt32 activeMask,
+                          RwUInt32 flags, PortAtomicRender render, bool lit, const PortWorldVertex *vertices,
+                          bool counted, PortDrawClass drawClass)
 {
-    if (!batch || !count || i + count > batch->numBuckets)
+    if (!batch || i >= batch->numBuckets)
         return false;
     const PanelBatchBucket &bucket = batch->buckets[i];
-    const PanelBatchBucket &last = batch->buckets[i + count - 1];
-    const PanelBatchRun *runs = batch->runs + bucket.firstRun;
-    const RwUInt16 numRuns = (RwUInt16)(last.firstRun + last.numRuns - bucket.firstRun);
     const RwUInt32 activeBucketMask = activeMask & bucket.panelMask;
     if (activeBucketMask == 0u)
         return false;
@@ -1731,7 +1727,7 @@ bool RenderPanelBatchMesh(const GeometryInstance *instance, const PanelBatch *ba
     PortWorldMesh mesh;
     InitMeshCommon(mesh, instance, lit, vertices, drawClass);
 
-    if (count == 1 && activeBucketMask == bucket.panelMask) {
+    if (activeBucketMask == bucket.panelMask) {
         return SubmitMeshItem(mesh, instance, source, prelit, textured, modulate, unlitBuilding, unlitNotPrelit, render,
                               counted, false, false);
     }
@@ -1740,9 +1736,9 @@ bool RenderPanelBatchMesh(const GeometryInstance *instance, const PanelBatch *ba
     RwUInt32 totalIndices = 0;
     RwUInt32 firstIndex = 0;
     RwUInt32 lastEnd = 0;
-    for (RwUInt16 r = 0; r < numRuns; r++) {
-        const PanelBatchRun &run = runs[r];
-        if ((activeMask & run.panelBit) == 0u || run.indexCount == 0)
+    for (RwUInt16 r = 0; r < bucket.numRuns; r++) {
+        const PanelBatchRun &run = batch->runs[bucket.firstRun + r];
+        if ((activeBucketMask & run.panelBit) == 0u || run.indexCount == 0)
             continue;
         if (activeRuns == 0)
             firstIndex = run.firstIndex;
@@ -1765,9 +1761,9 @@ bool RenderPanelBatchMesh(const GeometryInstance *instance, const PanelBatch *ba
     RwUInt16 *tmpIndices = (RwUInt16 *)PortRenderTransientAlloc((size_t)totalIndices * sizeof(RwUInt16));
     if (tmpIndices) {
         RwUInt32 dstOff = 0;
-        for (RwUInt16 r = 0; r < numRuns; r++) {
-            const PanelBatchRun &run = runs[r];
-            if ((activeMask & run.panelBit) == 0u || run.indexCount == 0)
+        for (RwUInt16 r = 0; r < bucket.numRuns; r++) {
+            const PanelBatchRun &run = batch->runs[bucket.firstRun + r];
+            if ((activeBucketMask & run.panelBit) == 0u || run.indexCount == 0)
                 continue;
             memcpy(tmpIndices + dstOff, instance->indices + run.firstIndex, (size_t)run.indexCount * sizeof(RwUInt16));
             dstOff += run.indexCount;
@@ -1777,9 +1773,9 @@ bool RenderPanelBatchMesh(const GeometryInstance *instance, const PanelBatch *ba
     }
 
     bool anyDrawn = false;
-    for (RwUInt16 r = 0; r < numRuns; r++) {
-        const PanelBatchRun &run = runs[r];
-        if ((activeMask & run.panelBit) == 0u || run.indexCount == 0)
+    for (RwUInt16 r = 0; r < bucket.numRuns; r++) {
+        const PanelBatchRun &run = batch->runs[bucket.firstRun + r];
+        if ((activeBucketMask & run.panelBit) == 0u || run.indexCount == 0)
             continue;
         const u32 runPhys =
             instance->indicesPhysAddr ? instance->indicesPhysAddr + run.firstIndex * sizeof(RwUInt16) : 0;

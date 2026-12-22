@@ -23,7 +23,6 @@
 #include "skin_jobs_3ds.h"
 #include "skin_palette_3ds.h"
 #include "vertex_path_3ds.h"
-#include "vehicle_pipe_3ds.h"
 #include "vfx_settings_3ds.h"
 #include "view_aspect_3ds.h"
 #include "visibility_3ds.h"
@@ -708,32 +707,6 @@ const VertexCopy *CopyVertices(const PortWorldVertex *source, RwUInt16 maxIndex,
     return entry;
 }
 
-// Index range and draw trigger registers, 32 words at most
-void EmitIndexedDraw(RenderContext &c, GPU_Primitive_t primitive, u32 indexAddress, u32 indexType, RwUInt32 count)
-{
-    bool triangles = primitive == GPU_TRIANGLES;
-    Emit(c, GPUREG_PRIMITIVE_CONFIG, 0x2, triangles ? GPU_GEOMETRY_PRIM : primitive);
-    Emit(c, GPUREG_RESTART_PRIMITIVE, 0xF, 1);
-    Emit(c, GPUREG_INDEXBUFFER_CONFIG, 0xF, (indexAddress - BUFFER_BASE) | (indexType << 31));
-    Emit(c, GPUREG_NUMVERTICES, 0xF, count);
-    Emit(c, GPUREG_VERTEX_OFFSET, 0xF, 0);
-    if (triangles) {
-        Emit(c, GPUREG_GEOSTAGE_CONFIG, 0x2, 0x100);
-        Emit(c, GPUREG_GEOSTAGE_CONFIG2, 0x2, 0x100);
-    }
-    Emit(c, GPUREG_START_DRAW_FUNC0, 0x1, 0);
-    Emit(c, GPUREG_DRAWELEMENTS, 0xF, 1);
-    Emit(c, GPUREG_START_DRAW_FUNC0, 0x1, 1);
-    if (triangles) {
-        Emit(c, GPUREG_GEOSTAGE_CONFIG, 0x2, 0);
-        Emit(c, GPUREG_GEOSTAGE_CONFIG2, 0x2, 0);
-    }
-    // Post-vertex cache clear, written twice as citro3d does
-    Emit(c, GPUREG_VTX_FUNC, 0xF, 1);
-    Emit(c, GPUREG_PRIMITIVE_CONFIG, 0x8, 0);
-    Emit(c, GPUREG_PRIMITIVE_CONFIG, 0x8, 0);
-}
-
 // Emit direct PICA200 draw registers for resolved indexed world geometry:
 // - buffer base stays fixed at BUFFER_BASE so buffer switches update offset 0 only
 bool WriteDirect(RenderContext &c, const PortWorldMesh &mesh, const DirectGeometry &geometry)
@@ -785,9 +758,30 @@ bool WriteDirect(RenderContext &c, const PortWorldMesh &mesh, const DirectGeomet
         c.direct.boolsPending = false;
     }
     // Diagnostic tris override may repeat the draw to measure triangle throughput
+    bool triangles = geometry.primitive == GPU_TRIANGLES;
     u32 indexType = geometry.narrow ? C3D_UNSIGNED_BYTE : C3D_UNSIGNED_SHORT;
-    for (int repeat = 0; repeat < geometry.repeats; repeat++)
-        EmitIndexedDraw(c, geometry.primitive, geometry.indexAddress, indexType, geometry.drawn);
+    for (int repeat = 0; repeat < geometry.repeats; repeat++) {
+        Emit(c, GPUREG_PRIMITIVE_CONFIG, 0x2, triangles ? GPU_GEOMETRY_PRIM : geometry.primitive);
+        Emit(c, GPUREG_RESTART_PRIMITIVE, 0xF, 1);
+        Emit(c, GPUREG_INDEXBUFFER_CONFIG, 0xF, (geometry.indexAddress - BUFFER_BASE) | (indexType << 31));
+        Emit(c, GPUREG_NUMVERTICES, 0xF, geometry.drawn);
+        Emit(c, GPUREG_VERTEX_OFFSET, 0xF, 0);
+        if (triangles) {
+            Emit(c, GPUREG_GEOSTAGE_CONFIG, 0x2, 0x100);
+            Emit(c, GPUREG_GEOSTAGE_CONFIG2, 0x2, 0x100);
+        }
+        Emit(c, GPUREG_START_DRAW_FUNC0, 0x1, 0);
+        Emit(c, GPUREG_DRAWELEMENTS, 0xF, 1);
+        Emit(c, GPUREG_START_DRAW_FUNC0, 0x1, 1);
+        if (triangles) {
+            Emit(c, GPUREG_GEOSTAGE_CONFIG, 0x2, 0);
+            Emit(c, GPUREG_GEOSTAGE_CONFIG2, 0x2, 0);
+        }
+        // Post-vertex cache clear, written twice as citro3d does
+        Emit(c, GPUREG_VTX_FUNC, 0xF, 1);
+        Emit(c, GPUREG_PRIMITIVE_CONFIG, 0x8, 0);
+        Emit(c, GPUREG_PRIMITIVE_CONFIG, 0x8, 0);
+    }
     c.submitted.primitive = geometry.primitive;
     c.submitted.indices = geometry.drawn;
     c.submitted.repeats = geometry.repeats;
@@ -4906,36 +4900,6 @@ bool PortRenderDrawMesh(const PortWorldMesh &mesh)
     }
     NoteDraw(mainContext, mesh.primitive, mesh.numIndices, mesh.indices);
     return true;
-}
-
-bool PortRenderRepeatDraw(GPU_Primitive_t primitive, const RwUInt16 *indices, u32 indexPhysAddr, RwUInt32 numIndices)
-{
-    RenderContext &c = mainContext;
-    // Diagnostic paths and recorded lists need every draw resolved in full.
-    if (!c.direct.active || !c.direct.drawn || c.view.offscreenTarget || PortRenderStereoActive() || copies.arena ||
-        vpath.percent != 100 || farVerify.recording || RENDER_DEBUG || indexPhysAddr < BUFFER_BASE || !numIndices)
-        return false;
-    if (!ReserveWorldCommands(c) || !DirectRoom(c, 32))
-        return false;
-    bool timing = c.main && PortCountersTiming();
-    unsigned long long stage = timing ? PortCountersNow() : 0;
-    EmitIndexedDraw(c, primitive, indexPhysAddr, C3D_UNSIGNED_SHORT, numIndices);
-    if (timing)
-        PortCountersStage(PORT_STAGE_SUBMIT, stage);
-    PortVisibilityCull(c.native.cullMode != GPU_CULL_NONE);
-    c.frameStats.draws++;
-    c.frameStats.indices += numIndices;
-    if (c.main) {
-        PortCountersDraw(primitive, numIndices, 0, false);
-        PortCountersDirectDraw();
-    }
-    NoteDraw(c, primitive, numIndices, indices);
-    return true;
-}
-
-bool PortRenderHidesZeroAlpha()
-{
-    return mainContext.state.alphaFunction == rwALPHATESTFUNCTIONGREATER && !mainContext.view.offscreenTarget;
 }
 
 bool PortRenderSkinReady()

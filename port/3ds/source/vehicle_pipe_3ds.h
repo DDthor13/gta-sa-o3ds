@@ -12,10 +12,4 @@ void PortVehiclePipeSetMeshPass(bool *ioPassActive, RwTexture *envTexture, RwBoo
 // Clear vehicle pass fields and detach the renderer pass when currently active.
 void PortVehiclePipeClearPass(bool *ioPassActive);
 
-// Draw neighbouring meshes of one look with the first one's material and pass.
-void PortPipeDrawMeshRun(RwResEntry *repEntry, RwInt32 mesh, RwInt32 count, RwUInt32 flags);
-
-// Pixels of alpha 0 fail the current alpha test and write nothing.
-bool PortRenderHidesZeroAlpha();
-
 #endif

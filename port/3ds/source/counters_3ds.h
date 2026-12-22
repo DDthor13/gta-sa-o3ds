@@ -52,17 +52,6 @@ enum PortStateChange {
     PORT_CHANGES
 };
 
-// Vehicle mesh draws left out or shortened without changing the picture.
-enum PortVehicleSaved {
-    // Part of the previous mesh's draw
-    PORT_VEHICLE_SAVED_JOINED,
-    // Drawn with the previous mesh's state
-    PORT_VEHICLE_SAVED_REPEATED,
-    // Fully transparent, not drawn
-    PORT_VEHICLE_SAVED_HIDDEN,
-    PORT_VEHICLE_SAVINGS
-};
-
 // Flush CPU writes the GPU will read, timed
 void PortGpuFlush(const void *data, size_t bytes);
 // Before C3D_FrameEnd(GX_CMDLIST_FLUSH)
@@ -120,7 +109,6 @@ void PortCountersUniforms(unsigned registers);
 void PortCountersDrawCommands(const uint32_t *commands, unsigned words);
 // Increments the count of world draws submitted through the direct path.
 void PortCountersDirectDraw();
-void PortCountersVehicleSaved(PortVehicleSaved kind);
 void PortCountersSkin(unsigned vertices);
 // Records a grass render pass with batched, solo, draw, and scaled transform costs.
 void PortCountersGrass(unsigned batched, unsigned alone, unsigned draws, unsigned long long ticks, unsigned timed,
@@ -183,7 +171,6 @@ static inline void PortCountersChange(PortStateChange) {}
 static inline void PortCountersUniforms(unsigned) {}
 static inline void PortCountersDrawCommands(const uint32_t *, unsigned) {}
 static inline void PortCountersDirectDraw() {}
-static inline void PortCountersVehicleSaved(PortVehicleSaved) {}
 static inline void PortCountersSkin(unsigned) {}
 static inline void PortCountersGrass(unsigned, unsigned, unsigned, unsigned long long, unsigned, unsigned) {}
 static inline void PortCountersGrassKept(unsigned, unsigned, unsigned, unsigned, unsigned long long) {}

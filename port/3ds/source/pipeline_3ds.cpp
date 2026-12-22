@@ -28,7 +28,6 @@
 #include "skin_palette_3ds.h"
 #include "vehicle_batch_3ds.h"
 #include "vehicle_lod_3ds.h"
-#include "vehicle_pipe_3ds.h"
 #include "vfx_settings_3ds.h"
 #include "visibility_3ds.h"
 #include "Pipes/MBR/CustomPipelinesCommon.h"
@@ -342,10 +341,11 @@ bool CollectSectorLocalLights(RpWorldSector *sector, PortWorldLights *lights)
 // - unlit, not prelit: opaque black
 // - vertices: per-frame skinned copy, or NULL
 // - counted: the shared buffer's vertices were counted
-bool RenderMesh(const GeometryInstance *instance, const MeshInstance &source, RwUInt32 flags, PortAtomicRender render,
-                bool lit, const PortWorldVertex *vertices, bool counted, PortDrawClass drawClass,
-                bool matfxAtomic = false, bool allowMatfx = false)
+bool RenderMesh(const GeometryInstance *instance, RwUInt16 i, RwUInt32 flags, PortAtomicRender render, bool lit,
+                const PortWorldVertex *vertices, bool counted, PortDrawClass drawClass, bool matfxAtomic = false,
+                bool allowMatfx = false)
 {
+    const MeshInstance &source = ((const MeshInstance *)(instance + 1))[i];
     if (!source.material || !source.numIndices)
         return false;
     bool prelit = (flags & rpGEOMETRYPRELIT) != 0;
@@ -1540,45 +1540,15 @@ RwBool PortPipeLightingEnabled()
 
 void PortPipeDrawMesh(RwResEntry *repEntry, RwInt32 mesh, RwUInt32 flags)
 {
-    PortPipeDrawMeshRun(repEntry, mesh, 1, flags);
-}
-
-void PortPipeDrawMeshRun(RwResEntry *repEntry, RwInt32 mesh, RwInt32 count, RwUInt32 flags)
-{
-    if (mesh < 0 || count < 1 || !repEntry || mesh + count > PortPipeGetNumMeshes(repEntry))
+    if (mesh < 0 || !repEntry || mesh >= PortPipeGetNumMeshes(repEntry))
         return;
-    const GeometryInstance *instance = (const GeometryInstance *)(repEntry + 1);
     if (repEntry == callbackDraw.entry) {
+        const GeometryInstance *instance = (const GeometryInstance *)(repEntry + 1);
         EnsureCallbackDrawMatrix(instance);
-        const MeshInstance *meshes = (const MeshInstance *)(instance + 1);
-        const RwInt32 end = mesh + count;
-        // A set drawn with fewer wheels uses only the start of each mesh.
-        const bool someWheels = drawingWheels > 0 && drawingWheels < instance->wheelCount;
-        MeshInstance joined = meshes[mesh];
-        bool drawn = false;
-        while (mesh < end) {
-            joined.firstIndex = meshes[mesh].firstIndex;
-            joined.numIndices = meshes[mesh].numIndices;
-            joined.primitive = meshes[mesh].primitive;
-            for (mesh++; mesh < end && !someWheels &&
-                         PortVehicleMeshJoins(joined.primitive == GPU_TRIANGLES, joined.firstIndex, joined.numIndices,
-                                              meshes[mesh].primitive == GPU_TRIANGLES, meshes[mesh].firstIndex);
-                 mesh++) {
-                joined.numIndices += meshes[mesh].numIndices;
-                PortCountersVehicleSaved(PORT_VEHICLE_SAVED_JOINED);
-            }
-            const u32 indexPhys =
-                instance->indicesPhysAddr ? instance->indicesPhysAddr + joined.firstIndex * sizeof(RwUInt16) : 0;
-            if (drawn && !someWheels &&
-                PortRenderRepeatDraw(joined.primitive, instance->indices + joined.firstIndex, indexPhys,
-                                     joined.numIndices)) {
-                PortCountersVehicleSaved(PORT_VEHICLE_SAVED_REPEATED);
-                continue;
-            }
-            drawn = RenderMesh(instance, joined, flags, callbackDraw.render, callbackDraw.lit, callbackDraw.vertices,
-                               callbackDraw.counted, AtomicDrawClass(callbackDraw.render));
-            callbackDraw.counted = drawn || callbackDraw.counted;
-        }
+        callbackDraw.counted = RenderMesh(instance, (RwUInt16)mesh, flags, callbackDraw.render, callbackDraw.lit,
+                                          callbackDraw.vertices, callbackDraw.counted,
+                                          AtomicDrawClass(callbackDraw.render)) ||
+                               callbackDraw.counted;
         return;
     }
     if (callbackDraw.batchEntry && repEntry == callbackDraw.batchEntry) {
@@ -1587,12 +1557,11 @@ void PortPipeDrawMeshRun(RwResEntry *repEntry, RwInt32 mesh, RwInt32 count, RwUI
         const RwUInt16 idx = (RwUInt16)mesh;
         if (!ActivePanelBatchMeshMask(idx, &batch, &mask))
             return;
+        const GeometryInstance *instance = (const GeometryInstance *)(repEntry + 1);
         EnsureCallbackDrawMatrix(instance);
-        for (RwInt32 i = 1; i < count; i++)
-            PortCountersVehicleSaved(PORT_VEHICLE_SAVED_JOINED);
         callbackDraw.batchCounted =
-            RenderPanelBatchMesh(instance, batch, idx, (RwUInt16)count, mask, flags, callbackDraw.render,
-                                 callbackDraw.lit, callbackDraw.vertices, callbackDraw.batchCounted,
+            RenderPanelBatchMesh(instance, batch, idx, mask, flags, callbackDraw.render, callbackDraw.lit,
+                                 callbackDraw.vertices, callbackDraw.batchCounted,
                                  AtomicDrawClass(callbackDraw.render)) ||
             callbackDraw.batchCounted;
     }
