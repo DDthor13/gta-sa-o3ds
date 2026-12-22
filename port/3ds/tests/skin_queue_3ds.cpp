@@ -7,6 +7,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
+#include <unistd.h>
 
 namespace {
 
@@ -18,12 +20,18 @@ int signals;
 
 // Threaded model: outputs and run counts per slot
 const int ROUNDS = 3000;
+// Leading rounds in which the main thread leaves every job to the worker
+const int WORKER_ROUNDS = 8;
+const int WORKER_TIMEOUT_SECONDS = 30;
 PortSkinQueue queue;
 volatile int output[PORT_SKIN_QUEUE_JOBS];
 volatile int expected[PORT_SKIN_QUEUE_JOBS];
 volatile int runs[PORT_SKIN_QUEUE_JOBS];
 volatile int stopWorker;
 volatile unsigned workerRuns;
+// A held worker keeps its job running until the main thread waits for it
+volatile int holdWorker;
+volatile unsigned long long holdTick;
 unsigned seed = 12345;
 
 unsigned Next()
@@ -40,6 +48,24 @@ void Spin(unsigned amount)
         sink += i;
 }
 
+// Lets the worker bring a job to a state; a stuck worker ends the test
+void AwaitWorker(const PortSkinQueue *q, int job, int state)
+{
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    time_t deadline = now.tv_sec + WORKER_TIMEOUT_SECONDS;
+    while (q->state[job] != state) {
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        if (now.tv_sec > deadline) {
+            printf("FAIL: worker left job %d in state %d, expected %d within %d s\n", job, q->state[job], state,
+                   WORKER_TIMEOUT_SECONDS);
+            exit(1);
+        }
+        usleep(50);
+    }
+    __sync_synchronize();
+}
+
 void *WorkerMain(void *)
 {
     unsigned local = 777;
@@ -49,6 +75,9 @@ void *WorkerMain(void *)
             PortSkinQueueSleep(&queue);
             continue;
         }
+        // The queue reads the tick only when it starts to wait
+        while (holdWorker && hostTick == holdTick)
+            sched_yield();
         local = local * 1103515245u + 12345u;
         Spin((local >> 16) % 40);
         output[job] = expected[job];
@@ -151,7 +180,71 @@ void Deterministic()
         CHECK(q.state[i] == PORT_SKIN_JOB_FREE);
 }
 
+void RunInline(int job)
+{
+    output[job] = expected[job];
+    __sync_fetch_and_add(&runs[job], 1);
+    PortSkinQueueFinish(&queue, job);
+}
+
+// Worker held inside job 3 while the main thread handles the others
+// - inline and cancel paths run with the worker busy
+// - Join or End then waits for the running job
+void HeldWorker()
+{
+    PortSkinQueueInit(&queue);
+    workerRuns = 0;
+    stopWorker = 0;
+    pthread_t worker;
+    CHECK(pthread_create(&worker, NULL, WorkerMain, NULL) == 0);
+    for (int joinRunning = 0; joinRunning < 2; joinRunning++) {
+        unsigned long long waited = 0;
+        for (int i = 0; i < 4; i++) {
+            CHECK(PortSkinQueueReserve(&queue) == i);
+            output[i] = 0;
+            runs[i] = 0;
+            expected[i] = joinRunning * 64 + i + 1;
+        }
+        holdTick = hostTick;
+        holdWorker = 1;
+        PortSkinQueuePublish(&queue, 3);
+        AwaitWorker(&queue, 3, PORT_SKIN_JOB_RUNNING);
+        for (int i = 0; i < 3; i++)
+            PortSkinQueuePublish(&queue, i);
+
+        CHECK(!PortSkinQueueCancel(&queue, 3));
+        CHECK(PortSkinQueueJoin(&queue, 0, &waited));
+        RunInline(0);
+        CHECK(PortSkinQueueCancel(&queue, 1));
+        CHECK(waited == 0);
+        CHECK(runs[3] == 0);
+        if (joinRunning) {
+            CHECK(PortSkinQueueJoin(&queue, 2, &waited));
+            RunInline(2);
+            CHECK(!PortSkinQueueJoin(&queue, 3, &waited));
+            CHECK(output[3] == expected[3]);
+            CHECK(waited > 0);
+        }
+        // End cancels job 2 unless it ran inline
+        CHECK(PortSkinQueueEnd(&queue, &waited) == (joinRunning ? 0 : 1));
+        CHECK(waited > 0);
+        holdWorker = 0;
+        CHECK(runs[0] == 1);
+        CHECK(runs[1] == 0);
+        CHECK(runs[2] == joinRunning);
+        CHECK(runs[3] == 1);
+        CHECK(output[3] == expected[3]);
+        for (int i = 0; i < 4; i++)
+            CHECK(queue.state[i] == PORT_SKIN_JOB_FREE);
+    }
+    stopWorker = 1;
+    LightEvent_Signal(&queue.work);
+    pthread_join(worker, NULL);
+    CHECK(workerRuns == 2);
+}
+
 // Worker thread against the main thread's joins
+// - the worker alone runs the leading rounds
 // - every joined job ran exactly once
 // - End leaves nothing running or queued
 // - or drawn jobs completed at submission
@@ -170,6 +263,7 @@ void Threaded(bool atSubmission)
     unsigned mainRuns = 0;
     bool drawn[PORT_SKIN_QUEUE_JOBS];
     for (int round = 0; round < ROUNDS; round++) {
+        bool workerOnly = round < WORKER_ROUNDS;
         int count = 1 + (int)(Next() % PORT_SKIN_QUEUE_JOBS);
         for (int i = 0; i < count; i++) {
             int job = PortSkinQueueReserve(&queue);
@@ -186,9 +280,14 @@ void Threaded(bool atSubmission)
         Spin(Next() % 300);
         // Join a prefix in draw order, skip some
         int joins = (int)(Next() % (unsigned)(count + 1));
+        if (workerOnly) {
+            joins = count;
+            for (int i = 0; i < count; i++)
+                AwaitWorker(&queue, i, PORT_SKIN_JOB_DONE);
+        }
         memset(drawn, 0, sizeof(drawn));
         for (int i = 0; i < joins; i++) {
-            if (Next() % 8 == 0)
+            if (Next() % 8 == 0 && !workerOnly)
                 continue;
             drawn[i] = true;
             if (atSubmission) {
@@ -197,9 +296,7 @@ void Threaded(bool atSubmission)
                 continue;
             }
             if (PortSkinQueueJoin(&queue, i, &waited)) {
-                output[i] = expected[i];
-                __sync_fetch_and_add(&runs[i], 1);
-                PortSkinQueueFinish(&queue, i);
+                RunInline(i);
                 inlined++;
                 mainRuns++;
             } else {
@@ -221,9 +318,7 @@ void Threaded(bool atSubmission)
                 if (!drawn[i])
                     continue;
                 if (PortSkinQueueJoin(&queue, i, &waited)) {
-                    output[i] = expected[i];
-                    __sync_fetch_and_add(&runs[i], 1);
-                    PortSkinQueueFinish(&queue, i);
+                    RunInline(i);
                     inlined++;
                     mainRuns++;
                 } else {
@@ -249,13 +344,13 @@ void Threaded(bool atSubmission)
             }
         }
         CHECK(ran + cancelled == count);
+        CHECK(!workerOnly || (inlined == 0 && cancelledTotal == 0));
     }
     stopWorker = 1;
     LightEvent_Signal(&queue.work);
     pthread_join(worker, NULL);
     CHECK(workerRuns + mainRuns + cancelledTotal == queuedTotal);
-    CHECK(inlined > 0 && joinedDone > 0 && cancelledTotal > 0);
-    CHECK(waited > 0);
+    CHECK(joinedDone > 0);
     printf("threaded %s: %u jobs, worker %u, inline %u, cancelled %u\n", atSubmission ? "submission" : "draw",
            queuedTotal, workerRuns, inlined, cancelledTotal);
 }
@@ -406,6 +501,7 @@ void TestCameraBoneParityAndScheduling()
     unsigned queuedTotal = 0;
     const int BONE_ROUNDS = 400;
     for (int round = 0; round < BONE_ROUNDS; round++) {
+        bool workerOnly = round < WORKER_ROUNDS;
         int count = 1 + (int)(Next() % 12u);
         for (int i = 0; i < count; i++) {
             int slot = PortSkinQueueReserve(&boneQueue);
@@ -432,6 +528,11 @@ void TestCameraBoneParityAndScheduling()
         if ((round & 1) == 0)
             Spin(Next() % 200u);
         int drawnCount = (int)(Next() % (unsigned)(count + 1));
+        if (workerOnly) {
+            drawnCount = count;
+            for (int i = 0; i < count; i++)
+                AwaitWorker(&boneQueue, i, PORT_SKIN_JOB_DONE);
+        }
         for (int i = 0; i < drawnCount; i++) {
             if (PortSkinQueueJoin(&boneQueue, i, &waited)) {
                 RunCameraBoneJob(boneJobs[i]);
@@ -458,6 +559,7 @@ void TestCameraBoneParityAndScheduling()
             }
         }
         CHECK(ran + cancelled == count);
+        CHECK(!workerOnly || (inlined == 0 && cancelledTotal == 0));
     }
     stopBoneWorker = 1;
     LightEvent_Signal(&boneQueue.work);
@@ -766,6 +868,7 @@ extern "C" int LightEvent_WaitTimeout(LightEvent *event, s64)
 int main()
 {
     Deterministic();
+    HeldWorker();
     Threaded(false);
     Threaded(true);
     TestCameraBoneParityAndScheduling();
