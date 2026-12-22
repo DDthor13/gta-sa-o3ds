@@ -8,6 +8,7 @@
 #include "wide_aa_3ds.h"
 
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
@@ -1340,6 +1341,51 @@ bool Port3dsScriptRoadSurface(int surface)
         if (surface >= groundOffRoad[i][0] && surface <= groundOffRoad[i][1])
             return false;
     return true;
+}
+
+void Port3dsPursuitAdd(Port3dsPursuitCount *count, int model)
+{
+    count->total++;
+    int slot = 0;
+    while (slot < count->kinds && count->models[slot] < model)
+        slot++;
+    if (slot < count->kinds && count->models[slot] == model) {
+        count->counts[slot]++;
+        return;
+    }
+    if (count->kinds == PORT3DS_PURSUIT_MODELS) {
+        count->unlisted++;
+        return;
+    }
+    for (int i = count->kinds; i > slot; i--) {
+        count->models[i] = count->models[i - 1];
+        count->counts[i] = count->counts[i - 1];
+    }
+    count->models[slot] = model;
+    count->counts[slot] = 1;
+    count->kinds++;
+}
+
+int Port3dsPursuitText(const Port3dsPursuitCount &count, char *text, int size)
+{
+    int used = 0;
+    if (size > 0)
+        text[0] = '\0';
+    for (int i = 0; i <= count.kinds; i++) {
+        char item[32];
+        if (i < count.kinds)
+            snprintf(item, sizeof(item), " %d:%d", count.models[i], count.counts[i]);
+        else if (count.unlisted)
+            snprintf(item, sizeof(item), " other:%d", count.unlisted);
+        else
+            break;
+        int length = (int)strlen(item);
+        if (used + length >= size)
+            break;
+        memcpy(text + used, item, (size_t)length + 1);
+        used += length;
+    }
+    return used;
 }
 
 bool Port3dsInputScriptArrived(const Port3dsScriptStep &step, float x, float y)

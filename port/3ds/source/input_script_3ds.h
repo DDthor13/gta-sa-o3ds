@@ -446,6 +446,25 @@ float Port3dsScriptRoadGap(float x, float y, float fromX, float fromY, float toX
 // - tarmac kinds, road markings and unnamed ground count as road
 // - so do a lifted wheel, and wreck or barrier parts under the tracks
 bool Port3dsScriptRoadSurface(int surface);
+// Vehicles of one pursuit log line counted by model, kept in rising model order.
+enum
+{
+    PORT3DS_PURSUIT_MODELS = 12,
+};
+struct Port3dsPursuitCount
+{
+    int models[PORT3DS_PURSUIT_MODELS];
+    int counts[PORT3DS_PURSUIT_MODELS];
+    int kinds;
+    // All vehicles counted, and those of models that found no slot.
+    int total, unlisted;
+};
+// Count one more vehicle of a model.
+void Port3dsPursuitAdd(Port3dsPursuitCount *count, int model);
+// Write " MODEL:COUNT" for each listed model and " other:COUNT" for the rest:
+// - an item that does not fit whole is left out
+// - returns the length written
+int Port3dsPursuitText(const Port3dsPursuitCount &count, char *text, int size);
 // Body parts of the clothes command and the longest texture name it carries.
 enum
 {
