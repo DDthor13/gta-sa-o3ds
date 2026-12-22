@@ -261,6 +261,8 @@ CBike *testBike;
 int testWantedLevel = -1;
 // Highest wanted level the script allows while it holds the minimum.
 int testWantedMax = WANTED_LEVEL6;
+// No wanted level is allowed while this is set.
+bool testWantedClean;
 // Active police helicopters spawned by the scripted helis command.
 enum { TEST_MAX_HELIS = 4 };
 CHeli *testHelis[TEST_MAX_HELIS];
@@ -317,6 +319,11 @@ int testJetRange;
 CVehicle *testJetTarget;
 int testJetPressFrames;
 uint32 testJetPressed, testJetLogged;
+// Active fly step or -1, the place it started from, and whether its point is passed.
+int testFlyStep = -1;
+float testFlyStartX, testFlyStartY;
+bool testFlyPassed;
+uint32 testFlyLogged;
 struct TestJet
 {
     CVehicle *plane;
@@ -337,6 +344,9 @@ const uint32 JET_PRESS_GAP_MS = 1100;
 // Degrees off the nose within which a missile is fired, so that the hit stays in view.
 const float JET_FIRE_ANGLE = 20.0f;
 const uint32 JET_LOG_MS = 500;
+const uint32 FLY_LOG_MS = 1000;
+// Share of the bearing that a scripted flight banks for, which keeps its turns calm.
+const float FLY_TURN_SHARE = 0.4f;
 // Height in metres below which the nose is kept above the horizon.
 const float JET_FLOOR_HEIGHT = 40.0f;
 const float JET_FLOOR_CLIMB = 8.0f;
@@ -838,6 +848,8 @@ void TestInputStripReset()
     testJetTarget = NULL;
     testJetPressFrames = 0;
     testJetPressed = testJetLogged = 0;
+    testFlyStep = -1;
+    testFlyPassed = false;
     memset(testJets, 0, sizeof(testJets));
     memset(testJetMissiles, 0, sizeof(testJetMissiles));
     testJetShots = testJetHits = testJetKills = 0;
@@ -1390,6 +1402,90 @@ bool TestInputJetFlying(CVehicle *vehicle)
     }
 }
 
+// Return the player's plane, or NULL when he flies none.
+CPlane *TestInputOwnPlane()
+{
+    CVehicle *vehicle = FindPlayerVehicle();
+    return vehicle && vehicle->GetVehicleType() == VEHICLE_TYPE_PLANE ? (CPlane *)vehicle : NULL;
+}
+
+// Move the player's plane into level flight at a point, with the camera behind it.
+void TestInputAirStart(const Port3dsScriptStep &step)
+{
+    char detail[96];
+    CPlane *plane = TestInputOwnPlane();
+    if (!plane) {
+        PortDiagEvent("test input: airstart failed", "not in a plane");
+        return;
+    }
+    float heading = DEGTORAD((float)step.args[3]), speed = step.args[4] / 50.0f;
+    plane->Teleport(CVector((float)step.args[0], (float)step.args[1], (float)step.args[2]), false);
+    plane->SetOrientation(0.0f, 0.0f, heading);
+    plane->SetTurnSpeed(0.0f, 0.0f, 0.0f);
+    plane->SetMoveSpeed(-sinf(heading) * speed, cosf(heading) * speed, 0.0f);
+    plane->UpdateRwMatrix();
+    TheCamera.SetCameraDirectlyBehindForFollowPed_CamOnAString();
+    snprintf(detail, sizeof(detail), "%d,%d,%d heading=%d speed=%d", step.args[0], step.args[1], step.args[2],
+             step.args[3], step.args[4]);
+    PortDiagEvent("test input: airstart", detail);
+}
+
+// Begin a fly step from the plane's present place, or end flying.
+void TestInputFlyStart(int index)
+{
+    testFlyStep = -1;
+    testFlyPassed = false;
+    testFlyLogged = 0;
+    if (!testInput.steps[index].args[4])
+        return;
+    CPlane *plane = TestInputOwnPlane();
+    if (!plane) {
+        PortDiagEvent("test input: fly failed", "not in a plane");
+        return;
+    }
+    testFlyStep = index;
+    testFlyStartX = plane->GetPosition().x;
+    testFlyStartY = plane->GetPosition().y;
+}
+
+// Fly the player's plane along the line of the active fly step by pad input.
+void TestInputFlyApply(Port3dsInputState *input)
+{
+    CPlane *plane = TestInputOwnPlane();
+    if (!plane || TIMER_PAUSED)
+        return;
+    const Port3dsScriptStep &step = testInput.steps[testFlyStep];
+    const CMatrix &matrix = plane->GetMatrix();
+    const CVector position = plane->GetPosition();
+    const CVector nose = matrix.GetForward();
+    float x, y;
+    testFlyPassed = Port3dsFlightPoint(step, testFlyStartX, testFlyStartY, position.x, position.y, &x, &y);
+    x -= position.x;
+    y -= position.y;
+    float climb = atan2f(nose.z, nose.Magnitude2D()) * 180.0f / PI;
+    float bearing = (atan2f(x, y) - atan2f(nose.x, nose.y)) * 180.0f / PI;
+    Port3dsFlightAim aim;
+    aim.bearing = bearing > 180.0f ? bearing - 360.0f : bearing < -180.0f ? bearing + 360.0f : bearing;
+    aim.bearing *= FLY_TURN_SHARE;
+    aim.elevation = atan2f((float)step.args[2] - position.z, sqrtf(x * x + y * y)) * 180.0f / PI - climb;
+    aim.bank = atan2f(-matrix.GetRight().z, matrix.GetUp().z) * 180.0f / PI;
+    aim.rollRate = DotProduct(plane->m_vecTurnSpeed, nose) * 50.0f * 180.0f / PI;
+    aim.pitchRate = DotProduct(plane->m_vecTurnSpeed, matrix.GetRight()) * 50.0f * 180.0f / PI;
+    Port3dsFlightSteer(aim, input);
+    float speed = plane->m_vecMoveSpeed.Magnitude() * 50.0f;
+    Port3dsFlightPace(speed, (float)step.args[3], input);
+    uint32 now = CTimer::GetTimeInMilliseconds();
+    if (now - testFlyLogged < FLY_LOG_MS)
+        return;
+    testFlyLogged = now;
+    char detail[160];
+    snprintf(detail, sizeof(detail),
+             "pos=%.0f,%.0f,%.1f speed=%.1f off=%.0f,%.0f bank=%.0f climb=%.0f stick=%d,%d health=%.0f%s", position.x,
+             position.y, position.z, speed, aim.bearing, aim.elevation, aim.bank, climb, input->circleX,
+             input->circleY, plane->m_nHealth, testFlyPassed ? " passed" : "");
+    PortDiagEvent("test input: fly", detail);
+}
+
 // Fly the player's plane at the nearest hostile plane and fire once the game has locked on.
 void TestInputJetApply(Port3dsInputState *input)
 {
@@ -1622,8 +1718,9 @@ void TestInputApply(Port3dsInputState *input)
                     (testDriveStep == testInputStep &&
                      Port3dsInputScriptPassed(testInput.steps[testInputStep], testDriveStartX, testDriveStartY,
                                               position.x, position.y)));
+    const bool flown = testFlyStep >= 0 && testFlyStep == testInputStep && testFlyPassed;
     const bool awaited = testInputStep >= 0 && TestInputAwaited(testInput.steps[testInputStep]);
-    int step = Port3dsInputScriptStep(testInput, testInputStep, elapsed, arrived || awaited);
+    int step = Port3dsInputScriptStep(testInput, testInputStep, elapsed, arrived || awaited || flown);
     if (step != testInputStep) {
         if (testInputStep >= 0 && testInput.steps[testInputStep].command == PORT3DS_SCRIPT_AWAIT) {
             // A wait that is over moves the script clock on, so step times act as time limits.
@@ -1633,6 +1730,11 @@ void TestInputApply(Port3dsInputState *input)
                      elapsed - testInput.steps[testInputStep].time);
             PortDiagEvent("test input: await", detail);
             if (awaited && elapsed < testInput.steps[step].time)
+                elapsed = testInputClock = testInput.steps[step].time;
+        }
+        if (testFlyStep >= 0 && testFlyStep == testInputStep) {
+            PortDiagEvent("test input: fly", flown ? "arrived" : "timed out");
+            if (flown && elapsed < testInput.steps[step].time)
                 elapsed = testInputClock = testInput.steps[step].time;
         }
         if (testDriveStep >= 0 && testDriveStep == testInputStep) {
@@ -1669,6 +1771,8 @@ void TestInputApply(Port3dsInputState *input)
         TestRhythmApply(input);
     if (testJetRange)
         TestInputJetApply(input);
+    else if (testFlyStep >= 0)
+        TestInputFlyApply(input);
     if (testLockWatch && CTimer::GetTimeInMilliseconds() - testLockStart >= LOCK_AIM_DELAY_MS)
         input->buttons |= PORT3DS_BUTTON_R;
     bool halting = step >= 0 && testInput.steps[step].command == PORT3DS_SCRIPT_HALT && vehicle;
@@ -2160,6 +2264,7 @@ void TestInputSyncHelis()
 void TestInputWanted(CPlayerPed *ped, int level, int maximum)
 {
     char detail[48];
+    testWantedClean = maximum == 0;
     if (level > 0) {
         testWantedLevel = level;
         testWantedMax = maximum;
@@ -2172,7 +2277,8 @@ void TestInputWanted(CPlayerPed *ped, int level, int maximum)
         testWantedLevel = 0;
         ped->CheatWantedLevel(0);
     }
-    snprintf(detail, sizeof(detail), "level=%d active=%d", level, (int)ped->GetWantedLevel());
+    snprintf(detail, sizeof(detail), "level=%d%s active=%d", level, testWantedClean ? " clean" : "",
+             (int)ped->GetWantedLevel());
     PortDiagEvent("test input: wanted", detail);
 }
 
@@ -4377,6 +4483,8 @@ void TestInputCommandUpdate()
         CClock::SetGameClock(testClockHours, testClockMinutes, 0);
     if (testWeatherHeld)
         CWeather::ForceWeatherNow(testWeatherType);
+    if (testWantedClean)
+        CWanted::SetMaximumWantedLevel(WANTED_CLEAN);
     // Maintain scripted wanted stars and keep random heli slots occupied by scripted helis.
     if (testWantedLevel > 0 && ped) {
         CWanted::SetMaximumWantedLevel(testWantedMax);
@@ -4984,6 +5092,12 @@ void TestInputCommandUpdate()
             testJetPressFrames = 0;
             snprintf(detail, sizeof(detail), "range %d", testJetRange);
             PortDiagEvent("test input: aimjet", detail);
+            break;
+        case PORT3DS_SCRIPT_AIR_START:
+            TestInputAirStart(step);
+            break;
+        case PORT3DS_SCRIPT_FLY:
+            TestInputFlyStart((int)(&step - testInput.steps));
             break;
         default:
             break;
