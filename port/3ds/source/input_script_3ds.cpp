@@ -147,6 +147,8 @@ const CommandName commandNames[] = {
     {"campath", PORT3DS_SCRIPT_CAM_PATH}, {"camtrack", PORT3DS_SCRIPT_CAM_TRACK},
     {"camorbit", PORT3DS_SCRIPT_CAM_ORBIT}, {"camoff", PORT3DS_SCRIPT_CAM_OFF},
     {"halt", PORT3DS_SCRIPT_HALT},
+    {"clothes", PORT3DS_SCRIPT_CLOTHES}, {"body", PORT3DS_SCRIPT_BODY}, {"rebuild", PORT3DS_SCRIPT_REBUILD},
+    {"vehicle", PORT3DS_SCRIPT_VEHICLE}, {"train", PORT3DS_SCRIPT_TRAIN},
 };
 
 struct ButtonName
@@ -382,6 +384,46 @@ bool ParseCameraPoint(char **fields, long *value)
     return ParseMetres(fields[0], -MAP_MAX, MAP_MAX, &value[0]) &&
            ParseMetres(fields[1], -MAP_MAX, MAP_MAX, &value[1]) &&
            ParseMetres(fields[2], -HEIGHT_MAX, INTERIOR_HEIGHT_MAX, &value[2]);
+}
+
+// Body part names of the clothes command, as the game's clothing rules spell them.
+const char *const clothesPartNames[PORT3DS_CLOTHES_PARTS] = {"torso", "head",    "legs", "feet",  "necklace",
+                                                             "watch", "glasses", "hat",  "extra1"};
+
+// Pack a clothing texture name into four values, four characters to each.
+bool ParseTextureName(const char *field, long *value)
+{
+    size_t length = strlen(field);
+    if (length == 0 || length > PORT3DS_CLOTHES_TEXTURE)
+        return false;
+    for (size_t i = 0; i < length; i++) {
+        char c = field[i];
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-'))
+            return false;
+        value[i / 4] |= (long)c << (8 * (i % 4));
+    }
+    return true;
+}
+
+// Largest starting speeds of a scripted vehicle and a scripted train, in metres per second.
+const long VEHICLE_SPEED_MAX = 100;
+const long TRAIN_SPEED_MAX = 40;
+const char *const trainKindNames[] = {"passenger", "freight"};
+
+// Parse "X,Y" or "X,Y,Z" in metres into values 0, 1 and 4.
+// A missing Z gives the value that stands for no height.
+bool ParsePlace(char *field, long *value)
+{
+    char *y = strchr(field, ',');
+    if (!y)
+        return false;
+    *y++ = '\0';
+    char *z = strchr(y, ',');
+    if (z)
+        *z++ = '\0';
+    value[4] = PORT3DS_SCRIPT_NO_HEIGHT;
+    return ParseNumber(field, -MAP_MAX, MAP_MAX, &value[0]) && ParseNumber(y, -MAP_MAX, MAP_MAX, &value[1]) &&
+           (!z || ParseNumber(z, -HEIGHT_MAX, HEIGHT_MAX, &value[4]));
 }
 
 bool ParseCommand(int command, char **fields, int count, Port3dsScriptStep *step)
@@ -842,6 +884,43 @@ bool ParseCommand(int command, char **fields, int count, Port3dsScriptStep *step
         if (count != 0)
             return false;
         break;
+    case PORT3DS_SCRIPT_CLOTHES:
+        if (count != 3 || !ParseTextureName(fields[1], &value[1]) || !ParseLabel(fields[2], step->label))
+            return false;
+        while (value[0] < PORT3DS_CLOTHES_PARTS && strcasecmp(fields[0], clothesPartNames[value[0]]) != 0)
+            value[0]++;
+        if (value[0] == PORT3DS_CLOTHES_PARTS)
+            return false;
+        break;
+    case PORT3DS_SCRIPT_BODY:
+        if (count != 2 || !ParseNumber(fields[0], 0, PORT3DS_BODY_STAT_MAX, &value[0]) ||
+            !ParseNumber(fields[1], 0, PORT3DS_BODY_STAT_MAX, &value[1]))
+            return false;
+        break;
+    case PORT3DS_SCRIPT_REBUILD:
+        if (count != 0)
+            return false;
+        break;
+    case PORT3DS_SCRIPT_VEHICLE:
+    case PORT3DS_SCRIPT_TRAIN:
+        if (count < 3 || count > 4 || !ParsePlace(fields[1], value) ||
+            !ParseNumber(fields[2], -HEADING_MAX, HEADING_MAX, &value[2]) ||
+            (count == 4 &&
+             !ParseNumber(fields[3], 0, command == PORT3DS_SCRIPT_TRAIN ? TRAIN_SPEED_MAX : VEHICLE_SPEED_MAX,
+                          &value[3])))
+            return false;
+        if (command == PORT3DS_SCRIPT_VEHICLE) {
+            if (!ParseLabel(fields[0], step->label))
+                return false;
+            break;
+        }
+        // A train kind is kept in lower case, whatever the script's spelling.
+        for (unsigned i = 0; i < sizeof(trainKindNames) / sizeof(trainKindNames[0]); i++)
+            if (strcasecmp(fields[0], trainKindNames[i]) == 0)
+                strcpy(step->label, trainKindNames[i]);
+        if (!step->label[0])
+            return false;
+        break;
     }
     step->command = command;
     for (int i = 0; i < 5; i++)
@@ -1292,4 +1371,16 @@ void Port3dsCameraOrbitOffset(const Port3dsScriptStep &step, float heading, unsi
     *x = -radius * sinf(angle);
     *y = radius * cosf(angle);
     *z = (float)step.args[1] / PORT3DS_CAMERA_UNITS;
+}
+
+const char *Port3dsScriptClothesPart(int part)
+{
+    return part >= 0 && part < PORT3DS_CLOTHES_PARTS ? clothesPartNames[part] : NULL;
+}
+
+void Port3dsScriptClothesTexture(const Port3dsScriptStep &step, char *name)
+{
+    for (int i = 0; i < PORT3DS_CLOTHES_TEXTURE; i++)
+        name[i] = (char)(step.args[1 + i / 4] >> (8 * (i % 4)));
+    name[PORT3DS_CLOTHES_TEXTURE] = '\0';
 }

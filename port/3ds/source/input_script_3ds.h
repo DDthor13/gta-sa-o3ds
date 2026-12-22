@@ -212,6 +212,26 @@ enum Port3dsScriptCommand
     PORT3DS_SCRIPT_CAM_OFF,
     // halt: brake the driven vehicle on the line of the last drive step and hold it there.
     PORT3DS_SCRIPT_HALT,
+    // clothes PART TEXTURE MODEL: put a clothing item on a body part, - for none:
+    // - PART is torso, head, legs, feet, necklace, watch, glasses, hat or extra1
+    // - TEXTURE and MODEL are the item's names in the player image
+    // - the player model shows it after the next rebuild
+    PORT3DS_SCRIPT_CLOTHES,
+    // body FAT MUSCLE: set the fat and muscle statistics (0..1000), shown after the next rebuild.
+    PORT3DS_SCRIPT_BODY,
+    // rebuild: rebuild the player model from its clothes and body statistics, on foot only.
+    PORT3DS_SCRIPT_REBUILD,
+    // vehicle MODEL X,Y[,Z] H [SPEED]: create a vehicle with the player driving it:
+    // - MODEL is a vehicle model name or number, but no train
+    // - X,Y stands it on the ground, X,Y,Z starts it in the air at that height
+    // - SPEED is its forward speed in metres per second, 0 by default
+    PORT3DS_SCRIPT_VEHICLE,
+    // train KIND X,Y[,Z] H [SPEED]: place a train on the track nearest the point, the player driving it:
+    // - KIND is passenger or freight, and H picks the track direction nearest that heading
+    // - Z picks between tracks that cross above each other
+    // - SPEED is its speed in metres per second, 0 by default
+    // - other trains are removed, and random trains stay off while it exists
+    PORT3DS_SCRIPT_TRAIN,
 };
 
 // Camera command lengths are stored in hundredths of a metre.
@@ -277,6 +297,9 @@ struct Port3dsScriptStep
     // camtrack: RIGHT, FRONT, UP, MS
     // camorbit: RADIUS, HEIGHT, PERIOD, MS, START
     // camoff: ease
+    // clothes: part, then the texture name packed four characters to an argument, model name as label
+    // body: FAT, MUSCLE
+    // vehicle and train: X, Y, H, SPEED, Z or PORT3DS_SCRIPT_NO_HEIGHT, model or kind as label
     int args[5];
     char label[PORT3DS_SCRIPT_LABEL];
 };
@@ -420,5 +443,21 @@ float Port3dsScriptRoadGap(float x, float y, float fromX, float fromY, float toX
 // - tarmac kinds, road markings and unnamed ground count as road
 // - so do a lifted wheel, and wreck or barrier parts under the tracks
 bool Port3dsScriptRoadSurface(int surface);
+// Body parts of the clothes command and the longest texture name it carries.
+enum
+{
+    PORT3DS_CLOTHES_PARTS = 9,
+    PORT3DS_CLOTHES_TEXTURE = 16,
+};
+// Highest value of the fat and muscle statistics.
+const int PORT3DS_BODY_STAT_MAX = 1000;
+
+// Return the clothes command's body part name, or NULL if out of range.
+const char *Port3dsScriptClothesPart(int part);
+// Copy a clothes step's texture name, at most PORT3DS_CLOTHES_TEXTURE characters and a NUL.
+void Port3dsScriptClothesTexture(const Port3dsScriptStep &step, char *name);
+
+// Height argument of a vehicle or train step whose point names no height.
+const int PORT3DS_SCRIPT_NO_HEIGHT = -10000;
 
 #endif

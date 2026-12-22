@@ -1,0 +1,43 @@
+# Test input script: clothes and body build set by script commands.
+# Use: emulator-run.py --until-control --hold 240 --hold-until 'clean exit'
+#      --capture-on 'test input: snap: \S+ ' --repeatable --input-script FILE
+#      (--repeatable freezes each snap, so a late capture still shows its label)
+# Stands the player in Grove Street facing the camera, then changes his
+# clothes and his fat and muscle statistics, with a rebuild before each snap.
+# Snaps: start (new game clothes), grove (green hoodie, jeans, sneakers and
+# rag), muscle, lean and fat (bare chest), rich (tuxedo and dress shoes).
+# Log lines: clothes, body, rebuild, and the player cache line of each rebuild.
+0      name outfit
+5      endmission
+10     time 12:00
+20     weather 1
+30     traffic 0
+40     top2d 0
+50     warp 2490 -1668 0 13
+2500   - 0 -156           # turn round to the camera
+2900   -
+4000   snap start
+4500   clothes torso hoodyagreen hoodya
+4600   clothes legs denimsgang jeans
+4700   clothes feet sneakerbincgang sneaker
+4800   clothes hat bandgang bandana
+4900   rebuild
+6500   snap grove
+7000   clothes torso - -
+7100   clothes hat - -
+7200   body 0 1000
+7300   rebuild
+9000   snap muscle
+9500   body 0 0
+9600   rebuild
+11000  snap lean
+11500  body 1000 0
+11600  rebuild
+13000  snap fat
+13500  body 0 0
+13600  clothes torso tuxedo suit2
+13700  clothes legs suit1trblk2 suit1tr
+13800  clothes feet shoedressblk shoe
+13900  rebuild
+15500  snap rich
+18000  quit
