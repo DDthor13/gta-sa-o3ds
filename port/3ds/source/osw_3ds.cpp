@@ -691,6 +691,17 @@ void psFatalErrorMessage(const RwChar *message)
     _exit(1);
 }
 
+static void StopOnBrokenAudioFile()
+{
+    char name[64];
+    if (!PortFindBrokenAudioFile(name, sizeof(name)))
+        return;
+    char text[256];
+    snprintf(text, sizeof(text),
+             "The game's sound file %s is missing or incomplete.\n\nCheck the game's files (or copy them again).", name);
+    psFatalErrorMessage(text);
+}
+
 RwChar psPathGetSeparator()
 {
     return '\\';
@@ -1162,6 +1173,8 @@ int main(int argc, char **argv)
                     break;
                 }
                 PortStartupMark("core data after RW");
+                // The sound engine reports no reason when one of its files is bad.
+                StopOnBrokenAudioFile();
                 CGame::InitialiseCoreDataAfterRW();
                 PortMemorySnapshot("init");
                 gGameState = GS_INIT_FRONTEND;

@@ -7,6 +7,8 @@
 
 FILE *PortOpenPath(const char *path, const char *mode);
 void PortMakeUserDirectories();
+// Name the first audio file whose absence or cut size stops the sound from starting.
+bool PortFindBrokenAudioFile(char *name, size_t nameSize);
 
 // Test harness and benchmark boot switches under user/; always false or -1 when disabled.
 bool PortTestNewGameRequested();

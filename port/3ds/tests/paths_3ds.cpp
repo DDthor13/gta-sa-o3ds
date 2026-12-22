@@ -13,6 +13,7 @@
 
 FILE *PortOpenPath(const char *path, const char *mode);
 bool PortStatPath(const char *path, struct stat *info);
+bool PortFindBrokenAudioFile(char *name, size_t nameSize);
 extern "C" int gtasa_chdir(const char *path);
 
 namespace {
@@ -51,6 +52,65 @@ void CheckRead(const char *path, const char *mode, const char *expected)
     fclose(file);
     CHECK(got == strlen(expected));
     CHECK(strcmp(buffer, expected) == 0);
+}
+
+void WriteBytes(const std::string &path, size_t size)
+{
+    WriteText(path, std::string(size, 'x').c_str());
+}
+
+// Name each audio file that is absent or cut short, as the start does before it stops.
+void CheckBrokenAudioFiles(const std::string &audioDir)
+{
+    static const struct {
+        const char *file;
+        size_t size;
+        const char *reported;
+    } TABLES[] = {
+        {"BankSlot.dat", 2 + 45 * 4820, "AUDIO\\CONFIG\\BANKSLOT.DAT"},
+        {"BankLkup.dat", 710 * 12, "AUDIO\\CONFIG\\BANKLKUP.DAT"},
+        {"PakFiles.dat", 9 * 52, "AUDIO\\CONFIG\\PAKFILES.DAT"},
+        {"TrakLkup.dat", 1922 * 12, "AUDIO\\CONFIG\\TRAKLKUP.DAT"},
+        {"StrmPaks.dat", 17 * 16, "AUDIO\\CONFIG\\STRMPAKS.DAT"},
+        {"EventVol.dat", 45402, "AUDIO\\CONFIG\\EVENTVOL.DAT"},
+    };
+    const size_t COUNT = sizeof(TABLES) / sizeof(TABLES[0]);
+    const std::string configDir = audioDir + "/CONFIG/";
+    const std::string streamsDir = audioDir + "/streams";
+    char name[64];
+
+    for (size_t i = 0; i < COUNT; i++)
+        WriteBytes(configDir + TABLES[i].file, TABLES[i].size);
+    FILE *packs = fopen((configDir + "StrmPaks.dat").c_str(), "r+b");
+    CHECK(packs != NULL);
+    if (packs) {
+        fwrite("AA\0", 1, 3, packs);
+        fclose(packs);
+    }
+
+    CHECK(PortFindBrokenAudioFile(name, sizeof(name)));
+    CHECK(strcmp(name, "AUDIO\\STREAMS\\AA") == 0);
+    CHECK(mkdir(streamsDir.c_str(), 0755) == 0);
+    WriteText(streamsDir + "/AA", "pack");
+    CHECK(!PortFindBrokenAudioFile(name, sizeof(name)));
+
+    for (size_t i = 0; i < COUNT; i++) {
+        const std::string path = configDir + TABLES[i].file;
+        const std::string aside = path + ".aside";
+        CHECK(rename(path.c_str(), aside.c_str()) == 0);
+        CHECK(PortFindBrokenAudioFile(name, sizeof(name)));
+        CHECK(strcmp(name, TABLES[i].reported) == 0);
+        WriteBytes(path, TABLES[i].size / 2 + 1);
+        CHECK(PortFindBrokenAudioFile(name, sizeof(name)));
+        CHECK(strcmp(name, TABLES[i].reported) == 0);
+        CHECK(rename(aside.c_str(), path.c_str()) == 0);
+        CHECK(!PortFindBrokenAudioFile(name, sizeof(name)));
+    }
+
+    for (size_t i = 0; i < COUNT; i++)
+        unlink((configDir + TABLES[i].file).c_str());
+    unlink((streamsDir + "/AA").c_str());
+    rmdir(streamsDir.c_str());
 }
 
 int diagEvents;
@@ -182,6 +242,9 @@ int main()
     CHECK(stat((galleryDir + "/gallery2.jpg").c_str(), &info) == 0);
     CheckRead("Gallery\\gallery1.jpg", "rb", "jpg1");
     CheckRead("Gallery\\gallery2.jpg", "rb", "jpg2");
+
+    CHECK(gtasa_chdir(rootDir.c_str()) == 0);
+    CheckBrokenAudioFiles(audioDir);
 
     CHECK(chdir(originalCwd) == 0);
     unlink((galleryDir + "/gallery1.jpg").c_str());
