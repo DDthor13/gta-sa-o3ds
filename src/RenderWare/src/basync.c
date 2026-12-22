@@ -4,6 +4,8 @@
 static const char rcsid[] = "@@(#)$Id: //RenderWare/RW36Active/rwsdk/src/basync.c#1 $";
 
 #ifdef PLATFORM_3DS
+#include "frame_split_3ds.h"
+
 /* Unrolled affine 3x4 matrix multiply preserving identity short-circuits and exact flag propagation. */
 static inline void PortMatrixMultiplyAffine(RwMatrix *dst, const RwMatrix *src1, const RwMatrix *src2)
 {
@@ -75,6 +77,7 @@ static void FrameSyncHierarchyRecurse(RwFrame *frame, RwInt32 flags)
         if (accumflags & rwFRAMEPRIVATESUBTREESYNCLTM)
         {
 #ifdef PLATFORM_3DS
+            PORT_FRAME_SPLIT_MATRIX(frame);
             PortMatrixMultiplyAffine(&frame->ltm, &frame->modelling, &RwFrameGetParent(frame)->ltm);
 #else
             RwMatrixMultiply(&frame->ltm, &frame->modelling, &RwFrameGetParent(frame)->ltm);
@@ -158,6 +161,9 @@ static void FrameSyncHierarchy(RwFrame *frame)
     {
         if (oldFlags & rwFRAMEPRIVATESUBTREESYNCLTM)
         {
+#ifdef PLATFORM_3DS
+            PORT_FRAME_SPLIT_MATRIX(frame);
+#endif
             RwMatrixCopy(&frame->ltm, &frame->modelling);
         }
 
@@ -204,6 +210,9 @@ RwBool _rwFrameSyncDirty(void)
 {
     RwLLLink *lpFrameCur, *lpFrameEnd;
 
+#ifdef PLATFORM_3DS
+    PORT_FRAME_SPLIT_SYNC_BEGIN();
+#endif
     lpFrameCur = rwLinkListGetFirstLLLink(&RWSRCGLOBAL(dirtyFrameList));
     lpFrameEnd = rwLinkListGetTerminator(&RWSRCGLOBAL(dirtyFrameList));
     while (lpFrameCur != lpFrameEnd)
@@ -211,11 +220,17 @@ RwBool _rwFrameSyncDirty(void)
         RwFrame *rootFrame = rwLLLinkGetData(lpFrameCur, RwFrame, inDirtyListLink);
 
         FrameSyncHierarchy(rootFrame);
+#ifdef PLATFORM_3DS
+        PORT_FRAME_SPLIT_ROOT(rootFrame);
+#endif
 
         lpFrameCur = rwLLLinkGetNext(lpFrameCur);
     }
 
     rwLinkListInitialize(&RWSRCGLOBAL(dirtyFrameList));
+#ifdef PLATFORM_3DS
+    PORT_FRAME_SPLIT_SYNC_END();
+#endif
 
     return TRUE;
 }
@@ -229,6 +244,7 @@ static void FrameSyncHierarchyLTMRecurse(RwFrame *frame, RwInt32 flags)
         if (accumflags & rwFRAMEPRIVATESUBTREESYNCLTM)
         {
 #ifdef PLATFORM_3DS
+            PORT_FRAME_SPLIT_MATRIX(frame);
             PortMatrixMultiplyAffine(&frame->ltm, &frame->modelling, &RwFrameGetParent(frame)->ltm);
 #else
             RwMatrixMultiply(&frame->ltm, &frame->modelling, &RwFrameGetParent(frame)->ltm);
@@ -251,12 +267,21 @@ void _rwFrameSyncHierarchyLTM(RwFrame *frame)
 {
     RwInt32 oldFlags = rwObjectGetPrivateFlags(frame);
 
+#ifdef PLATFORM_3DS
+    PORT_FRAME_SPLIT_EARLY_BEGIN();
+#endif
     if (oldFlags & rwFRAMEPRIVATESUBTREESYNCLTM)
     {
+#ifdef PLATFORM_3DS
+        PORT_FRAME_SPLIT_MATRIX(frame);
+#endif
         RwMatrixCopy(&frame->ltm, &frame->modelling);
     }
 
     FrameSyncHierarchyLTMRecurse(frame->child, oldFlags);
 
     rwObjectSetPrivateFlags(frame, oldFlags & ~(rwFRAMEPRIVATEHIERARCHYSYNCLTM | rwFRAMEPRIVATESUBTREESYNCLTM));
+#ifdef PLATFORM_3DS
+    PORT_FRAME_SPLIT_EARLY_END();
+#endif
 }

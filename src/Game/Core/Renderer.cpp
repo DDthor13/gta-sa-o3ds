@@ -45,6 +45,7 @@
 #include "ModelIndices.h"
 #include "command_parts_3ds.h"
 #include "draw_passes_3ds.h"
+#include "frame_split_3ds.h"
 #include "render_hooks_3ds.h"
 #include "skin_jobs_3ds.h"
 #include "vfx_settings_3ds.h"
@@ -1006,6 +1007,7 @@ void CRenderer::RenderOneNonRoad(CEntity *pEntity)
         CVisibilityPlugins::InitAlphaAtomicList();
         CVehicle *pVehicle = (CVehicle *)pEntity;
 #ifdef PLATFORM_3DS
+        PORT_FRAME_SPLIT_DRAWN(rwObjectGetParent(pEntity->GetRwObject()));
         {
             PortVehiclePartScope crew(PORT_VEHICLE_CREW);
             pVehicle->RenderDriverAndPassengers();

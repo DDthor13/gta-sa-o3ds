@@ -13,6 +13,7 @@
 #include "coll_split_3ds.h"
 #include "diagnostics_3ds.h"
 #include "diagnostics_screen_3ds.h"
+#include "frame_split_3ds.h"
 #include "frame_tail_3ds.h"
 #include "fx_fill_3ds.h"
 #include "memory_3ds.h"
@@ -203,6 +204,8 @@ struct Totals {
     unsigned visNested[PORT_UPDATE_STAGES];
     // The collision passes by pass, part, mover and pair
     PortCollSplitTotals split;
+    // The frame matrix syncs by owner
+    PortFrameSplitTotals frameSplit;
 #ifdef GTASA_3DS_COLL_PARTS
     // Total calls, timed calls, inclusive ticks, and switches per collision caller.
     unsigned collCalls[COLL_CALLERS];
@@ -685,6 +688,7 @@ void Add(Totals &into, const Totals &from)
     }
 #ifdef GTASA_3DS_UPDATE_STAGES
     PortCollSplitAdd(&into.split, &from.split);
+    PortFrameSplitAdd(&into.frameSplit, &from.frameSplit);
 #endif
 #ifdef GTASA_3DS_COLL_PARTS
     for (int c = 0; c < COLL_CALLERS; c++) {
@@ -1936,6 +1940,7 @@ void WriteUpdateLog(const Totals &t, const char *label = NULL)
     WriteVisLog(t, label);
     WriteOtherLog(t, label);
     PortCollSplitWrite(&t.split, StageTicks(t, PORT_UPDATE_COLLISION) + StageTicks(t, PORT_UPDATE_SHIFT), label);
+    PortFrameSplitWrite(&t.frameSplit, label);
 #ifdef GTASA_3DS_COLL_PARTS
     WriteCollLog(t, label);
     // Write world collision line query counts grouped by caller.
@@ -2204,6 +2209,7 @@ void PortCountersFrameStart()
     portUpdateInCamera = false;
     portCamQueryActive = false;
     PortCollSplitFrameStart();
+    PortFrameSplitFrameStart();
 #endif
 #ifdef GTASA_3DS_COLL_AB
     // Select A/B halves using an LFSR bit so periodic work splits evenly.
@@ -3195,6 +3201,7 @@ void PortCountersFrameEnd()
     portUpdateInCamera = false;
     portCamQueryActive = false;
     PortCollSplitFrameEnd(&t.split);
+    PortFrameSplitFrameEnd(&t.frameSplit);
 #endif
 #ifdef GTASA_3DS_COLL_AB
     int ab = portCollAbOff ? 1 : 0;

@@ -96,8 +96,8 @@ target_include_directories(diagnostics_screen_3ds_test PRIVATE stubs ../include 
 add_test(NAME diagnostics_screen_3ds COMMAND diagnostics_screen_3ds_test)
 
 add_executable(counters_stage_3ds_test
-  counters_stage_3ds.cpp ../source/counters_3ds.cpp ../source/coll_split_3ds.cpp ../source/fx_fill_3ds.cpp
-  ../source/audio_stats_3ds.cpp)
+  counters_stage_3ds.cpp ../source/counters_3ds.cpp ../source/coll_split_3ds.cpp ../source/frame_split_3ds.cpp
+  ../source/fx_fill_3ds.cpp ../source/audio_stats_3ds.cpp)
 target_compile_features(counters_stage_3ds_test PRIVATE cxx_std_98)
 target_compile_definitions(counters_stage_3ds_test PRIVATE GTASA_3DS_COUNTERS=1 GTASA_3DS_UPDATE_STAGES=1
                            GTASA_3DS_RENDER_STAGES=1 GTASA_3DS_DIAGNOSTICS_SCREEN=1)
@@ -111,10 +111,17 @@ target_compile_definitions(coll_split_3ds_test PRIVATE GTASA_3DS_COUNTERS=1 GTAS
 target_include_directories(coll_split_3ds_test PRIVATE stubs ../include ../source)
 add_test(NAME coll_split_3ds COMMAND coll_split_3ds_test)
 
+# Check the split of the frame matrix syncs
+add_executable(frame_split_3ds_test frame_split_3ds.cpp ../source/frame_split_3ds.cpp)
+target_compile_features(frame_split_3ds_test PRIVATE cxx_std_98)
+target_compile_definitions(frame_split_3ds_test PRIVATE GTASA_3DS_COUNTERS=1 GTASA_3DS_UPDATE_STAGES=1)
+target_include_directories(frame_split_3ds_test PRIVATE stubs ../include ../source)
+add_test(NAME frame_split_3ds COMMAND frame_split_3ds_test)
+
 # Run counter stage checks with collision parts and world query split
 add_executable(counters_coll_3ds_test
-  counters_stage_3ds.cpp ../source/counters_3ds.cpp ../source/coll_split_3ds.cpp ../source/coll_lines_3ds.cpp
-  ../source/fx_fill_3ds.cpp ../source/audio_stats_3ds.cpp)
+  counters_stage_3ds.cpp ../source/counters_3ds.cpp ../source/coll_split_3ds.cpp ../source/frame_split_3ds.cpp
+  ../source/coll_lines_3ds.cpp ../source/fx_fill_3ds.cpp ../source/audio_stats_3ds.cpp)
 target_compile_features(counters_coll_3ds_test PRIVATE cxx_std_98)
 target_compile_definitions(counters_coll_3ds_test PRIVATE GTASA_3DS_COUNTERS=1 GTASA_3DS_UPDATE_STAGES=1
                            GTASA_3DS_RENDER_STAGES=1 GTASA_3DS_DIAGNOSTICS_SCREEN=1 GTASA_3DS_COLL_PARTS=1)
