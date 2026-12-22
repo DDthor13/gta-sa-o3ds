@@ -60,8 +60,12 @@ void CheckActivation()
 
 void CheckPhases()
 {
-    CHECK(PortPoolPhaseForStage(0, true, false) == PORT_POOL_PHASE_WAIT);
-    CHECK(PortPoolPhaseForStage(1, true, false) == PORT_POOL_PHASE_WAGER);
+    // Setup, betting and leaving keep the normal bottom layout.
+    CHECK(PortPoolPhaseForStage(0, true, false) == PORT_POOL_PHASE_NONE);
+    CHECK(PortPoolPhaseForStage(1, true, false) == PORT_POOL_PHASE_NONE);
+    CHECK(PortPoolPhaseForStage(1, false, true) == PORT_POOL_PHASE_NONE);
+    CHECK(PortPoolPhaseForStage(99, true, false) == PORT_POOL_PHASE_NONE);
+    CHECK(PortPoolPhaseForStage(2, true, false) == PORT_POOL_PHASE_WAIT);
     CHECK(PortPoolPhaseForStage(3, true, false) == PORT_POOL_PHASE_CHALK);
     CHECK(PortPoolPhaseForStage(4, true, false) == PORT_POOL_PHASE_PLACE);
     CHECK(PortPoolPhaseForStage(5, true, false) == PORT_POOL_PHASE_AIM);
@@ -70,9 +74,17 @@ void CheckPhases()
     CHECK(PortPoolPhaseForStage(8, true, true) == PORT_POOL_PHASE_WATCH);
     CHECK(PortPoolPhaseForStage(10, true, false) == PORT_POOL_PHASE_CONTINUE);
     CHECK(PortPoolPhaseForStage(11, true, false) == PORT_POOL_PHASE_RESULT);
-    CHECK(PortPoolPhaseForStage(4, false, false) == PORT_POOL_PHASE_WATCH);
-    CHECK(PortPoolPhaseForStage(5, false, false) == PORT_POOL_PHASE_WATCH);
-    CHECK(PortPoolPhaseForStage(7, false, true) == PORT_POOL_PHASE_WATCH);
+    CHECK(PortPoolPhaseForStage(4, false, false) == PORT_POOL_PHASE_OPPONENT);
+    CHECK(PortPoolPhaseForStage(5, false, false) == PORT_POOL_PHASE_OPPONENT);
+    CHECK(PortPoolPhaseForStage(7, false, true) == PORT_POOL_PHASE_OPPONENT);
+    CHECK(PortPoolPhaseForStage(3, false, false) == PORT_POOL_PHASE_OPPONENT_CHALK);
+    CHECK(PortPoolPhaseForStage(9, true, false) == PORT_POOL_PHASE_WATCH);
+    // Balls rolling after the opponent's shot still belong to that turn.
+    CHECK(PortPoolPhaseForStage(8, false, false) == PORT_POOL_PHASE_OPPONENT);
+    CHECK(PortPoolPhaseForStage(9, false, false) == PORT_POOL_PHASE_OPPONENT);
+    CHECK(strcmp(PortPoolPhaseTitle(PORT_POOL_PHASE_WATCH), "SHOT IN PROGRESS") == 0);
+    CHECK(strcmp(PortPoolPhaseTitle(PORT_POOL_PHASE_OPPONENT), "OPPONENT'S TURN") == 0);
+    CHECK(strcmp(PortPoolPhaseTitle(PORT_POOL_PHASE_OPPONENT_CHALK), "OPPONENT'S TURN") == 0);
     CHECK(PortPoolPhaseForStage(-1, true, false) == PORT_POOL_PHASE_WAIT);
     CHECK(PortPoolPhaseForStage(999, true, false) == PORT_POOL_PHASE_WAIT);
 }
@@ -97,6 +109,8 @@ void CheckLayouts()
     }
     CHECK(PortPoolHitTest(PORT_POOL_PHASE_AIM, 160, 10) == PORT_POOL_WIDGET_NONE);
     CHECK(PortPoolHitTest(PORT_POOL_PHASE_WATCH, 160, 120) == PORT_POOL_WIDGET_NONE);
+    CHECK(PortPoolHitTest(PORT_POOL_PHASE_OPPONENT, 160, 120) == PORT_POOL_WIDGET_NONE);
+    CHECK(PortPoolHitTest(PORT_POOL_PHASE_OPPONENT_CHALK, 160, 100) == PORT_POOL_WIDGET_SKIP);
 }
 
 void CheckTipMapping()

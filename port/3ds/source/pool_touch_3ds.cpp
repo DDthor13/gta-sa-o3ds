@@ -19,6 +19,7 @@ const int MOVE_TRAVEL = 45;
 // The script's stage numbers, in the order a game runs them.
 enum
 {
+    STAGE_SETUP = 0,
     STAGE_WAGER = 1,
     STAGE_CHALK = 3,
     STAGE_PLACE = 4,
@@ -28,6 +29,7 @@ enum
     STAGE_FOULS = 9,
     STAGE_TURN_OVER = 10,
     STAGE_WINNER = 11,
+    STAGE_LEAVE = 99,
 };
 
 void AddWidget(PortPoolLayout *layout, PortPoolWidgetId id, int x0, int y0, int x1, int y1, unsigned button,
@@ -105,21 +107,24 @@ bool PortPoolIsGameScript(const char *name, int nameSize, bool missionScript, bo
 
 PortPoolPhase PortPoolPhaseForStage(int stage, bool playerTurn, bool cueBallShown)
 {
+    const PortPoolPhase watch = playerTurn ? PORT_POOL_PHASE_WATCH : PORT_POOL_PHASE_OPPONENT;
     switch (stage) {
+    case STAGE_SETUP:
     case STAGE_WAGER:
-        return PORT_POOL_PHASE_WAGER;
+    case STAGE_LEAVE:
+        return PORT_POOL_PHASE_NONE;
     case STAGE_CHALK:
-        return PORT_POOL_PHASE_CHALK;
+        return playerTurn ? PORT_POOL_PHASE_CHALK : PORT_POOL_PHASE_OPPONENT_CHALK;
     case STAGE_PLACE:
-        return playerTurn ? PORT_POOL_PHASE_PLACE : PORT_POOL_PHASE_WATCH;
+        return playerTurn ? PORT_POOL_PHASE_PLACE : watch;
     case STAGE_AIM:
-        return playerTurn ? PORT_POOL_PHASE_AIM : PORT_POOL_PHASE_WATCH;
+        return playerTurn ? PORT_POOL_PHASE_AIM : watch;
     case STAGE_SHOOT:
         // The script draws the cue ball only while the player may shoot.
-        return playerTurn && cueBallShown ? PORT_POOL_PHASE_SHOOT : PORT_POOL_PHASE_WATCH;
+        return playerTurn && cueBallShown ? PORT_POOL_PHASE_SHOOT : watch;
     case STAGE_BALLS_MOVING:
     case STAGE_FOULS:
-        return PORT_POOL_PHASE_WATCH;
+        return watch;
     case STAGE_TURN_OVER:
         return PORT_POOL_PHASE_CONTINUE;
     case STAGE_WINNER:
@@ -132,8 +137,6 @@ PortPoolPhase PortPoolPhaseForStage(int stage, bool playerTurn, bool cueBallShow
 const char *PortPoolPhaseTitle(PortPoolPhase phase)
 {
     switch (phase) {
-    case PORT_POOL_PHASE_WAGER:
-        return "PLACE YOUR BET";
     case PORT_POOL_PHASE_CHALK:
         return "CHALKING THE CUE";
     case PORT_POOL_PHASE_PLACE:
@@ -144,6 +147,9 @@ const char *PortPoolPhaseTitle(PortPoolPhase phase)
         return "SPIN AND SHOT";
     case PORT_POOL_PHASE_WATCH:
         return "SHOT IN PROGRESS";
+    case PORT_POOL_PHASE_OPPONENT_CHALK:
+    case PORT_POOL_PHASE_OPPONENT:
+        return "OPPONENT'S TURN";
     case PORT_POOL_PHASE_CONTINUE:
         return "END OF TURN";
     case PORT_POOL_PHASE_RESULT:
@@ -157,13 +163,8 @@ void PortPoolGetLayout(PortPoolPhase phase, PortPoolLayout *out)
 {
     out->count = 0;
     switch (phase) {
-    case PORT_POOL_PHASE_WAGER:
-        AddWidget(out, PORT_POOL_WIDGET_BET_LOWER, 8, 36, 156, 132, PORT_POOL_CIRCLE, "LOWER BET");
-        AddWidget(out, PORT_POOL_WIDGET_BET_RAISE, 164, 36, 312, 132, PORT_POOL_SQUARE, "RAISE BET");
-        AddWidget(out, PORT_POOL_WIDGET_START, 8, 140, 204, 232, PORT_POOL_CROSS, "START GAME");
-        AddWidget(out, PORT_POOL_WIDGET_LEAVE, 212, 140, 312, 232, PORT_POOL_TRIANGLE, "LEAVE");
-        break;
     case PORT_POOL_PHASE_CHALK:
+    case PORT_POOL_PHASE_OPPONENT_CHALK:
         AddWidget(out, PORT_POOL_WIDGET_SKIP, 8, 36, 312, 180, PORT_POOL_CROSS, "SKIP");
         AddWidget(out, PORT_POOL_WIDGET_QUIT, 212, 188, 312, 232, PORT_POOL_TRIANGLE, "HOLD TO QUIT");
         break;

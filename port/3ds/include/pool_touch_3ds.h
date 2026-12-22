@@ -26,12 +26,13 @@ const int PORT_POOL_STROKE_SLACK = 4;
 enum PortPoolPhase {
     PORT_POOL_PHASE_NONE = 0,
     PORT_POOL_PHASE_WAIT,
-    PORT_POOL_PHASE_WAGER,
     PORT_POOL_PHASE_CHALK,
+    PORT_POOL_PHASE_OPPONENT_CHALK,
     PORT_POOL_PHASE_PLACE,
     PORT_POOL_PHASE_AIM,
     PORT_POOL_PHASE_SHOOT,
     PORT_POOL_PHASE_WATCH,
+    PORT_POOL_PHASE_OPPONENT,
     PORT_POOL_PHASE_CONTINUE,
     PORT_POOL_PHASE_RESULT
 };
@@ -40,17 +41,12 @@ enum PortPoolPhase {
 enum PortPoolButton {
     PORT_POOL_CROSS = 1 << 0,
     PORT_POOL_SQUARE = 1 << 1,
-    PORT_POOL_CIRCLE = 1 << 2,
-    PORT_POOL_TRIANGLE = 1 << 3,
-    PORT_POOL_SELECT = 1 << 4
+    PORT_POOL_TRIANGLE = 1 << 2,
+    PORT_POOL_SELECT = 1 << 3
 };
 
 enum PortPoolWidgetId {
     PORT_POOL_WIDGET_NONE = 0,
-    PORT_POOL_WIDGET_BET_LOWER,
-    PORT_POOL_WIDGET_BET_RAISE,
-    PORT_POOL_WIDGET_START,
-    PORT_POOL_WIDGET_LEAVE,
     PORT_POOL_WIDGET_SKIP,
     PORT_POOL_WIDGET_QUIT,
     PORT_POOL_WIDGET_MOVE_BALL,
@@ -108,6 +104,7 @@ struct PortPoolTouchState {
 
 // Return true only for the running mission script of a pool game.
 bool PortPoolIsGameScript(const char *name, int nameSize, bool missionScript, bool running);
+// Return no phase before a game starts and once the script is leaving it.
 PortPoolPhase PortPoolPhaseForStage(int stage, bool playerTurn, bool cueBallShown);
 const char *PortPoolPhaseTitle(PortPoolPhase phase);
 

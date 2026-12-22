@@ -70,7 +70,18 @@ void MergeStick(int16 *axis, int touch)
 bool PortPoolUiSync()
 {
     const PortPoolPhase previous = g_poolTouch.phase;
-    if (!IsGameRunning()) {
+    PortPoolPhase phase = PORT_POOL_PHASE_NONE;
+    int stage = 0;
+    float tipX = 0.0f;
+    float tipY = 0.0f;
+    bool cueBallShown = false;
+    if (IsGameRunning()) {
+        stage = CTheScripts::LocalVariablesForCurrentMission[STAGE_LOCAL];
+        const bool playerTurn = CTheScripts::LocalVariablesForCurrentMission[PLAYER_TURN_LOCAL] == 1;
+        cueBallShown = ReadCueTip(&tipX, &tipY);
+        phase = PortPoolPhaseForStage(stage, playerTurn, cueBallShown);
+    }
+    if (phase == PORT_POOL_PHASE_NONE) {
         if (previous != PORT_POOL_PHASE_NONE) {
             PortPoolTouchInit(g_poolTouch);
             PortDiagEvent("pool ui", "inactive");
@@ -80,12 +91,7 @@ bool PortPoolUiSync()
     if (previous == PORT_POOL_PHASE_NONE)
         PortDiagEvent("pool ui", "active");
 
-    float tipX = 0.0f;
-    float tipY = 0.0f;
-    const int stage = CTheScripts::LocalVariablesForCurrentMission[STAGE_LOCAL];
-    const bool playerTurn = CTheScripts::LocalVariablesForCurrentMission[PLAYER_TURN_LOCAL] == 1;
-    const bool cueBallShown = ReadCueTip(&tipX, &tipY);
-    PortPoolSetPhase(g_poolTouch, PortPoolPhaseForStage(stage, playerTurn, cueBallShown));
+    PortPoolSetPhase(g_poolTouch, phase);
     if (cueBallShown)
         PortPoolSetTip(g_poolTouch, tipX, tipY);
 #ifdef GTASA_3DS_TEST_HARNESS
@@ -120,8 +126,6 @@ void PortPoolUiApplyPad(bool viewActive)
         pad.ButtonCross = PAD_BUTTON_DOWN;
     if (touch.buttons & PORT_POOL_SQUARE)
         pad.ButtonSquare = PAD_BUTTON_DOWN;
-    if (touch.buttons & PORT_POOL_CIRCLE)
-        pad.ButtonCircle = PAD_BUTTON_DOWN;
     if (touch.buttons & PORT_POOL_TRIANGLE)
         pad.ButtonTriangle = PAD_BUTTON_DOWN;
     if (touch.buttons & PORT_POOL_SELECT)
