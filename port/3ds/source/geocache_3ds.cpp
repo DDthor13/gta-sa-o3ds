@@ -1000,7 +1000,7 @@ void PortGeoCacheNoteRemoved(int modelIndex)
     models[modelIndex].requestUs = 0;
 }
 
-#ifdef __3DS__
+#if defined(__3DS__) && defined(GTASA_3DS_RUN_REPORTS)
 void ReportStats(bool periodic)
 {
     uint32_t written = writtenCount;
@@ -1048,7 +1048,7 @@ void ReportStats(bool periodic)
 
 void MaybeReportStats()
 {
-#ifdef __3DS__
+#if defined(__3DS__) && defined(GTASA_3DS_RUN_REPORTS)
     if (!initialized)
         return;
     uint64_t now = osGetTime();
@@ -1191,7 +1191,7 @@ void PortGeoCacheShutdown()
     if (cacheInit)
         GeoCache::Release(&geoCache);
 
-#ifdef __3DS__
+#if defined(__3DS__) && defined(GTASA_3DS_RUN_REPORTS)
     ReportStats(false);
 #endif
 

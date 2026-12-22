@@ -233,8 +233,8 @@ void PortFsRefused(int kind, Result result, const FS_Path &path)
              KIND_NAMES[kind], decoded, name, onMain ? "main" : "other", (unsigned long)priority, tenths / 10,
              tenths % 10, counts.now[PORT_FS_FILE], counts.most[PORT_FS_FILE], counts.now[PORT_FS_DIRECTORY],
              counts.most[PORT_FS_DIRECTORY], counts.untracked);
-    PortDiagEventNow("fs objects", detail);
-    WriteNames(PortDiagEventNow);
+    PortDiagEvent("fs objects", detail);
+    WriteNames(PortDiagEvent);
     LightLock_Unlock(&reportLock);
 }
 

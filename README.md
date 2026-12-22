@@ -154,7 +154,7 @@ cmake -S port/3ds -B build/3ds -DCMAKE_TOOLCHAIN_FILE="$PWD/port/3ds/arm11-toolc
 cmake --build build/3ds --target gtasa-3ds-cia -j2
 ```
 
-Outputs are written to `build/3ds/gtasa-3ds-link.cia` and `build/3ds/gtasa-3ds-link.elf`. Pass `-DGTASA_3DS_LTO=ON -DGTASA_3DS_DIAGNOSTICS_SCREEN=OFF -DGTASA_3DS_COUNTERS=OFF -DGTASA_3DS_TEST_HARNESS=OFF` for an optimized production `.cia` build matching GitHub Releases. Use CMake above (`port/3ds/Makefile` builds only the minimal standalone entry stub).
+Outputs are written to `build/3ds/gtasa-3ds-link.cia` and `build/3ds/gtasa-3ds-link.elf`. Pass `-DGTASA_3DS_LTO=ON -DGTASA_3DS_DIAGNOSTICS_SCREEN=OFF -DGTASA_3DS_COUNTERS=OFF -DGTASA_3DS_TEST_HARNESS=OFF -DGTASA_3DS_RUN_REPORTS=OFF` for an optimized production `.cia` build matching GitHub Releases. Use CMake above (`port/3ds/Makefile` builds only the minimal standalone entry stub).
 
 ### Building from source with icon, banner and tune from game files
 

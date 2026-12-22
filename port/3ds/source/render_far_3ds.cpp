@@ -463,6 +463,7 @@ void DeferFarList()
     ReplayFarListOnMain();
 }
 
+#ifdef GTASA_3DS_RUN_REPORTS
 void ReportFarList()
 {
     FarListStats &stats = farVerify.listStats;
@@ -480,9 +481,10 @@ void ReportFarList()
              stats.breaksByReason[FAR_BREAK_DIRECT], stats.breaksByReason[FAR_BREAK_IM],
              stats.breaksByReason[FAR_BREAK_PART], stats.breaksByReason[FAR_BREAK_FULL], (unsigned long)replay,
              (unsigned long)wait);
-    PortDiagEvent("far list", detail);
+    PortDiagReport("far list", detail);
     memset(&stats, 0, sizeof(stats));
 }
+#endif
 
 #ifdef GTASA_3DS_TEST_HARNESS
 void ReportFarVerify()
@@ -878,8 +880,10 @@ void PortRenderFarEnd()
         farVerify.recording = false;
         farVerify.projectionDirty = false;
     }
+#ifdef GTASA_3DS_RUN_REPORTS
     if (farVerify.listMode && farVerify.listStats.frames >= 300)
         ReportFarList();
+#endif
 #ifdef GTASA_3DS_TEST_HARNESS
     if (farVerify.enabled && farVerify.stats.frames >= 300)
         ReportFarVerify();
