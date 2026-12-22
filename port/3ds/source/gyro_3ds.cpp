@@ -17,7 +17,9 @@ namespace {
 
 const float kMinValidCoeff = 1.0f;
 const float kMaxValidCoeff = 100.0f;
-const float kMaxDtSec = 0.05f;
+const float kTicksPerSec = 268111856.0f;
+const float kMinPeriodSec = 0.002f;
+const float kMaxPeriodSec = 0.05f;
 const float kDeadbandDps = 1.5f;
 const float kMaxRateDps = 300.0f;
 const float kDegToRad = 3.14159265f / 180.0f;
@@ -67,6 +69,7 @@ bool g_exiting = false;
 float g_storedBias[3];
 bool g_haveStoredBias = false;
 float g_storeWaitSec = 0.0f;
+PortGyroRingReader g_ring;
 #ifdef __3DS__
 bool g_loggedFirstSample = false;
 #endif
@@ -251,12 +254,12 @@ void FinishStillBlock(PortGyroState *state, float coeff)
 }
 
 // Adds one raw rate sample to the running block and finishes the block when it is full.
-void AddStillSample(PortGyroState *state, const int rate[3], float dtSec, float coeff)
+void AddStillSample(PortGyroState *state, const short rate[3], float periodSec, float coeff)
 {
     PortGyroStillness *still = &state->still;
-    if (still->samples == 0)
-        memcpy(still->first, rate, sizeof(still->first));
     for (int i = 0; i < 3; i++) {
+        if (still->samples == 0)
+            still->first[i] = rate[i];
         const int step = rate[i] - still->first[i];
         if (step > kStillMaxStep || step < -kStillMaxStep) {
             ResetStillness(still);
@@ -266,9 +269,66 @@ void AddStillSample(PortGyroState *state, const int rate[3], float dtSec, float 
         still->squares[i] += step * step;
     }
     still->samples++;
-    still->seconds += dtSec;
+    still->seconds += periodSec;
     if (still->seconds >= kStillBlockSec)
         FinishStillBlock(state, coeff);
+}
+
+void LoadRingHeader(PortGyroRingHeader *header)
+{
+#ifdef __3DS__
+    // Shared memory words: 86 and 88 tick stamps, 90 index of the newest entry.
+    header->tick = ((u64)hidSharedMem[87] << 32) | hidSharedMem[86];
+    header->previousTick = ((u64)hidSharedMem[89] << 32) | hidSharedMem[88];
+    header->index = (int)hidSharedMem[90];
+#else
+    *header = g_hostBackend->ring;
+    if (g_hostBackend->tornReads > 0) {
+        header->tick ^= (unsigned long long)g_hostBackend->tornReads << 32;
+        g_hostBackend->tornReads--;
+    }
+#endif
+}
+
+// Reads the header until two passes agree, since the service writes it at any moment.
+bool ReadRingHeader(PortGyroRingHeader *header)
+{
+    LoadRingHeader(header);
+    for (int i = 0; i < 3; i++) {
+        PortGyroRingHeader again;
+        LoadRingHeader(&again);
+        if (again.tick == header->tick && again.previousTick == header->previousTick && again.index == header->index)
+            return header->index >= 0 && header->index < PORT_GYRO_RING_SIZE;
+        *header = again;
+    }
+    return false;
+}
+
+// Copies the entries written since the last frame; an unreadable header leaves them for the next.
+void ReadRing(PortGyroSamples *samples)
+{
+    samples->count = 0;
+#ifndef __3DS__
+    if (!g_hostBackend)
+        return;
+#endif
+    PortGyroRingHeader header;
+    if (ReadRingHeader(&header))
+        samples->count = PortGyroRingAdvance(&g_ring, header);
+    else
+        g_ring.waits++;
+    samples->periodSec = g_ring.periodSec > 0.0f ? g_ring.periodSec : PORT_GYRO_DEFAULT_PERIOD;
+#ifdef __3DS__
+    // Words 94 onwards hold the entries, three halfwords each.
+    const vs16(*entries)[3] = (const vs16(*)[3])&hidSharedMem[94];
+#else
+    const short(*entries)[3] = g_hostBackend->ringEntries;
+#endif
+    for (int i = 0; i < samples->count; i++) {
+        const int entry = (header.index - samples->count + 1 + i + PORT_GYRO_RING_SIZE) % PORT_GYRO_RING_SIZE;
+        for (int axis = 0; axis < 3; axis++)
+            samples->rate[i][axis] = entries[entry][axis];
+    }
 }
 
 // Reads the zero point, positive unit, and negative unit the console keeps for each axis.
@@ -349,6 +409,8 @@ void EnableHardware()
     g_state.accelEnabled = accelOk;
     g_state.settleFrames = PORT_GYRO_SETTLE_FRAMES;
     g_state.consumed = false;
+    // Entries and tick stamps from before the sensor was off describe no motion.
+    g_ring.valid = false;
     ResetStillness(&g_state.still);
     if (g_state.biasSource == PORT_GYRO_BIAS_NONE)
         SeedBias();
@@ -387,7 +449,6 @@ void DisableHardware()
 struct GyroCapture {
     bool active;
     bool headerWritten;
-    int previousIndex;
     unsigned durationMs;
     unsigned long long startMs;
     unsigned long long frameMs;
@@ -401,6 +462,7 @@ struct GyroCapture {
     int low[3];
     int high[3];
     // Values gathered since the last written line.
+    int newest[3];
     int lineSamples;
     long lineSum[3];
     float lineYawRad;
@@ -438,9 +500,8 @@ void CaptureLog(const char *event, const char *detail)
 #endif
 }
 
-void CaptureAddSample(int x, int y, int z)
+void CaptureAddSample(const short value[3])
 {
-    const int value[3] = {x, y, z};
     for (int i = 0; i < 3; i++) {
         if (g_capture.samples == 0 || value[i] < g_capture.low[i])
             g_capture.low[i] = value[i];
@@ -448,28 +509,10 @@ void CaptureAddSample(int x, int y, int z)
             g_capture.high[i] = value[i];
         g_capture.sum[i] += value[i];
         g_capture.lineSum[i] += value[i];
+        g_capture.newest[i] = value[i];
     }
     g_capture.samples++;
     g_capture.lineSamples++;
-}
-
-// Adds every ring entry written since the last frame and returns the ring position.
-int CaptureReadRing(int hwGyroX, int hwGyroY, int hwGyroZ)
-{
-#ifdef __3DS__
-    // Shared memory words: 90 ring position, 94 onwards 32 entries of three halfwords.
-    const int index = (int)(hidSharedMem[90] % PORT_GYRO_RING_SIZE);
-    const vs16 *entries = (const vs16 *)&hidSharedMem[94];
-    const int count = PortGyroRingNewSamples(g_capture.previousIndex, index);
-    for (int i = count - 1; i >= 0; i--) {
-        const vs16 *entry = entries + 3 * ((index - i + PORT_GYRO_RING_SIZE) % PORT_GYRO_RING_SIZE);
-        CaptureAddSample(entry[0], entry[1], entry[2]);
-    }
-    return index;
-#else
-    CaptureAddSample(hwGyroX, hwGyroY, hwGyroZ);
-    return (g_capture.previousIndex + 1) % PORT_GYRO_RING_SIZE;
-#endif
 }
 
 // Writes the settings, the console calibration, and the filter bias at the start.
@@ -505,8 +548,8 @@ void CaptureWriteRing()
 #endif
 }
 
-void CaptureFrame(int hwGyroX, int hwGyroY, int hwGyroZ, int hwAccelX, int hwAccelY, int hwAccelZ, bool frozen,
-                  float yawRad, float pitchRad)
+void CaptureFrame(const PortGyroSamples &samples, int hwAccelX, int hwAccelY, int hwAccelZ, bool frozen, float yawRad,
+                  float pitchRad)
 {
     const unsigned long long now = CaptureNowMs();
     if (!g_capture.headerWritten) {
@@ -523,7 +566,8 @@ void CaptureFrame(int hwGyroX, int hwGyroY, int hwGyroZ, int hwAccelX, int hwAcc
     // The first samples after power-up are stale, so compare the layouts a little later.
     if (g_capture.frames == 10)
         CaptureWriteRing();
-    g_capture.previousIndex = CaptureReadRing(hwGyroX, hwGyroY, hwGyroZ);
+    for (int i = 0; i < samples.count; i++)
+        CaptureAddSample(samples.rate[i]);
     g_capture.lineYawRad += yawRad;
     g_capture.linePitchRad += pitchRad;
     g_capture.lineFrozen = g_capture.lineFrozen || frozen;
@@ -534,18 +578,18 @@ void CaptureFrame(int hwGyroX, int hwGyroY, int hwGyroZ, int hwAccelX, int hwAcc
         return;
     const float coeff = PortGyroSanitizeCoeff(g_config.rawToDpsCoeff);
     const float scale = g_capture.lineSamples > 0 ? 1.0f / (float)g_capture.lineSamples : 0.0f;
-    char detail[330];
+    const int *newest = g_capture.newest;
+    char detail[340];
     snprintf(detail, sizeof(detail),
-             "t=%u dt=%u n=%d g=%d,%d,%d m=%.1f,%.1f,%.1f a=%d,%d,%d dps=%.2f,%.2f,%.2f up=%.2f,%.2f,%.2f "
+             "t=%u dt=%u n=%d p=%.0f g=%d,%d,%d m=%.1f,%.1f,%.1f a=%d,%d,%d dps=%.2f,%.2f,%.2f up=%.2f,%.2f,%.2f "
              "b=%.2f,%.2f,%.2f src=%s blocks=%d run=%d std=%.2f frozen=%d out=%.3f,%.3f",
-             (unsigned)(now - g_capture.startMs), sinceLine, g_capture.lineSamples, hwGyroX, hwGyroY, hwGyroZ,
-             (float)g_capture.lineSum[0] * scale, (float)g_capture.lineSum[1] * scale,
-             (float)g_capture.lineSum[2] * scale, hwAccelX, hwAccelY, hwAccelZ, (float)hwGyroX / coeff,
-             (float)hwGyroY / coeff, (float)hwGyroZ / coeff,
-             g_state.upX, g_state.upY, g_state.upZ, g_state.biasX, g_state.biasY, g_state.biasZ,
-             kBiasSourceNames[g_state.biasSource], g_state.biasBlocks, g_state.still.runBlocks,
-             g_state.still.spreadDps, g_capture.lineFrozen ? 1 : 0, g_capture.lineYawRad / kDegToRad,
-             g_capture.linePitchRad / kDegToRad);
+             (unsigned)(now - g_capture.startMs), sinceLine, g_capture.lineSamples, samples.periodSec * 1000000.0f,
+             newest[0], newest[1], newest[2], (float)g_capture.lineSum[0] * scale,
+             (float)g_capture.lineSum[1] * scale, (float)g_capture.lineSum[2] * scale, hwAccelX, hwAccelY, hwAccelZ,
+             (float)newest[0] / coeff, (float)newest[1] / coeff, (float)newest[2] / coeff, g_state.upX, g_state.upY,
+             g_state.upZ, g_state.biasX, g_state.biasY, g_state.biasZ, kBiasSourceNames[g_state.biasSource],
+             g_state.biasBlocks, g_state.still.runBlocks, g_state.still.spreadDps, g_capture.lineFrozen ? 1 : 0,
+             g_capture.lineYawRad / kDegToRad, g_capture.linePitchRad / kDegToRad);
     CaptureLog("gyro cap", detail);
     g_capture.lines++;
     g_capture.lineMs = now;
@@ -606,8 +650,45 @@ void PortGyroStateReset(PortGyroState *state)
     state->pendingPitchRad = 0.0f;
 }
 
-bool PortGyroStep(PortGyroState *state, const PortGyroConfig &cfg, int hwGyroX, int hwGyroY, int hwGyroZ, int hwAccelX,
-                  int hwAccelY, int hwAccelZ, float dtSec, float *outYawRad, float *outPitchRad)
+int PortGyroRingAdvance(PortGyroRingReader *reader, const PortGyroRingHeader &header)
+{
+    if (!reader->valid) {
+        // A ring the service has never filled carries no tick stamp to count from.
+        reader->valid = (long long)header.tick > 0;
+        reader->lapStarted = false;
+        reader->last = header;
+        return 0;
+    }
+
+    int count = header.index - reader->last.index;
+    bool stalled = false;
+    if (header.tick != reader->last.tick) {
+        // Entry zero was written again; an unknown older stamp means more than one lap passed.
+        count += PORT_GYRO_RING_SIZE;
+        stalled = header.previousTick != reader->last.tick;
+        if (!stalled && reader->lapStarted) {
+            const float periodSec =
+                (float)(header.tick - header.previousTick) / (kTicksPerSec * (float)PORT_GYRO_RING_SIZE);
+            if (periodSec >= kMinPeriodSec && periodSec <= kMaxPeriodSec)
+                reader->periodSec = periodSec;
+        }
+        reader->lapStarted = true;
+    } else if (count < 0) {
+        // The index has wrapped, but its tick stamp is still to come.
+        reader->waits++;
+        return 0;
+    }
+
+    reader->last = header;
+    if (stalled || count >= PORT_GYRO_RING_SIZE) {
+        reader->stalls++;
+        return 0;
+    }
+    return count;
+}
+
+bool PortGyroStep(PortGyroState *state, const PortGyroConfig &cfg, const PortGyroSamples &samples, int hwAccelX,
+                  int hwAccelY, int hwAccelZ, float *outYawRad, float *outPitchRad)
 {
     if (outYawRad)
         *outYawRad = 0.0f;
@@ -618,17 +699,7 @@ bool PortGyroStep(PortGyroState *state, const PortGyroConfig &cfg, int hwGyroX, 
     if (PortGyroSanitizeMode(cfg.mode) == PORT_GYRO_OFF || !state->hardwareEnabled || state->suspended)
         return false;
 
-    if (!(dtSec > 0.0f))
-        dtSec = 0.0f;
-    else if (dtSec > kMaxDtSec)
-        dtSec = kMaxDtSec;
-
     UpdateGravityReference(state, hwAccelX, hwAccelY, hwAccelZ);
-
-    const float coeff = PortGyroSanitizeCoeff(cfg.rawToDpsCoeff);
-    const float gxDps = (float)hwGyroX / coeff;
-    const float gyDps = (float)hwGyroY / coeff;
-    const float gzDps = (float)hwGyroZ / coeff;
 
     if (state->settleFrames > 0) {
         state->settleFrames--;
@@ -636,40 +707,47 @@ bool PortGyroStep(PortGyroState *state, const PortGyroConfig &cfg, int hwGyroX, 
     }
 
     // Learning stops while the motion steers an aim, which a steady pan would spoil.
-    if (state->consumed) {
-        ResetStillness(&state->still);
-    } else {
-        const int rate[3] = {hwGyroX, hwGyroY, hwGyroZ};
+    const bool learning = !state->consumed;
+    state->consumed = false;
+    if (learning) {
         state->still.accelSum[0] += hwAccelX;
         state->still.accelSum[1] += hwAccelY;
         state->still.accelSum[2] += hwAccelZ;
         state->still.accelSamples++;
-        AddStillSample(state, rate, dtSec, coeff);
+    } else {
+        ResetStillness(&state->still);
     }
-    state->consumed = false;
 
-    const float wx = gxDps - state->biasX;
-    const float wy = gyDps - state->biasY;
-    const float wz = gzDps - state->biasZ;
+    const float coeff = PortGyroSanitizeCoeff(cfg.rawToDpsCoeff);
+    const float dpsPerCount = 1.0f / coeff;
+    float yawSum = 0.0f;
+    float pitchSum = 0.0f;
+    for (int i = 0; i < samples.count; i++) {
+        const short *rate = samples.rate[i];
+        if (learning)
+            AddStillSample(state, rate, samples.periodSec, coeff);
 
-    // Project angular rate onto world-up for holding-angle-independent yaw; -hwGyroX pitches up.
-    float yawDps = wx * state->upX + wy * state->upY + wz * state->upZ;
-    float pitchDps = -wx;
+        const float wx = (float)rate[0] * dpsPerCount - state->biasX;
+        const float wy = (float)rate[1] * dpsPerCount - state->biasY;
+        const float wz = (float)rate[2] * dpsPerCount - state->biasZ;
 
-    yawDps = ApplySoftDeadband(yawDps, kDeadbandDps);
-    pitchDps = ApplySoftDeadband(pitchDps, kDeadbandDps);
+        // Project angular rate onto world-up for holding-angle-independent yaw; -hwGyroX pitches up.
+        float yawDps = wx * state->upX + wy * state->upY + wz * state->upZ;
+        float pitchDps = -wx;
 
-    yawDps = ClampFloat(yawDps, -kMaxRateDps, kMaxRateDps);
-    pitchDps = ClampFloat(pitchDps, -kMaxRateDps, kMaxRateDps);
+        yawDps = ApplySoftDeadband(yawDps, kDeadbandDps);
+        pitchDps = ApplySoftDeadband(pitchDps, kDeadbandDps);
+
+        yawSum += ClampFloat(yawDps, -kMaxRateDps, kMaxRateDps);
+        pitchSum += ClampFloat(pitchDps, -kMaxRateDps, kMaxRateDps);
+    }
 
     const float gain = 0.2f * (float)PortGyroSanitizeSensitivity(cfg.sensitivity);
-    const float dYawRad = (yawDps * dtSec) * kDegToRad * gain;
-    const float dPitchRad = (pitchDps * dtSec) * kDegToRad * gain;
-
+    const float scale = samples.periodSec * kDegToRad * gain;
     if (outYawRad)
-        *outYawRad = dYawRad;
+        *outYawRad = yawSum * scale;
     if (outPitchRad)
-        *outPitchRad = dPitchRad;
+        *outPitchRad = pitchSum * scale;
     return true;
 }
 
@@ -712,33 +790,24 @@ void PortGyroSyncActive(bool inGameplay)
     SyncHardware(inGameplay);
 }
 
-void PortGyroSample(float dtSec)
+void PortGyroSample()
 {
 #ifdef GTASA_3DS_TEST_HARNESS
     if (g_capture.active && CaptureNowMs() - g_capture.startMs >= g_capture.durationMs)
         PortGyroCaptureStop();
 #endif
     if (PortGyroSanitizeMode(ActiveMode()) == PORT_GYRO_OFF || !g_state.hardwareEnabled || g_state.suspended) {
-#ifdef GTASA_3DS_TEST_HARNESS
-        g_capture.previousIndex = -1;
-#endif
         ClearPending();
         return;
     }
 
-    int hwGyroX = 0;
-    int hwGyroY = 0;
-    int hwGyroZ = 0;
+    PortGyroSamples samples;
+    ReadRing(&samples);
+
     int hwAccelX = 0;
     int hwAccelY = 0;
     int hwAccelZ = 0;
 #ifdef __3DS__
-    angularRate rate;
-    hidGyroRead(&rate);
-    // libctru declares angularRate fields in x, z, y order over hardware x, y, z slots.
-    hwGyroX = rate.x;
-    hwGyroY = rate.z;
-    hwGyroZ = rate.y;
     if (g_state.accelEnabled) {
         accelVector accel;
         hidAccelRead(&accel);
@@ -746,23 +815,21 @@ void PortGyroSample(float dtSec)
         hwAccelY = accel.y;
         hwAccelZ = accel.z;
     }
-    if (!g_loggedFirstSample && (rate.x != 0 || rate.z != 0 || rate.y != 0)) {
-        g_loggedFirstSample = true;
-        char detail[112];
-        snprintf(detail, sizeof(detail), "rate=(%d,%d,%d) accel=(%d,%d,%d) coeff=%.2f", (int)rate.x, (int)rate.z,
-                 (int)rate.y, hwAccelX, hwAccelY, hwAccelZ, g_config.rawToDpsCoeff);
-        PortDiagEvent("gyro sample", detail);
+    if (!g_loggedFirstSample && samples.count > 0) {
+        const short *rate = samples.rate[samples.count - 1];
+        if (rate[0] != 0 || rate[1] != 0 || rate[2] != 0) {
+            g_loggedFirstSample = true;
+            char detail[112];
+            snprintf(detail, sizeof(detail), "rate=(%d,%d,%d) accel=(%d,%d,%d) coeff=%.2f", rate[0], rate[1], rate[2],
+                     hwAccelX, hwAccelY, hwAccelZ, g_config.rawToDpsCoeff);
+            PortDiagEvent("gyro sample", detail);
+        }
     }
 #else
-    if (g_hostBackend) {
-        hwGyroX = g_hostBackend->hwGyroX;
-        hwGyroY = g_hostBackend->hwGyroY;
-        hwGyroZ = g_hostBackend->hwGyroZ;
-        if (g_state.accelEnabled) {
-            hwAccelX = g_hostBackend->hwAccelX;
-            hwAccelY = g_hostBackend->hwAccelY;
-            hwAccelZ = g_hostBackend->hwAccelZ;
-        }
+    if (g_hostBackend && g_state.accelEnabled) {
+        hwAccelX = g_hostBackend->hwAccelX;
+        hwAccelY = g_hostBackend->hwAccelY;
+        hwAccelZ = g_hostBackend->hwAccelZ;
     }
 #endif
 
@@ -776,14 +843,14 @@ void PortGyroSample(float dtSec)
 #else
     const PortGyroConfig &config = g_config;
 #endif
-    PortGyroStep(&g_state, config, hwGyroX, hwGyroY, hwGyroZ, hwAccelX, hwAccelY, hwAccelZ, dtSec, &yawRad, &pitchRad);
+    PortGyroStep(&g_state, config, samples, hwAccelX, hwAccelY, hwAccelZ, &yawRad, &pitchRad);
     g_state.pendingYawRad = yawRad;
     g_state.pendingPitchRad = pitchRad;
     if (g_storeWaitSec > 0.0f)
-        g_storeWaitSec -= dtSec;
+        g_storeWaitSec -= (float)samples.count * samples.periodSec;
 #ifdef GTASA_3DS_TEST_HARNESS
     if (g_capture.active)
-        CaptureFrame(hwGyroX, hwGyroY, hwGyroZ, hwAccelX, hwAccelY, hwAccelZ, frozen, yawRad, pitchRad);
+        CaptureFrame(samples, hwAccelX, hwAccelY, hwAccelZ, frozen, yawRad, pitchRad);
 #endif
 }
 
@@ -919,10 +986,11 @@ void PortGyroCaptureStart(int seconds)
     if (seconds > PORT_GYRO_CAPTURE_MAX_SECONDS)
         seconds = PORT_GYRO_CAPTURE_MAX_SECONDS;
     memset(&g_capture, 0, sizeof(g_capture));
-    g_capture.previousIndex = -1;
     g_capture.durationMs = (unsigned)seconds * 1000u;
     g_capture.startMs = CaptureNowMs();
     g_capture.active = true;
+    g_ring.stalls = 0;
+    g_ring.waits = 0;
     // Power the sensors afresh, so the log shows the filter warming up.
     DisableHardware();
 }
@@ -932,23 +1000,16 @@ void PortGyroCaptureStop()
     if (!g_capture.active)
         return;
     g_capture.active = false;
-    unsigned lapMs = 0;
-#ifdef __3DS__
-    // Two tick stamps mark the last two passes of ring entry zero.
-    const u64 newest = ((u64)hidSharedMem[87] << 32) | hidSharedMem[86];
-    const u64 previous = ((u64)hidSharedMem[89] << 32) | hidSharedMem[88];
-    if (newest > previous)
-        lapMs = (unsigned)((newest - previous) * 1000 / SYSCLOCK_ARM11);
-#endif
     const float scale = g_capture.samples > 0 ? 1.0f / (float)g_capture.samples : 0.0f;
-    char detail[240];
+    char detail[280];
     snprintf(detail, sizeof(detail),
-             "ms=%u frames=%u lines=%u samples=%u lapms=%u maxdt=%u low=%d,%d,%d high=%d,%d,%d mean=%.2f,%.2f,%.2f "
-             "sensors=%s",
+             "ms=%u frames=%u lines=%u samples=%u period=%.0f stalls=%u waits=%u maxdt=%u low=%d,%d,%d high=%d,%d,%d "
+             "mean=%.2f,%.2f,%.2f sensors=%s",
              (unsigned)(CaptureNowMs() - g_capture.startMs), g_capture.frames, g_capture.lines, g_capture.samples,
-             lapMs, g_capture.maxFrameMs, g_capture.low[0], g_capture.low[1], g_capture.low[2], g_capture.high[0],
-             g_capture.high[1], g_capture.high[2], (float)g_capture.sum[0] * scale, (float)g_capture.sum[1] * scale,
-             (float)g_capture.sum[2] * scale, g_config.mode == PORT_GYRO_OFF ? "off" : "kept");
+             g_ring.periodSec * 1000000.0f, g_ring.stalls, g_ring.waits, g_capture.maxFrameMs, g_capture.low[0],
+             g_capture.low[1], g_capture.low[2], g_capture.high[0], g_capture.high[1], g_capture.high[2],
+             (float)g_capture.sum[0] * scale, (float)g_capture.sum[1] * scale, (float)g_capture.sum[2] * scale,
+             g_config.mode == PORT_GYRO_OFF ? "off" : "kept");
     CaptureLog("gyro cap done", detail);
     if (g_config.mode == PORT_GYRO_OFF)
         DisableHardware();
@@ -957,13 +1018,6 @@ void PortGyroCaptureStop()
 bool PortGyroCaptureActive()
 {
     return g_capture.active;
-}
-
-int PortGyroRingNewSamples(int previousIndex, int index)
-{
-    if (previousIndex < 0)
-        return 1;
-    return (index - previousIndex + PORT_GYRO_RING_SIZE) % PORT_GYRO_RING_SIZE;
 }
 #endif
 
@@ -977,6 +1031,7 @@ void PortGyroHostResetForTest(PortGyroHostBackend *backend)
     g_exiting = false;
     g_haveStoredBias = false;
     g_storeWaitSec = 0.0f;
+    memset(&g_ring, 0, sizeof(g_ring));
 #ifdef GTASA_3DS_TEST_HARNESS
     memset(&g_capture, 0, sizeof(g_capture));
 #endif

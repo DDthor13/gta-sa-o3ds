@@ -49,13 +49,66 @@ PortGyroConfig MakeConfig(int mode, int sensitivity, float coeff)
     return cfg;
 }
 
-void DrainSettleFrames(PortGyroHostBackend *backend, float dtSec)
+// Filter one sample that lasts the given time.
+bool Step(PortGyroState *state, const PortGyroConfig &cfg, int hwGyroX, int hwGyroY, int hwGyroZ, int hwAccelX,
+          int hwAccelY, int hwAccelZ, float periodSec, float *outYawRad, float *outPitchRad)
 {
-    backend->hwGyroX = 0;
-    backend->hwGyroY = 0;
-    backend->hwGyroZ = 0;
+    PortGyroSamples samples;
+    samples.count = 1;
+    samples.periodSec = periodSec;
+    samples.rate[0][0] = (short)hwGyroX;
+    samples.rate[0][1] = (short)hwGyroY;
+    samples.rate[0][2] = (short)hwGyroZ;
+    return PortGyroStep(state, cfg, samples, hwAccelX, hwAccelY, hwAccelZ, outYawRad, outPitchRad);
+}
+
+// The sensor service: it writes one ring entry each period, whatever the frame rate is.
+struct Sensor {
+    double nowSec;
+    double nextSec;
+    double periodSec;
+};
+
+Sensor sensor;
+
+const double kTicksPerSec = 268111856.0;
+
+void ResetSensor(PortGyroHostBackend *backend)
+{
+    memset(&backend->ring, 0, sizeof(backend->ring));
+    sensor.nowSec = 100.0;
+    backend->ring.tick = (unsigned long long)(sensor.nowSec * kTicksPerSec);
+    sensor.periodSec = PORT_GYRO_DEFAULT_PERIOD;
+    sensor.nextSec = sensor.nowSec + sensor.periodSec;
+}
+
+void WriteEntry(PortGyroHostBackend *backend, int hwGyroX, int hwGyroY, int hwGyroZ)
+{
+    PortGyroRingHeader *ring = &backend->ring;
+    ring->index = (ring->index + 1) % PORT_GYRO_RING_SIZE;
+    if (ring->index == 0) {
+        ring->previousTick = ring->tick;
+        ring->tick = (unsigned long long)(sensor.nextSec * kTicksPerSec);
+    }
+    short *entry = backend->ringEntries[ring->index];
+    entry[0] = (short)hwGyroX;
+    entry[1] = (short)hwGyroY;
+    entry[2] = (short)hwGyroZ;
+    sensor.nextSec += sensor.periodSec;
+}
+
+// Run one game frame after the sensor has written a number of equal entries.
+void SampleFrame(PortGyroHostBackend *backend, int hwGyroX, int hwGyroY, int hwGyroZ, int entries)
+{
+    for (int i = 0; i < entries; i++)
+        WriteEntry(backend, hwGyroX, hwGyroY, hwGyroZ);
+    PortGyroSample();
+}
+
+void DrainSettleFrames(PortGyroHostBackend *backend)
+{
     for (int i = 0; i < PORT_GYRO_SETTLE_FRAMES; i++)
-        PortGyroSample(dtSec);
+        SampleFrame(backend, 0, 0, 0, 2);
 }
 
 void TestOffModeAndInactiveGuards()
@@ -77,7 +130,7 @@ void TestOffModeAndInactiveGuards()
     float pitch = 9.0f;
     PortGyroConfig offCfg = MakeConfig(PORT_GYRO_OFF, PORT_GYRO_SENS_DEFAULT, PORT_GYRO_DEFAULT_COEFF);
     state.hardwareEnabled = true;
-    CHECK(!PortGyroStep(&state, offCfg, -500, 0, 500, kAccelUprightX, kAccelUprightY, kAccelUprightZ, 0.03f, &yaw,
+    CHECK(!Step(&state, offCfg, -500, 0, 500, kAccelUprightX, kAccelUprightY, kAccelUprightZ, 0.03f, &yaw,
                         &pitch));
     CHECK(yaw == 0.0f && pitch == 0.0f);
 
@@ -85,7 +138,7 @@ void TestOffModeAndInactiveGuards()
     PortGyroConfig badModeCfg = MakeConfig(99, PORT_GYRO_SENS_DEFAULT, PORT_GYRO_DEFAULT_COEFF);
     yaw = 5.0f;
     pitch = 5.0f;
-    CHECK(!PortGyroStep(&state, badModeCfg, -500, 0, 500, kAccelUprightX, kAccelUprightY, kAccelUprightZ, 0.03f, &yaw,
+    CHECK(!Step(&state, badModeCfg, -500, 0, 500, kAccelUprightX, kAccelUprightY, kAccelUprightZ, 0.03f, &yaw,
                         &pitch));
     CHECK(yaw == 0.0f && pitch == 0.0f);
 
@@ -94,7 +147,7 @@ void TestOffModeAndInactiveGuards()
     state.hardwareEnabled = false;
     yaw = 3.0f;
     pitch = 3.0f;
-    CHECK(!PortGyroStep(&state, aimCfg, -500, 0, 500, kAccelUprightX, kAccelUprightY, kAccelUprightZ, 0.03f, &yaw,
+    CHECK(!Step(&state, aimCfg, -500, 0, 500, kAccelUprightX, kAccelUprightY, kAccelUprightZ, 0.03f, &yaw,
                         &pitch));
     CHECK(yaw == 0.0f && pitch == 0.0f);
 
@@ -102,15 +155,15 @@ void TestOffModeAndInactiveGuards()
     state.suspended = true;
     yaw = 3.0f;
     pitch = 3.0f;
-    CHECK(!PortGyroStep(&state, aimCfg, -500, 0, 500, kAccelUprightX, kAccelUprightY, kAccelUprightZ, 0.03f, &yaw,
+    CHECK(!Step(&state, aimCfg, -500, 0, 500, kAccelUprightX, kAccelUprightY, kAccelUprightZ, 0.03f, &yaw,
                         &pitch));
     CHECK(yaw == 0.0f && pitch == 0.0f);
 
     // Null output and state pointers must never crash the filter.
-    CHECK(!PortGyroStep(NULL, aimCfg, -500, 0, 500, kAccelUprightX, kAccelUprightY, kAccelUprightZ, 0.03f, &yaw,
+    CHECK(!Step(NULL, aimCfg, -500, 0, 500, kAccelUprightX, kAccelUprightY, kAccelUprightZ, 0.03f, &yaw,
                         &pitch));
     state.suspended = false;
-    CHECK(PortGyroStep(&state, aimCfg, -500, 0, 500, kAccelUprightX, kAccelUprightY, kAccelUprightZ, 0.03f, NULL,
+    CHECK(Step(&state, aimCfg, -500, 0, 500, kAccelUprightX, kAccelUprightY, kAccelUprightZ, 0.03f, NULL,
                        NULL));
 
     PortGyroHostResetForTest(NULL);
@@ -138,29 +191,29 @@ void TestOrientationsAndRollRejection()
     float pitch = 0.0f;
 
     // Pan left (+hwGyroZ) -> positive yaw (+Beta turns left), zero pitch.
-    CHECK(PortGyroStep(&state, cfg, 0, 0, 515, 0, 0, -512, 0.02f, &yaw, &pitch));
+    CHECK(Step(&state, cfg, 0, 0, 515, 0, 0, -512, 0.02f, &yaw, &pitch));
     CHECK(Near(yaw, 50.0f * 0.02f * kDegToRad, 1e-6f));
     CHECK(pitch == 0.0f);
 
     // Pan right (-hwGyroZ) -> negative yaw (-Beta turns right), zero pitch.
-    CHECK(PortGyroStep(&state, cfg, 0, 0, -515, 0, 0, -512, 0.02f, &yaw, &pitch));
+    CHECK(Step(&state, cfg, 0, 0, -515, 0, 0, -512, 0.02f, &yaw, &pitch));
     CHECK(Near(yaw, -50.0f * 0.02f * kDegToRad, 1e-6f));
     CHECK(pitch == 0.0f);
 
     // Tilt top backward toward player (-hwGyroX) -> positive pitch (+Alpha aims up), zero yaw.
-    CHECK(PortGyroStep(&state, cfg, -415, 0, 0, 0, 0, -512, 0.02f, &yaw, &pitch));
+    CHECK(Step(&state, cfg, -415, 0, 0, 0, 0, -512, 0.02f, &yaw, &pitch));
     CHECK(yaw == 0.0f);
     CHECK(Near(pitch, 40.0f * 0.02f * kDegToRad, 1e-6f));
 
     // Tilt top forward away from player (+hwGyroX) -> negative pitch (-Alpha aims down), zero yaw.
-    CHECK(PortGyroStep(&state, cfg, 415, 0, 0, 0, 0, -512, 0.02f, &yaw, &pitch));
+    CHECK(Step(&state, cfg, 415, 0, 0, 0, 0, -512, 0.02f, &yaw, &pitch));
     CHECK(yaw == 0.0f);
     CHECK(Near(pitch, -40.0f * 0.02f * kDegToRad, 1e-6f));
 
     // Rolling screen sideways (hwGyroY) must produce zero yaw and zero pitch when upright.
-    CHECK(PortGyroStep(&state, cfg, 0, 800, 0, 0, 0, -512, 0.02f, &yaw, &pitch));
+    CHECK(Step(&state, cfg, 0, 800, 0, 0, 0, -512, 0.02f, &yaw, &pitch));
     CHECK(yaw == 0.0f && pitch == 0.0f);
-    CHECK(PortGyroStep(&state, cfg, 0, -800, 0, 0, 0, -512, 0.02f, &yaw, &pitch));
+    CHECK(Step(&state, cfg, 0, -800, 0, 0, 0, -512, 0.02f, &yaw, &pitch));
     CHECK(yaw == 0.0f && pitch == 0.0f);
 
     // 2. 45-degree handheld tilt: gravity along (0, -362, -362), world-up along (0, +0.7071, +0.7071).
@@ -168,38 +221,38 @@ void TestOrientationsAndRollRejection()
     state.hardwareEnabled = true;
     // Pure world-vertical left turn splits equally across +hwGyroY and +hwGyroZ.
     const int comp = 364;  // sqrt(364^2 + 364^2) / 10 = 51.48 deg/s -> ~50 deg/s after deadband.
-    CHECK(PortGyroStep(&state, cfg, 0, comp, comp, 0, -362, -362, 0.02f, &yaw, &pitch));
+    CHECK(Step(&state, cfg, 0, comp, comp, 0, -362, -362, 0.02f, &yaw, &pitch));
     float expectedYaw45 = (sqrtf((float)(comp * comp + comp * comp)) / 10.0f - 1.5f) * 0.02f * kDegToRad;
     CHECK(Near(yaw, expectedYaw45, 1e-5f));
     CHECK(pitch == 0.0f);
 
     // Pure screen roll around viewing axis (+hwGyroY, -hwGyroZ) cancels out completely.
-    CHECK(PortGyroStep(&state, cfg, 0, 500, -500, 0, -362, -362, 0.02f, &yaw, &pitch));
+    CHECK(Step(&state, cfg, 0, 500, -500, 0, -362, -362, 0.02f, &yaw, &pitch));
     CHECK(yaw == 0.0f && pitch == 0.0f);
 
     // Front/back pitch remains unaffected by the 45-degree holding tilt.
-    CHECK(PortGyroStep(&state, cfg, -315, 0, 0, 0, -362, -362, 0.02f, &yaw, &pitch));
+    CHECK(Step(&state, cfg, -315, 0, 0, 0, -362, -362, 0.02f, &yaw, &pitch));
     CHECK(yaw == 0.0f);
     CHECK(Near(pitch, 30.0f * 0.02f * kDegToRad, 1e-6f));
 
     // 3. Flat on table: gravity along (0, -512, 0), world-up along (0, +1, 0).
     PortGyroStateReset(&state);
     state.hardwareEnabled = true;
-    CHECK(PortGyroStep(&state, cfg, 0, 515, 0, 0, -512, 0, 0.02f, &yaw, &pitch));
+    CHECK(Step(&state, cfg, 0, 515, 0, 0, -512, 0, 0.02f, &yaw, &pitch));
     CHECK(Near(yaw, 50.0f * 0.02f * kDegToRad, 1e-6f));
     CHECK(pitch == 0.0f);
     // Banking sideways (hwGyroZ) while flat rejects roll cleanly.
-    CHECK(PortGyroStep(&state, cfg, 0, 0, 700, 0, -512, 0, 0.02f, &yaw, &pitch));
+    CHECK(Step(&state, cfg, 0, 0, 700, 0, -512, 0, 0.02f, &yaw, &pitch));
     CHECK(yaw == 0.0f && pitch == 0.0f);
 
     // 4. Out-of-range accelerometer spikes (> 1.8 g) or zero samples leave gravity reference intact.
     const float prevUpX = state.upX;
     const float prevUpY = state.upY;
     const float prevUpZ = state.upZ;
-    CHECK(PortGyroStep(&state, cfg, 0, 515, 0, 0, 0, -2000, 0.02f, &yaw, &pitch));
+    CHECK(Step(&state, cfg, 0, 515, 0, 0, 0, -2000, 0.02f, &yaw, &pitch));
     CHECK(Near(state.upX, prevUpX, 1e-6f) && Near(state.upY, prevUpY, 1e-6f) && Near(state.upZ, prevUpZ, 1e-6f));
     CHECK(Near(yaw, 50.0f * 0.02f * kDegToRad, 1e-6f));
-    CHECK(PortGyroStep(&state, cfg, 0, 515, 0, 0, 0, 0, 0.02f, &yaw, &pitch));
+    CHECK(Step(&state, cfg, 0, 515, 0, 0, 0, 0, 0.02f, &yaw, &pitch));
     CHECK(Near(state.upX, prevUpX, 1e-6f) && Near(state.upY, prevUpY, 1e-6f) && Near(state.upZ, prevUpZ, 1e-6f));
 }
 
@@ -225,7 +278,7 @@ void TestCoeffDivisionAndFallback()
     PortGyroConfig cfg = MakeConfig(PORT_GYRO_AIMING, 5, 20.0f);
     float yaw = 0.0f;
     float pitch = 0.0f;
-    CHECK(PortGyroStep(&state, cfg, 430, 999, 830, kAccelUprightX, kAccelUprightY, kAccelUprightZ, 0.02f, &yaw,
+    CHECK(Step(&state, cfg, 430, 999, 830, kAccelUprightX, kAccelUprightY, kAccelUprightZ, 0.02f, &yaw,
                        &pitch));
     float expectedYaw = (830.0f / 20.0f - 1.5f) * 0.02f * kDegToRad;
     float expectedPitch = -((430.0f / 20.0f) - 1.5f) * 0.02f * kDegToRad;
@@ -238,7 +291,7 @@ void TestCoeffDivisionAndFallback()
     PortGyroConfig fallbackCfg = MakeConfig(PORT_GYRO_AIMING, 5, 0.0f);
     float yawZero = 0.0f;
     float pitchZero = 0.0f;
-    CHECK(PortGyroStep(&state, fallbackCfg, -288, 0, 575, kAccelUprightX, kAccelUprightY, kAccelUprightZ, 0.02f,
+    CHECK(Step(&state, fallbackCfg, -288, 0, 575, kAccelUprightX, kAccelUprightY, kAccelUprightZ, 0.02f,
                        &yawZero, &pitchZero));
 
     PortGyroStateReset(&state);
@@ -246,7 +299,7 @@ void TestCoeffDivisionAndFallback()
     PortGyroConfig nanCfg = MakeConfig(PORT_GYRO_AIMING, 5, MakeNaN());
     float yawNan = 0.0f;
     float pitchNan = 0.0f;
-    CHECK(PortGyroStep(&state, nanCfg, -288, 0, 575, kAccelUprightX, kAccelUprightY, kAccelUprightZ, 0.02f, &yawNan,
+    CHECK(Step(&state, nanCfg, -288, 0, 575, kAccelUprightX, kAccelUprightY, kAccelUprightZ, 0.02f, &yawNan,
                        &pitchNan));
 
     float expectedFallbackYaw = (575.0f / PORT_GYRO_DEFAULT_COEFF - 1.5f) * 0.02f * kDegToRad;
@@ -269,7 +322,7 @@ void TestSettleWindow()
     float yaw = 1.0f;
     float pitch = 1.0f;
     for (int i = 0; i < PORT_GYRO_SETTLE_FRAMES; i++) {
-        CHECK(!PortGyroStep(&state, cfg, -500, 0, 500, kAccelUprightX, kAccelUprightY, kAccelUprightZ, 0.03f, &yaw,
+        CHECK(!Step(&state, cfg, -500, 0, 500, kAccelUprightX, kAccelUprightY, kAccelUprightZ, 0.03f, &yaw,
                             &pitch));
         CHECK(yaw == 0.0f && pitch == 0.0f);
         CHECK(state.settleFrames == PORT_GYRO_SETTLE_FRAMES - 1 - i);
@@ -280,7 +333,7 @@ void TestSettleWindow()
     CHECK(state.biasX == 0.0f && state.biasY == 0.0f && state.biasZ == 0.0f);
 
     // First frame after settle emits live motion immediately.
-    CHECK(PortGyroStep(&state, cfg, -500, 0, 500, kAccelUprightX, kAccelUprightY, kAccelUprightZ, 0.03f, &yaw,
+    CHECK(Step(&state, cfg, -500, 0, 500, kAccelUprightX, kAccelUprightY, kAccelUprightZ, 0.03f, &yaw,
                        &pitch));
     float expected = (50.0f - 1.5f) * 0.03f * kDegToRad;
     CHECK(Near(yaw, expected, 1e-6f));
@@ -297,11 +350,11 @@ void TestDeadband()
     // Exact deadband boundary produces zero output on both signs.
     float yaw = 1.0f;
     float pitch = 1.0f;
-    CHECK(PortGyroStep(&state, cfg, 15, 0, 15, kAccelUprightX, kAccelUprightY, kAccelUprightZ, 0.03f, &yaw, &pitch));
+    CHECK(Step(&state, cfg, 15, 0, 15, kAccelUprightX, kAccelUprightY, kAccelUprightZ, 0.03f, &yaw, &pitch));
     CHECK(yaw == 0.0f && pitch == 0.0f);
 
     // Soft deadband subtracts 1.5 deg/s continuously above the tremor threshold.
-    CHECK(PortGyroStep(&state, cfg, 45, 0, 45, kAccelUprightX, kAccelUprightY, kAccelUprightZ, 0.02f, &yaw, &pitch));
+    CHECK(Step(&state, cfg, 45, 0, 45, kAccelUprightX, kAccelUprightY, kAccelUprightZ, 0.02f, &yaw, &pitch));
     float expected = (4.5f - 1.5f) * 0.02f * kDegToRad;
     CHECK(Near(yaw, expected, 1e-6f));
     CHECK(Near(pitch, -expected, 1e-6f));
@@ -314,13 +367,14 @@ struct Hand {
     float tremorDps;
     float resonance[3][2];
     unsigned seed;
+    float frameSec;
     // Totals of the last movement, in degrees.
     float yawDeg;
     float pitchDeg;
 };
 
 const float kCounts = 14.375f;
-const float kSampleHz = 30.0f;
+const float kSampleHz = 101.0f;
 
 void StartHand(Hand *hand, int offsetX, int offsetY, int offsetZ, float tremorDps)
 {
@@ -333,6 +387,8 @@ void StartHand(Hand *hand, int offsetX, int offsetY, int offsetZ, float tremorDp
     hand->offset[2] = offsetZ;
     hand->tremorDps = tremorDps;
     hand->seed = 1;
+    hand->frameSec = 1.0f / 30.0f;
+    ResetSensor(&hand->backend);
     PortGyroHostResetForTest(&hand->backend);
     PortGyroSetMode(PORT_GYRO_AIMING);
 }
@@ -366,15 +422,20 @@ int Counts(float value)
 void Turn(Hand *hand, float seconds, float yawDps, float pitchDps, bool aiming)
 {
     const float share = 0.70710678f;
-    const int frames = (int)(seconds * 30.0f + 0.5f);
+    const int frames = (int)(seconds / hand->frameSec + 0.5f);
     hand->yawDeg = 0.0f;
     hand->pitchDeg = 0.0f;
     for (int i = 0; i < frames; i++) {
-        hand->backend.hwGyroX = hand->offset[0] + Counts((Tremor(hand, 0) - pitchDps) * kCounts);
-        hand->backend.hwGyroY = hand->offset[1] + Counts((Tremor(hand, 1) + yawDps * share) * kCounts);
-        hand->backend.hwGyroZ = hand->offset[2] + Counts((Tremor(hand, 2) + yawDps * share) * kCounts);
+        sensor.nowSec += hand->frameSec;
+        while (sensor.nextSec <= sensor.nowSec) {
+            const float x = Tremor(hand, 0) - pitchDps;
+            const float y = Tremor(hand, 1) + yawDps * share;
+            const float z = Tremor(hand, 2) + yawDps * share;
+            WriteEntry(&hand->backend, hand->offset[0] + Counts(x * kCounts), hand->offset[1] + Counts(y * kCounts),
+                       hand->offset[2] + Counts(z * kCounts));
+        }
         PortGyroSyncActive(true);
-        PortGyroSample(1.0f / 30.0f);
+        PortGyroSample();
         float yaw = 0.0f;
         float pitch = 0.0f;
         if (aiming)
@@ -542,7 +603,7 @@ void TestBiasSeedAndStorage()
     CHECK(!PortGyroParseBias("off", bias));
 }
 
-void TestSpikeAndDtClamps()
+void TestSpikeClamp()
 {
     PortGyroState state;
     PortGyroStateReset(&state);
@@ -552,27 +613,11 @@ void TestSpikeAndDtClamps()
     // Angular rate spikes clamp symmetrically to plus or minus 300 deg/s.
     float yaw = 0.0f;
     float pitch = 0.0f;
-    CHECK(PortGyroStep(&state, cfg, 20000, 0, 20000, kAccelUprightX, kAccelUprightY, kAccelUprightZ, 0.02f, &yaw,
+    CHECK(Step(&state, cfg, 20000, 0, 20000, kAccelUprightX, kAccelUprightY, kAccelUprightZ, 0.02f, &yaw,
                        &pitch));
     float maxAt20Ms = 300.0f * 0.02f * kDegToRad;
     CHECK(Near(yaw, maxAt20Ms, 1e-6f));
     CHECK(Near(pitch, -maxAt20Ms, 1e-6f));
-
-    // Frame dt clamps to 0.05 seconds and rejects negative or NaN values.
-    float yawLargeDt = 0.0f;
-    float pitchLargeDt = 0.0f;
-    CHECK(PortGyroStep(&state, cfg, 20000, 0, 20000, kAccelUprightX, kAccelUprightY, kAccelUprightZ, 0.50f,
-                       &yawLargeDt, &pitchLargeDt));
-    float maxAt50Ms = 300.0f * 0.05f * kDegToRad;
-    CHECK(Near(yawLargeDt, maxAt50Ms, 1e-6f));
-    CHECK(Near(pitchLargeDt, -maxAt50Ms, 1e-6f));
-
-    CHECK(PortGyroStep(&state, cfg, -500, 0, 500, kAccelUprightX, kAccelUprightY, kAccelUprightZ, -0.05f, &yaw,
-                       &pitch));
-    CHECK(yaw == 0.0f && pitch == 0.0f);
-    CHECK(PortGyroStep(&state, cfg, -500, 0, 500, kAccelUprightX, kAccelUprightY, kAccelUprightZ, MakeNaN(), &yaw,
-                       &pitch));
-    CHECK(yaw == 0.0f && pitch == 0.0f);
 }
 
 void TestSensitivityScaling()
@@ -588,7 +633,7 @@ void TestSensitivityScaling()
         PortGyroConfig cfg = MakeConfig(PORT_GYRO_AIMING, levels[i], 10.0f);
         float yaw = 0.0f;
         float pitch = 0.0f;
-        CHECK(PortGyroStep(&state, cfg, -515, 0, 515, kAccelUprightX, kAccelUprightY, kAccelUprightZ, 0.02f, &yaw,
+        CHECK(Step(&state, cfg, -515, 0, 515, kAccelUprightX, kAccelUprightY, kAccelUprightZ, 0.02f, &yaw,
                            &pitch));
         float expected = 50.0f * 0.02f * kDegToRad * expectedGain[i];
         CHECK(Near(yaw, expected, 1e-6f));
@@ -610,6 +655,7 @@ void TestRuntimeFovInvertOverwriteAndIdempotence()
     backend.hwAccelX = kAccelUprightX;
     backend.hwAccelY = kAccelUprightY;
     backend.hwAccelZ = kAccelUprightZ;
+    ResetSensor(&backend);
     PortGyroHostResetForTest(&backend);
 
     PortGyroSetMode(PORT_GYRO_AIMING);
@@ -617,30 +663,22 @@ void TestRuntimeFovInvertOverwriteAndIdempotence()
     PortGyroSyncActive(true);
     CHECK(backend.enableCalls == 1 && backend.disableCalls == 0);
     CHECK(backend.accelEnableCalls == 1 && backend.accelDisableCalls == 0);
-    DrainSettleFrames(&backend, 0.02f);
+    DrainSettleFrames(&backend);
 
     // Idle non-aiming frames overwrite pending motion rather than stockpiling deltas.
-    backend.hwGyroX = -1000;
-    backend.hwGyroZ = 1000;
-    PortGyroSample(0.02f);
-    PortGyroSample(0.02f);
-    backend.hwGyroX = 0;
-    backend.hwGyroZ = 0;
-    PortGyroSample(0.02f);
+    SampleFrame(&backend, -1000, 0, 1000, 2);
+    SampleFrame(&backend, -1000, 0, 1000, 2);
+    SampleFrame(&backend, 0, 0, 0, 2);
     float beta = 1.0f;
     float alpha = 1.0f;
     CHECK(!PortGyroConsumeAimDelta(70.0f, false, false, &beta, &alpha));
     CHECK(beta == 0.0f && alpha == 0.0f);
 
     // Latest frame overwrites earlier unconsumed motion with a single frame delta.
-    backend.hwGyroX = -1000;
-    backend.hwGyroZ = 1000;
-    PortGyroSample(0.02f);
-    backend.hwGyroX = -315;
-    backend.hwGyroZ = 515;
-    PortGyroSample(0.02f);
-    float refBeta = 50.0f * 0.02f * kDegToRad;
-    float refAlpha = 30.0f * 0.02f * kDegToRad;
+    SampleFrame(&backend, -1000, 0, 1000, 2);
+    SampleFrame(&backend, -315, 0, 515, 2);
+    float refBeta = 50.0f * 2.0f * PORT_GYRO_DEFAULT_PERIOD * kDegToRad;
+    float refAlpha = 30.0f * 2.0f * PORT_GYRO_DEFAULT_PERIOD * kDegToRad;
     CHECK(PortGyroConsumeAimDelta(70.0f, false, false, &beta, &alpha));
     CHECK(Near(beta, refBeta, 1e-6f));
     CHECK(Near(alpha, refAlpha, 1e-6f));
@@ -657,9 +695,7 @@ void TestRuntimeFovInvertOverwriteAndIdempotence()
     const float testFovs[5] = {35.0f, 14.0f, 1.0f, 200.0f, MakeNaN()};
     const float expectedScales[5] = {35.0f / 70.0f, 14.0f / 70.0f, 5.0f / 70.0f, 120.0f / 70.0f, 1.0f};
     for (int i = 0; i < 5; i++) {
-        backend.hwGyroX = -315;
-        backend.hwGyroZ = 515;
-        PortGyroSample(0.02f);
+        SampleFrame(&backend, -315, 0, 515, 2);
         CHECK(PortGyroConsumeAimDelta(testFovs[i], false, false, &beta, &alpha));
         CHECK(Near(beta, refBeta * expectedScales[i], 1e-6f));
         CHECK(Near(alpha, refAlpha * expectedScales[i], 1e-6f));
@@ -669,9 +705,7 @@ void TestRuntimeFovInvertOverwriteAndIdempotence()
     const bool invX[4] = {false, true, false, true};
     const bool invY[4] = {false, false, true, true};
     for (int i = 0; i < 4; i++) {
-        backend.hwGyroX = -315;
-        backend.hwGyroZ = 515;
-        PortGyroSample(0.02f);
+        SampleFrame(&backend, -315, 0, 515, 2);
         CHECK(PortGyroConsumeAimDelta(70.0f, invX[i], invY[i], &beta, &alpha));
         CHECK(Near(beta, invX[i] ? -refBeta : refBeta, 1e-6f));
         CHECK(Near(alpha, invY[i] ? -refAlpha : refAlpha, 1e-6f));
@@ -679,9 +713,7 @@ void TestRuntimeFovInvertOverwriteAndIdempotence()
 
     // Turret consumption applies inversions directly without FOV zoom scaling and clears pending state.
     for (int i = 0; i < 4; i++) {
-        backend.hwGyroX = -315;
-        backend.hwGyroZ = 515;
-        PortGyroSample(0.02f);
+        SampleFrame(&backend, -315, 0, 515, 2);
         float yaw = 0.0f;
         float pitch = 0.0f;
         CHECK(PortGyroConsumeTurretDelta(invX[i], invY[i], &yaw, &pitch));
@@ -725,6 +757,7 @@ void TestHardwareTransitionPairing()
     backend.hwAccelX = kAccelUprightX;
     backend.hwAccelY = kAccelUprightY;
     backend.hwAccelZ = kAccelUprightZ;
+    ResetSensor(&backend);
     PortGyroHostResetForTest(&backend);
 
     PortGyroSyncActive(false);
@@ -769,15 +802,13 @@ void TestHardwareTransitionPairing()
     CHECK(backend.accelEnableCalls == 3 && backend.accelDisableCalls == 2);
 
     // Re-enabling after resume enforces the four-frame settle window cleanly.
-    backend.hwGyroX = -575;
-    backend.hwGyroZ = 575;
     float beta = 0.0f;
     float alpha = 0.0f;
     for (int i = 0; i < PORT_GYRO_SETTLE_FRAMES; i++) {
-        PortGyroSample(0.02f);
+        SampleFrame(&backend, -575, 0, 575, 2);
         CHECK(!PortGyroConsumeAimDelta(70.0f, false, false, &beta, &alpha));
     }
-    PortGyroSample(0.02f);
+    SampleFrame(&backend, -575, 0, 575, 2);
     CHECK(PortGyroConsumeAimDelta(70.0f, false, false, &beta, &alpha));
     CHECK(beta > 0.0f && alpha > 0.0f);
 
@@ -807,6 +838,7 @@ void TestHardwareTransitionPairing()
     // Failed gyroscope enable never issues an unmatched disable or enables accelerometer.
     memset(&backend, 0, sizeof(backend));
     backend.enableShouldFail = true;
+    ResetSensor(&backend);
     PortGyroHostResetForTest(&backend);
     PortGyroSetMode(PORT_GYRO_AIMING);
     PortGyroSyncActive(true);
@@ -821,13 +853,12 @@ void TestHardwareTransitionPairing()
     backend.rawToDpsCoeff = 10.0f;
     backend.accelEnableShouldFail = true;
     backend.hwAccelY = -512;  // Ignored because accel failed to enable.
+    ResetSensor(&backend);
     PortGyroHostResetForTest(&backend);
     PortGyroSetMode(PORT_GYRO_AIMING);
     PortGyroSyncActive(true);
-    DrainSettleFrames(&backend, 0.02f);
-    backend.hwGyroX = -315;
-    backend.hwGyroZ = 515;
-    PortGyroSample(0.02f);
+    DrainSettleFrames(&backend);
+    SampleFrame(&backend, -315, 0, 515, 2);
     CHECK(PortGyroConsumeAimDelta(70.0f, false, false, &beta, &alpha));
     CHECK(beta > 0.0f && alpha > 0.0f);
     PortGyroShutdown();
@@ -841,18 +872,191 @@ void TestHardwareTransitionPairing()
     backend.hwAccelX = kAccelUprightX;
     backend.hwAccelY = kAccelUprightY;
     backend.hwAccelZ = kAccelUprightZ;
+    ResetSensor(&backend);
     PortGyroHostResetForTest(&backend);
     PortGyroSetMode(PORT_GYRO_AIMING);
     PortGyroSyncActive(true);
-    DrainSettleFrames(&backend, 0.02f);
-    backend.hwGyroX = 0;
-    backend.hwGyroZ = 575;
-    PortGyroSample(0.02f);
+    DrainSettleFrames(&backend);
+    SampleFrame(&backend, 0, 0, 575, 2);
     CHECK(PortGyroConsumeAimDelta(70.0f, false, false, &beta, &alpha));
-    CHECK(Near(beta, (575.0f / PORT_GYRO_DEFAULT_COEFF - 1.5f) * 0.02f * kDegToRad, 1e-6f));
+    CHECK(Near(beta, (575.0f / PORT_GYRO_DEFAULT_COEFF - 1.5f) * 2.0f * PORT_GYRO_DEFAULT_PERIOD * kDegToRad, 1e-6f));
     PortGyroShutdown();
     CHECK(backend.enableCalls == backend.disableCalls);
     CHECK(backend.accelEnableCalls == backend.accelDisableCalls);
+}
+
+// Yaw reaching the aim, in degrees, from one frame at the current ring position.
+float FrameYawDeg()
+{
+    PortGyroSyncActive(true);
+    PortGyroSample();
+    float yaw = 0.0f;
+    float pitch = 0.0f;
+    PortGyroConsumeAimDelta(70.0f, false, false, &yaw, &pitch);
+    return yaw / kDegToRad;
+}
+
+void StartRing(Hand *hand)
+{
+    StartHand(hand, 0, 0, 0, 0.0f);
+    hand->backend.hwAccelY = 0;
+    hand->backend.hwAccelZ = -512;
+    Turn(hand, 1.0f, 0.0f, 0.0f, true);
+}
+
+void TestRingIntegration()
+{
+    Hand hand;
+
+    // A jolt of 40 deg/s at 25 Hz rises and dies away with no net turn, so the aim must return.
+    for (int phase = 0; phase < 8; phase++) {
+        StartRing(&hand);
+        float yaw = 0.0f;
+        double time = 0.0;
+        for (int i = 0; i < 30; i++) {
+            sensor.nowSec += 1.0 / 30.0;
+            for (; sensor.nextSec <= sensor.nowSec; time += sensor.periodSec) {
+                const double strength = time < 0.6 ? sin(3.14159265 * time / 0.6) : 0.0;
+                const double rate = 40.0 * strength * strength * sin(2.0 * 3.14159265 * 25.0 * time + phase * 0.785);
+                WriteEntry(&hand.backend, 0, 0, Counts((float)rate * kCounts));
+            }
+            yaw += FrameYawDeg();
+        }
+        CHECK(fabsf(yaw) < 0.1f);
+    }
+
+    // A turn keeps its size at any frame time up to nearly a full ring.
+    const int frameMs[6] = {8, 17, 33, 50, 100, 300};
+    for (int i = 0; i < 6; i++) {
+        StartRing(&hand);
+        hand.frameSec = frameMs[i] * 0.001f;
+        float yaw = 0.0f;
+        const int frames = 3000 / frameMs[i];
+        for (int frame = 0; frame < frames; frame++) {
+            for (sensor.nowSec += hand.frameSec; sensor.nextSec <= sensor.nowSec;)
+                WriteEntry(&hand.backend, 0, 0, Counts(60.0f * kCounts));
+            yaw += FrameYawDeg();
+        }
+        const float expected = 60.0f * frames * hand.frameSec;
+        CHECK(yaw > 0.95f * expected && yaw < 1.01f * expected);
+    }
+}
+
+void TestRingGuards()
+{
+    Hand hand;
+
+    // Motion during a stall longer than the ring is dropped, and the next frame is normal.
+    const int stallEntries[5] = {31, 32, 40, 63, 200};
+    for (int i = 0; i < 5; i++) {
+        StartRing(&hand);
+        SampleFrame(&hand.backend, 0, 0, 863, stallEntries[i]);
+        float yaw = 0.0f;
+        float pitch = 0.0f;
+        const bool moved = PortGyroConsumeAimDelta(70.0f, false, false, &yaw, &pitch);
+        CHECK(moved == (stallEntries[i] < PORT_GYRO_RING_SIZE));
+        for (int entry = 0; entry < 3; entry++)
+            WriteEntry(&hand.backend, 0, 0, 863);
+        CHECK(Near(FrameYawDeg(), 3.0f * 58.5f * PORT_GYRO_DEFAULT_PERIOD, 0.02f));
+    }
+
+    // One torn header read is repeated; a header that never settles leaves the motion for later.
+    StartRing(&hand);
+    const float oneFrame = 3.0f * 58.5f * PORT_GYRO_DEFAULT_PERIOD;
+    hand.backend.tornReads = 1;
+    for (int entry = 0; entry < 3; entry++)
+        WriteEntry(&hand.backend, 0, 0, 863);
+    CHECK(Near(FrameYawDeg(), oneFrame, 0.02f));
+    hand.backend.tornReads = 4;
+    for (int entry = 0; entry < 3; entry++)
+        WriteEntry(&hand.backend, 0, 0, 863);
+    CHECK(FrameYawDeg() == 0.0f && hand.backend.tornReads == 0);
+    for (int entry = 0; entry < 3; entry++)
+        WriteEntry(&hand.backend, 0, 0, 863);
+    CHECK(Near(FrameYawDeg(), 2.0f * oneFrame, 0.02f));
+
+    // Entries written while the sensor was powered down never reach the aim.
+    PortGyroSyncActive(false);
+    for (int entry = 0; entry < 10; entry++)
+        WriteEntry(&hand.backend, 0, 0, 8630);
+    for (int i = 0; i <= PORT_GYRO_SETTLE_FRAMES; i++)
+        CHECK(FrameYawDeg() == 0.0f);
+
+    // The region starts out filled with ones, which is no ring position.
+    StartRing(&hand);
+    hand.backend.ring.index = -1;
+    CHECK(FrameYawDeg() == 0.0f);
+
+    // A ring never filled before starts at its first entry, which is no stall.
+    PortGyroRingReader first;
+    memset(&first, 0, sizeof(first));
+    PortGyroRingHeader unfilled = {0, 0, 0};
+    CHECK(PortGyroRingAdvance(&first, unfilled) == 0 && !first.valid);
+    unfilled.tick = ~0ull;
+    CHECK(PortGyroRingAdvance(&first, unfilled) == 0 && !first.valid);
+    unfilled.tick = 1000;
+    CHECK(PortGyroRingAdvance(&first, unfilled) == 0 && first.valid);
+    unfilled.index = 3;
+    CHECK(PortGyroRingAdvance(&first, unfilled) == 3 && first.stalls == 0);
+
+    // The reader counts across the wrap and waits for a tick stamp that is still to come.
+    PortGyroRingReader reader;
+    memset(&reader, 0, sizeof(reader));
+    PortGyroRingHeader header = {1000, 500, 29};
+    CHECK(PortGyroRingAdvance(&reader, header) == 0);
+    header.index = 31;
+    CHECK(PortGyroRingAdvance(&reader, header) == 2);
+    CHECK(PortGyroRingAdvance(&reader, header) == 0);
+    header.index = 1;
+    CHECK(PortGyroRingAdvance(&reader, header) == 0 && reader.waits == 1);
+    header.previousTick = header.tick;
+    header.tick += 80000000;
+    header.index = 2;
+    CHECK(PortGyroRingAdvance(&reader, header) == 3);
+
+    // The first lap may include time with the sensor off; the second one gives the period.
+    CHECK(reader.periodSec == 0.0f);
+    header.previousTick = header.tick;
+    header.tick += 85795794;
+    header.index = 0;
+    CHECK(PortGyroRingAdvance(&reader, header) == 30);
+    CHECK(Near(reader.periodSec, 0.01f, 1e-6f) && reader.stalls == 0);
+
+    // Two laps since the last frame leave an older stamp the reader has never seen.
+    header.previousTick = header.tick + 85795794;
+    header.tick += 2 * 85795794;
+    header.index = 3;
+    CHECK(PortGyroRingAdvance(&reader, header) == 0 && reader.stalls == 1);
+    header.index = 5;
+    CHECK(PortGyroRingAdvance(&reader, header) == 2);
+}
+
+void TestRingPeriod()
+{
+    // A sensor running at another rate is integrated by its own measured period.
+    Hand hand;
+    StartRing(&hand);
+    sensor.periodSec = 1.0 / 190.0;
+    Turn(&hand, 1.0f, 0.0f, 0.0f, true);
+    float yaw = 0.0f;
+    for (int i = 0; i < 90; i++) {
+        for (sensor.nowSec += 1.0 / 30.0; sensor.nextSec <= sensor.nowSec;)
+            WriteEntry(&hand.backend, 0, 0, Counts(61.5f * kCounts));
+        yaw += FrameYawDeg();
+    }
+    CHECK(Near(yaw, 180.0f, 1.0f));
+
+    // The period outlives a power cycle, whose pause must not stretch it.
+    PortGyroSyncActive(false);
+    sensor.nowSec += 0.1;
+    sensor.nextSec += 0.1;
+    yaw = 0.0f;
+    for (int i = 0; i < 30 + PORT_GYRO_SETTLE_FRAMES; i++) {
+        for (sensor.nowSec += 1.0 / 30.0; sensor.nextSec <= sensor.nowSec;)
+            WriteEntry(&hand.backend, 0, 0, Counts(61.5f * kCounts));
+        yaw += FrameYawDeg();
+    }
+    CHECK(Near(yaw, 60.0f, 0.5f));
 }
 
 // Run one frame as the platform loop does: advance time, sync power, then sample.
@@ -860,8 +1064,11 @@ void CaptureFrames(PortGyroHostBackend *backend, int frames, unsigned frameMs)
 {
     for (int i = 0; i < frames; i++) {
         backend->nowMs += frameMs;
+        sensor.nowSec += frameMs * 0.001;
+        while (sensor.nextSec <= sensor.nowSec)
+            WriteEntry(backend, -24, -17, 1024);
         PortGyroSyncActive(true);
-        PortGyroSample((float)frameMs * 0.001f);
+        PortGyroSample();
     }
 }
 
@@ -870,14 +1077,12 @@ void TestCapture()
     PortGyroHostBackend backend;
     memset(&backend, 0, sizeof(backend));
     backend.rawToDpsCoeff = 14.375f;
-    backend.hwGyroX = -24;
-    backend.hwGyroY = -17;
-    backend.hwGyroZ = 1024;
     backend.hwAccelX = kAccelUprightX;
     backend.hwAccelY = kAccelUprightY;
     backend.hwAccelZ = kAccelUprightZ;
 
     // With gyro aiming off, a capture powers both sensors but never moves the aim.
+    ResetSensor(&backend);
     PortGyroHostResetForTest(&backend);
     CaptureFrames(&backend, 5, 33);
     CHECK(backend.enableCalls == 0 && backend.captureLines == 0);
@@ -886,7 +1091,7 @@ void TestCapture()
     CaptureFrames(&backend, 30, 33);
     CHECK(backend.enableCalls == 1 && backend.accelEnableCalls == 1 && backend.disableCalls == 0);
     CHECK(backend.captureStarts == 1 && backend.captureLines == 30 && backend.captureSummaries == 0);
-    CHECK(strstr(backend.captureText, "gyro cap: t=990 dt=33 n=1 g=-24,-17,1024 ") != NULL);
+    CHECK(strstr(backend.captureText, "gyro cap: t=990 dt=33 n=3 p=9901 g=-24,-17,1024 ") != NULL);
     CHECK(strstr(backend.captureText, " a=0,0,-512 dps=-1.67,-1.18,71.23 ") != NULL);
     CHECK(PortGyroGetMode() == PORT_GYRO_OFF);
     float beta = 1.0f;
@@ -953,12 +1158,6 @@ void TestCapture()
     PortGyroShutdown();
     CHECK(backend.enableCalls == backend.disableCalls);
     CHECK(backend.accelEnableCalls == backend.accelDisableCalls);
-
-    // Ring positions wrap at 32 entries; an unknown previous position yields one sample.
-    CHECK(PortGyroRingNewSamples(-1, 7) == 1);
-    CHECK(PortGyroRingNewSamples(7, 7) == 0);
-    CHECK(PortGyroRingNewSamples(7, 10) == 3);
-    CHECK(PortGyroRingNewSamples(30, 2) == 4);
 }
 
 }  // namespace
@@ -973,10 +1172,13 @@ int main()
     TestBiasLearning();
     TestBiasRejectsMotion();
     TestBiasSeedAndStorage();
-    TestSpikeAndDtClamps();
+    TestSpikeClamp();
     TestSensitivityScaling();
     TestRuntimeFovInvertOverwriteAndIdempotence();
     TestHardwareTransitionPairing();
+    TestRingIntegration();
+    TestRingGuards();
+    TestRingPeriod();
     TestCapture();
     if (failures) {
         printf("%d failure(s)\n", failures);

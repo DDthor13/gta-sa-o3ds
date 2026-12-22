@@ -9,15 +9,45 @@ enum {
     PORT_GYRO_SENS_MIN = 1,
     PORT_GYRO_SENS_MAX = 10,
     PORT_GYRO_SENS_DEFAULT = 5,
-    PORT_GYRO_SETTLE_FRAMES = 4
+    PORT_GYRO_SETTLE_FRAMES = 4,
+    // Entries in the shared-memory ring, about 317 ms of motion.
+    PORT_GYRO_RING_SIZE = 32
 };
 
 static const float PORT_GYRO_DEFAULT_COEFF = 14.375f;
+// Sample period assumed until the ring has shown its own.
+static const float PORT_GYRO_DEFAULT_PERIOD = 1.0f / 101.0f;
 
 struct PortGyroConfig {
     int mode;
     int sensitivity;
     float rawToDpsCoeff;
+};
+
+// Raw rates the sensor wrote since the previous frame, oldest first.
+struct PortGyroSamples {
+    int count;
+    float periodSec;
+    short rate[PORT_GYRO_RING_SIZE][3];
+};
+
+// Ring position as the sensor service publishes it.
+// - tick: when entry zero was last written; previousTick: one lap earlier
+struct PortGyroRingHeader {
+    unsigned long long tick;
+    unsigned long long previousTick;
+    int index;
+};
+
+// Place in the ring up to which the motion has been used.
+struct PortGyroRingReader {
+    bool valid;
+    bool lapStarted;
+    PortGyroRingHeader last;
+    float periodSec;
+    // Frames that found the ring overrun, and frames that left it for the next one.
+    unsigned stalls;
+    unsigned waits;
 };
 
 // Where the current bias estimate came from.
@@ -87,9 +117,14 @@ float PortGyroSanitizeCoeff(float coeff);
 // Reset gyroscope filter, gravity reference, bias, pending deltas, and hardware tracking state.
 void PortGyroStateReset(PortGyroState *state);
 
-// Filter one 3DS hardware gyro and accelerometer sample into world-yaw and pitch radians.
-bool PortGyroStep(PortGyroState *state, const PortGyroConfig &cfg, int hwGyroX, int hwGyroY, int hwGyroZ, int hwAccelX,
-                  int hwAccelY, int hwAccelZ, float dtSec, float *outYawRad, float *outPitchRad);
+// Advance the reader to a ring position and return how many entries before it are new.
+// - zero on the first call, and after a stall longer than the ring, whose motion is lost
+// - measures the sample period over each full lap
+int PortGyroRingAdvance(PortGyroRingReader *reader, const PortGyroRingHeader &header);
+
+// Integrate one frame of 3DS hardware gyro samples into world-yaw and pitch radians.
+bool PortGyroStep(PortGyroState *state, const PortGyroConfig &cfg, const PortGyroSamples &samples, int hwAccelX,
+                  int hwAccelY, int hwAccelZ, float *outYawRad, float *outPitchRad);
 
 // Compute the refcount-safe gyroscope hardware transition for the requested runtime state.
 int PortGyroDesiredHardwareTransition(bool currentlyEnabled, int mode, bool inGameplay, bool suspended, bool exiting);
@@ -103,7 +138,7 @@ int PortGyroGetMode();
 void PortGyroSetSensitivity(int sensitivity);
 int PortGyroGetSensitivity();
 void PortGyroSyncActive(bool inGameplay);
-void PortGyroSample(float dtSec);
+void PortGyroSample();
 bool PortGyroConsumeAimDelta(float fovDeg, bool invertX, bool invertY, float *outBetaRad, float *outAlphaRad);
 bool PortGyroConsumeTurretDelta(bool invertX, bool invertY, float *outYawRad, float *outPitchRad);
 void PortGyroSuspend();
@@ -120,8 +155,7 @@ bool PortGyroTakeBiasToStore(float bias[3]);
 enum {
     PORT_GYRO_CAPTURE_MAX_SECONDS = 150,
     PORT_GYRO_CAPTURE_MAX_LINES = 4500,
-    PORT_GYRO_CAPTURE_LINE_MS = 25,
-    PORT_GYRO_RING_SIZE = 32
+    PORT_GYRO_CAPTURE_LINE_MS = 25
 };
 
 // Log raw samples and filter output for a bounded time, whatever the aiming mode is.
@@ -132,8 +166,6 @@ void PortGyroCaptureStart(int seconds);
 // Write the capture summary and return the sensors to the state the setting asks for.
 void PortGyroCaptureStop();
 bool PortGyroCaptureActive();
-// Count ring entries written since the previous position; a negative position means none known.
-int PortGyroRingNewSamples(int previousIndex, int index);
 #endif
 
 #ifndef __3DS__
@@ -146,9 +178,10 @@ struct PortGyroHostBackend {
     bool accelEnableShouldFail;
     bool coeffShouldFail;
     float rawToDpsCoeff;
-    int hwGyroX;
-    int hwGyroY;
-    int hwGyroZ;
+    PortGyroRingHeader ring;
+    short ringEntries[PORT_GYRO_RING_SIZE][3];
+    // Header reads that catch the service halfway through a tick write.
+    int tornReads;
     int hwAccelX;
     int hwAccelY;
     int hwAccelZ;
