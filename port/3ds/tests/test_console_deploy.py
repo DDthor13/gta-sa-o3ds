@@ -3697,8 +3697,8 @@ class SwitchTests(DeployCase):
 
 class SwitchTableTests(unittest.TestCase):
     # Check switch table against source readers, test texture cache, and CA bundle.
-    OUTPUTS = {"Gallery", "User Tracks", "headless.log", "headless.prev.log", "measure.log", "colour.log", "colour.tmp",
-               "textures.cache", "textures.cache.tmp", "texcache.log", "cacert.pem"}
+    OUTPUTS = {"Gallery", "Shots", "User Tracks", "headless.log", "headless.prev.log", "measure.log", "colour.log",
+               "colour.tmp", "textures.cache", "textures.cache.tmp", "texcache.log", "cacert.pem"}
     # Switches whose reader is on a branch not yet merged here
     NOT_YET_IN_SOURCES = {}
 

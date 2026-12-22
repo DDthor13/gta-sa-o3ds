@@ -1230,6 +1230,21 @@ static void CheckPhoto()
     CHECK(Port3dsParseInputScript("0 photo 1 2\n", &script) == 1);
 }
 
+// Verify the screen dump command takes exactly one label that is safe in a file name.
+static void CheckShot()
+{
+    CHECK(Port3dsParseInputScript("0 shot hud\n10 SHOT night-5s\n20 shot a.b_c-123456789\n", &script) == 0);
+    CHECK(script.count == 3);
+    CHECK(script.steps[0].command == PORT3DS_SCRIPT_SHOT && strcmp(script.steps[0].label, "hud") == 0);
+    CHECK(script.steps[1].command == PORT3DS_SCRIPT_SHOT && strcmp(script.steps[1].label, "night-5s") == 0);
+    CHECK(script.steps[2].command == PORT3DS_SCRIPT_SHOT && strcmp(script.steps[2].label, "a.b_c-123456789") == 0);
+    CHECK(Port3dsParseInputScript("0 shot\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 shot one two\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 shot sixteen-chars-xx\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 shot a/b\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 shot a:b\n", &script) == 1);
+}
+
 // Verify the motion sensor capture command takes one duration from 1 to 150 seconds
 static void CheckGyroLog()
 {
@@ -1289,6 +1304,7 @@ int main()
     CheckOpaqueSortAndEarlyDepth();
     CheckBike();
     CheckPhoto();
+    CheckShot();
     CheckGyroLog();
     CheckSteer();
     CheckPace();

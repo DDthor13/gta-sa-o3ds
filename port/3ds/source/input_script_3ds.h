@@ -148,6 +148,8 @@ enum Port3dsScriptCommand
     PORT3DS_SCRIPT_FIRE_TEST,
     // gyrolog SECONDS: log raw motion sensor samples and aim filter output (1..150).
     PORT3DS_SCRIPT_GYRO_LOG,
+    // shot LABEL: write the presented top and bottom screens as picture files.
+    PORT3DS_SCRIPT_SHOT,
 };
 
 // Subcommands accepted by the firetest script command.
