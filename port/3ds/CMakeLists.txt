@@ -20,6 +20,8 @@ option(GTASA_3DS_COLL_CHECK "Run the full sphere test the triangle pre-test skip
 option(GTASA_3DS_COLL_AB "Run the old collision code on odd frames and compare" OFF)
 # Requires GTASA_3DS_UPDATE_STAGES to be enabled.
 option(GTASA_3DS_UPDATE_PARTS "Time the update stages in finer parts in test builds" OFF)
+# Requires GTASA_3DS_COUNTERS and GTASA_3DS_TEST_HARNESS to be enabled.
+option(GTASA_3DS_GARAGE_CHECK "Run the full garage test that the reach test skips" OFF)
 # Requires GTASA_3DS_COUNTERS to be enabled.
 option(GTASA_3DS_RENDER_STAGES "Time the render part of the frame per stage in test builds" ON)
 # Requires GTASA_3DS_RENDER_STAGES to be enabled.
@@ -81,6 +83,9 @@ if(GTASA_3DS_TEST_HARNESS)
 endif()
 if(GTASA_3DS_COUNTERS)
   target_compile_definitions(gtasa_3ds_flags INTERFACE GTASA_3DS_COUNTERS=1)
+  if(GTASA_3DS_GARAGE_CHECK AND GTASA_3DS_TEST_HARNESS)
+    target_compile_definitions(gtasa_3ds_flags INTERFACE GTASA_3DS_GARAGE_CHECK=1)
+  endif()
   if(GTASA_3DS_UPDATE_STAGES)
     target_compile_definitions(gtasa_3ds_flags INTERFACE GTASA_3DS_UPDATE_STAGES=1)
     if(GTASA_3DS_VIS_PARTS)

@@ -53,6 +53,9 @@
 #include "../Audio/PC/GameAudioEvents.h"
 #include "../Core/ModelIds.h"
 #include "replay.h"
+#ifdef PLATFORM_3DS
+#include "garage_reach_3ds.h"
+#endif
 
 // The numbers left bare in this file (#4452) are Android's literals too: FindSafeHouseIndexForGarageType's indices
 // (each hideout garage's place in the safe house list, in order), CarTypesCollected's slots, the drop shadow's full
@@ -84,6 +87,32 @@ Int32 CGarages::LastGaragePlayerWasIn;
 extern "C" CGarage *pOldToGarageWeAreIn;
 CGarage *pOldToGarageWeAreIn;
 CStoredCar CGarages::aCarsInSafeHouse[NUM_SAFEHOUSES][MAX_STORED_CARS_IN_SAFEHOUSE];
+
+#ifdef PLATFORM_3DS
+// Reach of the entity that the garages last asked about in this update.
+static PortGarageReach EntityReach;
+
+// Returns the entity's reach, measured again once the entity, its place or its collision differs.
+static const PortGarageReach &FindEntityReach(CEntity *pEntity, CCollisionData *pColData)
+{
+    const CMatrix &Matrix = pEntity->GetMatrix();
+    const float aRows[PORT_GARAGE_REACH_ROWS] = {Matrix.xx, Matrix.xy, Matrix.xz, Matrix.tx,
+                                                 Matrix.yx, Matrix.yy, Matrix.yz, Matrix.ty};
+
+    if (!PortGarageReachCurrent(EntityReach, pEntity, pColData, aRows))
+    {
+        PortGarageReachStart(&EntityReach, pEntity, pColData, aRows);
+        for (int32 ColSphere = 0; ColSphere < pColData->GetNoOfSpheres(); ColSphere++)
+        {
+            const CColSphere &Sphere = pColData->GetSphere(ColSphere);
+            const CVector Center = Matrix * Sphere.m_vecCentre;
+
+            PortGarageReachAdd(&EntityReach, Center.x, Center.y, Sphere.m_fRadius);
+        }
+    }
+    return EntityReach;
+}
+#endif
 
 void CGarages::Init()
 {
@@ -160,11 +189,36 @@ void CGarages::Update()
     pOldToGarageWeAreIn = TheCamera.pToGarageWeAreIn;
     TheCamera.pToGarageWeAreIn = NULL;
     TheCamera.pToGarageWeAreInForHackAvoidFirstPerson = NULL;
+#ifdef PLATFORM_3DS
+    PortGarageReachForget(&EntityReach);
+#endif
     for (Index = 0; Index < MAX_NUM_GARAGES; Index++)
     {
         if (aGarages[Index].Type != CGarage::GARAGE_NONE)
         {
+#ifdef PLATFORM_3DS
+            const UInt8 OldState = aGarages[Index].State;
+#ifdef GTASA_3DS_GARAGE_CHECK
+            // Ask every garage each margin in use, whatever its state asks itself.
+            if (FindPlayerPed())
+            {
+                aGarages[Index].IsPlayerOutsideGarage(0.0f);
+                aGarages[Index].IsPlayerOutsideGarage(HIDEOUT_PLAYER_OUTSIDE_MARGIN);
+                aGarages[Index].IsPlayerOutsideGarage(GARAGE_PLAYER_OUTSIDE_MARGIN);
+            }
+#endif
+#endif
             aGarages[Index].Update(Index);
+#ifdef PLATFORM_3DS
+            // A garage that changes state may have repaired, removed or created vehicles.
+            if (aGarages[Index].State != OldState)
+            {
+                PortGarageReachForget(&EntityReach);
+#ifdef GTASA_3DS_GARAGE_CHECK
+                PortGarageCheckState(aGarages[Index].Name, Index, OldState, aGarages[Index].State);
+#endif
+            }
+#endif
         }
     }
 
@@ -1574,13 +1628,30 @@ bool CGarage::IsEntityEntirelyOutside(CEntity *pEntity, float Margin)
 {
     if (pEntity->GetPosition().x > MinX - Margin && pEntity->GetPosition().x < MaxX + Margin &&
         pEntity->GetPosition().y > MinY - Margin && pEntity->GetPosition().y < MaxY + Margin)
+#ifdef GTASA_3DS_GARAGE_CHECK
+    {
+        PortGarageCheckCount(false, false);
         return false;
+    }
+#else
+        return false;
+#endif
 
     Int16 ColSphere;
     CColModel *pColModel = &pEntity->GetColModel();
     CCollisionData *pColData = pColModel->GetCollisionData();
     CVector Center;
 
+#ifdef PLATFORM_3DS
+    // No sphere can touch a garage that lies beyond the reach of them all.
+    const bool bBeyond = pColData && pColData->GetNoOfSpheres() > 0 &&
+                         PortGarageBeyondReach(FindEntityReach(pEntity, pColData), BaseX, BaseY, Delta1X, Delta1Y,
+                                               Delta1Length, Delta2X, Delta2Y, Delta2Length, Margin);
+#ifndef GTASA_3DS_GARAGE_CHECK
+    if (bBeyond)
+        return true;
+#endif
+#endif
     if (pColData)
     {
         for (ColSphere = 0; ColSphere < pColData->GetNoOfSpheres(); ColSphere++)
@@ -1588,9 +1659,19 @@ bool CGarage::IsEntityEntirelyOutside(CEntity *pEntity, float Margin)
             Center = pEntity->GetMatrix() * pColData->GetSphere(ColSphere).m_vecCentre;
 
             if (IsPointInsideGarage(Center, Margin + pColData->GetSphere(ColSphere).m_fRadius))
+#ifdef GTASA_3DS_GARAGE_CHECK
+            {
+                PortGarageCheckCount(bBeyond, false);
                 return false;
+            }
+#else
+                return false;
+#endif
         }
     }
+#ifdef GTASA_3DS_GARAGE_CHECK
+    PortGarageCheckCount(bBeyond, true);
+#endif
     return true;
 }
 
@@ -2142,6 +2223,10 @@ CVehicle *CStoredCar::RestoreCar()
 {
     CVehicle *pNewVehicle;
 
+#ifdef PLATFORM_3DS
+    // Loading a model can replace collision data at the same address.
+    PortGarageReachForget(&EntityReach);
+#endif
     CStreaming::RequestModel(ModelIndex, STRFLAG_FORCE_LOAD);
 
     for (int32 i = 0; i < NUM_VEHICLE_UPGRADES; i++)

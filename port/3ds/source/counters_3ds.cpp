@@ -14,6 +14,9 @@
 #include "diagnostics_3ds.h"
 #include "diagnostics_screen_3ds.h"
 #include "frame_tail_3ds.h"
+#ifdef GTASA_3DS_GARAGE_CHECK
+#include "garage_reach_3ds.h"
+#endif
 #include "fx_fill_3ds.h"
 #include "memory_3ds.h"
 #include "render_stage_3ds.h"
@@ -2112,6 +2115,9 @@ void Snap(const char *label)
 #ifdef GTASA_3DS_RENDER_STAGES
         WriteRenderLog(snapped, label);
 #endif
+#ifdef GTASA_3DS_GARAGE_CHECK
+        PortGarageCheckWrite(label);
+#endif
     }
     // Reset fill and class snap windows on full-interval markers.
     if (strcmp(label, "-") == 0) {
@@ -2990,6 +2996,34 @@ __attribute__((noinline)) int PortVisPartEnter(int stage, bool always)
     if (!always && !visSampled)
         return -1;
     return PortUpdateEnter(stage);
+}
+#endif
+
+#ifdef GTASA_3DS_GARAGE_CHECK
+static unsigned garageAsked, garageBeyond, garageInside, garageDiffer;
+
+void PortGarageCheckCount(bool beyond, bool outside)
+{
+    garageAsked++;
+    garageBeyond += beyond;
+    garageInside += !outside;
+    if (beyond && !outside)
+        garageDiffer++;
+}
+
+void PortGarageCheckState(const char *name, int index, int from, int to)
+{
+    char detail[48];
+    snprintf(detail, sizeof(detail), "%d %s %d to %d", index, name, from, to);
+    PortDiagReport("garage check state", detail);
+}
+
+void PortGarageCheckWrite(const char *label)
+{
+    char detail[128];
+    snprintf(detail, sizeof(detail), "label=%s compared=%u early=%u full=%u inside=%u different=%u", label, garageAsked,
+             garageBeyond, garageAsked - garageBeyond, garageInside, garageDiffer);
+    PortDiagReport("garage check snap", detail);
 }
 #endif
 

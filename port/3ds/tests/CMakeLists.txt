@@ -591,3 +591,9 @@ add_executable(stream_tuning_3ds_test stream_tuning_3ds.cpp)
 set_property(TARGET stream_tuning_3ds_test PROPERTY CXX_STANDARD 98)
 target_include_directories(stream_tuning_3ds_test PRIVATE ../include)
 add_test(NAME stream_tuning_3ds COMMAND stream_tuning_3ds_test)
+
+# Verify that the garages' early answer about a car never contradicts their full test
+add_executable(garage_reach_3ds_test garage_reach_3ds.cpp)
+set_property(TARGET garage_reach_3ds_test PROPERTY CXX_STANDARD 98)
+target_include_directories(garage_reach_3ds_test PRIVATE ../include)
+add_test(NAME garage_reach_3ds COMMAND garage_reach_3ds_test)
