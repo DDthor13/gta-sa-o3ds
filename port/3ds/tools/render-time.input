@@ -6,8 +6,9 @@
 # with the first leg of the Rhino run on the Las Venturas Strip, with promotion
 # on again: a Rhino under four stars drives north through two roadblocks.
 # Every snap writes the "counters render frame snap" line: the frame stages (begin,
-# vramtex, rtshadow, setup, skinq, tail, bottom), the promotion counts and the GX
-# queue waits by stage. No picture is taken: a picture is one long frame in "post".
+# vramtex, rtshadow, setup, skinq, tail, bottom), the promotion counts, the GX
+# queue waits by stage and the time the graphics queue stood empty between frames.
+# No picture is taken: a picture is one long frame in "post".
 # Use: emulator-run.py --until-control --hold 340 --hold-until 'clean exit'
 #      --input-script FILE, or a console run; then measure-compare.py on the
 #      measure.log with --columns 'render.*,counters_render_frame.*'

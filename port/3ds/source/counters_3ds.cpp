@@ -95,6 +95,8 @@ struct Totals {
     unsigned long long rest;
     unsigned long long cost[PORT_COSTS];
     unsigned long long gpuDrawUs;
+    // Ticks the graphics queue stayed empty before each frame's first command part.
+    unsigned long long gpuIdle;
     // GSP operation durations and frame counts from the performance log.
     unsigned gpuPartFrames;
     unsigned long long gpuPartUs[GPU_PARTS];
@@ -329,6 +331,12 @@ struct Sample {
 };
 
 Sample sample;
+// End tick of the last presented frame, or 0 once its queue tail was read.
+unsigned long long presentEnded;
+// Tick at which the last presented frame's graphics queue emptied, or 0.
+unsigned long long queueEmptied;
+// Lead ticks of the first command part of the frame being presented.
+unsigned long long presentLead;
 Totals screen;
 Totals logged;
 // Counters accumulated since the last diagnostic snap.
@@ -557,6 +565,7 @@ void Add(Totals &into, const Totals &from)
     for (int i = 0; i < PORT_COSTS; i++)
         into.cost[i] += from.cost[i];
     into.gpuDrawUs += from.gpuDrawUs;
+    into.gpuIdle += from.gpuIdle;
     into.gpuPartFrames += from.gpuPartFrames;
     for (int i = 0; i < GPU_PARTS; i++)
         into.gpuPartUs[i] += from.gpuPartUs[i];
@@ -1936,6 +1945,7 @@ void WriteRenderLog(const Totals &t, const char *label = NULL)
     // - vram: candidates and raster list walks per frame, rasters per walk.
     // - promoted, evicted and redraws count the whole window.
     // - wait: GX queue waits as us per frame and calls in the window.
+    // - gpuidle: us per frame from the last frame's queue emptying to the first part.
     // - A wait.stage entry is the part of that stage spent waiting.
     unsigned long long wait = 0;
     unsigned waits = 0;
@@ -1950,10 +1960,10 @@ void WriteRenderLog(const Totals &t, const char *label = NULL)
                          PerFrameUs(t, t.renderStage[i]));
     if (used > 0 && (size_t)used < sizeof(detail))
         used += snprintf(detail + used, sizeof(detail) - used,
-                         " vram=%lu/%lu/%lu promoted=%u evicted=%u redraws=%u wait=%lu/%u",
+                         " vram=%lu/%lu/%lu promoted=%u evicted=%u redraws=%u wait=%lu/%u gpuidle=%lu",
                          PerFrame(t, t.vramInspected), PerFrame(t, t.rasterWalks),
                          (unsigned long)(t.rasterWalks ? t.rasterNodes / t.rasterWalks : 0), t.vramPromoted,
-                         t.vramEvicted, t.bottomDraws, PerFrameUs(t, wait), waits);
+                         t.vramEvicted, t.bottomDraws, PerFrameUs(t, wait), waits, PerFrameUs(t, t.gpuIdle));
     for (int i = 0; i < PORT_RENDER_STAGES && used > 0 && (size_t)used < sizeof(detail); i++)
         if (t.renderWaits[i])
             used += snprintf(detail + used, sizeof(detail) - used, " wait.%s=%lu/%u", RENDER_STAGE_NAMES[i],
@@ -2191,6 +2201,11 @@ void PortCountersFrameBegin(unsigned long long start, unsigned long long synced,
     PortStartupWaited(PORT_STARTUP_WAIT_PRESENT, begun - start);
     if (gpuDrawMs > 0.0f)
         sample.totals.gpuDrawUs += (unsigned long long)(gpuDrawMs * 1000.0f);
+    // The last frame's queue ran for its measured tail after that frame ended.
+    queueEmptied = presentEnded && gpuDrawMs > 0.0f
+                       ? presentEnded + (unsigned long long)((double)gpuDrawMs * SYSCLOCK_ARM11 / 1000.0)
+                       : 0;
+    presentEnded = 0;
     GpuPartsFrame();
 }
 
@@ -2202,6 +2217,13 @@ void PortCountersFramePresent(unsigned long long ending, unsigned long long ende
         sample.totals.renderStage[sample.renderCurrent] += ending - sample.renderSince;
     }
     sample.open = false;
+    // Without an early part the frame end is the first submission.
+    unsigned long long firstPart = ending + latchWait - presentLead;
+    if (queueEmptied && firstPart > queueEmptied)
+        sample.totals.gpuIdle += firstPart - queueEmptied;
+    queueEmptied = 0;
+    presentLead = 0;
+    presentEnded = ended;
     sample.totals.end += ended - ending - latchWait;
     sample.totals.sync += latchWait;
     PortStartupWaited(PORT_STARTUP_WAIT_LATCH, latchWait);
@@ -2215,6 +2237,7 @@ void PortCountersParts(unsigned parts, unsigned long long lead)
 {
     sample.totals.parts += parts;
     sample.totals.partLead += lead;
+    presentLead = lead;
 }
 
 void PortCountersPartTail(unsigned points)
