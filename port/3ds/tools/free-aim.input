@@ -1,0 +1,30 @@
+# Test input script: the pistol free-aim crosshair over dark and bright backgrounds.
+# Use: emulator-run.py --until-control --hold 120 --hold-until "clean exit"
+#      --capture-on 'test input: snap: \S+ ' --input-script FILE
+# locktest arms the player and holds the aim button; a console turn releases the lock.
+# The released aim rests on a shaded porch, then a turn upwards puts it on the sky.
+# The crosshair is drawn around x 212, y 96 of the 400x240 picture.
+# Three seconds or more follow each snap, so a late capture still shows its own step.
+0      name aim
+10     time 12:00
+20     weather 1
+30     traffic 0
+40     top2d 0
+50     warp 2490 -1668 0 13
+2500   locktest 2
+8000   gyrorate 0 60 0     # a deliberate turn to the left releases the lock
+8600   gyrorate 0 0 0
+10000  snap day.dark
+13000  gyrorate -90 0 0    # upwards, onto the sky
+13500  gyrorate 0 0 0
+15000  snap day.sky
+18000  time 00:00
+20000  snap night.sky
+23000  time 12:00
+23500  top2d 1             # the same sky with the 2x antialiased top screen
+25500  snap aa.sky
+31500  top2d 2             # and with the 800x240 top screen
+33500  snap wide.sky
+36500  top2d 0
+37000  locktest clear
+37500  quit

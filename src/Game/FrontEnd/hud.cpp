@@ -44,6 +44,7 @@ int IsInRange10To15(int n) // real name unknown: named from what it does; nothin
 #include "../Renderer/font.h"
 #ifdef PLATFORM_3DS
 #include "bottom_ui_3ds.h"
+#include "crosshair_3ds.h"
 #include "render_hooks_3ds.h"
 #include "render_stage_3ds.h"
 #else
@@ -2543,6 +2544,11 @@ void CHud::DrawCrossHairs()
             float ch_pos_x = f3rdPersonAimX + ch_size_x * 0.5f - (SCALE_HUD_X(HUD_CROSSHAIR_SIZE)) * fScopeSizeMult;
             float ch_pos_y = f3rdPersonAimY + ch_size_y * 0.5f - (SCALE_HUD_Y(HUD_CROSSHAIR_SIZE)) * fScopeSizeMult;
 
+#ifdef PLATFORM_3DS
+            // The sprite's thin strokes fall between pixels at small sizes, so whole cells stand in.
+            if (!PortHudDrawCrosshair(f3rdPersonAimX, f3rdPersonAimY, ch_size_x * 0.5f, ch_size_y * 0.5f))
+            {
+#endif
             Sprites[HUD_STANDARD_CROSSHAIR].Draw(
                 CRect(ch_pos_x, ch_pos_y, ch_pos_x + ch_size_x * 0.5f, ch_pos_y + ch_size_y * 0.5f),
                 CRGBA(255, 255, 255, 255));
@@ -2555,6 +2561,9 @@ void CHud::DrawCrossHairs()
             Sprites[HUD_STANDARD_CROSSHAIR].Draw(CRect(ch_pos_x + ch_size_x, ch_pos_y + ch_size_y,
                                                        ch_pos_x + ch_size_x * 0.5f, ch_pos_y + ch_size_y * 0.5f),
                                                  CRGBA(255, 255, 255, 255));
+#ifdef PLATFORM_3DS
+            }
+#endif
         }
         else if (CTheScripts::bDrawCrossHair != SCRIPT_CROSSHAIR_CAMERA &&
                  (TheCamera.Cams[TheCamera.ActiveCam].Mode == CCam::MODE_M16_1STPERSON ||

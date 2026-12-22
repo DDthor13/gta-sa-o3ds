@@ -450,6 +450,12 @@ set_property(TARGET font_snap_3ds_test PROPERTY CXX_STANDARD 98)
 target_include_directories(font_snap_3ds_test PRIVATE ../include)
 add_test(NAME font_snap_3ds COMMAND font_snap_3ds_test)
 
+# Verify the free-aim crosshair cells form a closed ring with its marks
+add_executable(crosshair_3ds_test crosshair_3ds.cpp)
+set_property(TARGET crosshair_3ds_test PROPERTY CXX_STANDARD 98)
+target_include_directories(crosshair_3ds_test PRIVATE ../include)
+add_test(NAME crosshair_3ds COMMAND crosshair_3ds_test)
+
 # Verify 3-tier pixel-exact bitmap font atlas coverage, selection, and quad alignment
 add_executable(pixel_font_3ds_test pixel_font_3ds.cpp ../source/pixel_font_3ds.cpp)
 set_property(TARGET pixel_font_3ds_test PROPERTY CXX_STANDARD 98)

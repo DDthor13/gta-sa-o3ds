@@ -290,6 +290,7 @@ set(PLATFORM_GAME_SOURCES
   source/texcache_generate_3ds.cpp
   source/progress_screen_3ds.cpp
   source/bottom_ui_3ds.cpp
+  source/crosshair_3ds.cpp
   source/frontend_3ds.cpp
   source/pool_ui_3ds.cpp
   source/vehicle_pipe_3ds.cpp
