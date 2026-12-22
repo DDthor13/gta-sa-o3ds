@@ -430,6 +430,13 @@ void CGame::ShutDownForRestart()
 {
     D3DPoolsSetEnabled(0);
 
+#ifdef PLATFORM_3DS
+    // The pause menu can restart the game while a cutscene is still loaded.
+    // Deleting the cutscene uses the player, so it comes before the players are cleared.
+    if (CCutsceneMgr::IsCutsceneLoaded())
+        CCutsceneMgr::DeleteCutsceneData();
+#endif
+
     CVehicleRecording::ShutDown();
 
     CReplay::FinishPlayback();
