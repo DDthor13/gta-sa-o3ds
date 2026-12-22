@@ -276,6 +276,7 @@ set(PLATFORM_GAME_SOURCES
   source/render_3ds.cpp
   source/render_far_3ds.cpp
   source/render_textures_3ds.cpp
+  source/radar_tiles_3ds.cpp
   source/render_post_3ds.cpp
   source/render_rw_device_3ds.cpp
   source/pipeline_3ds.cpp
@@ -328,6 +329,7 @@ add_library(gtasa_platform OBJECT
   source/early_screen_3ds.cpp
   source/bottom_pickers_3ds.cpp
   source/bottom_ui_state_3ds.cpp
+  source/touch_sticks_3ds.cpp
   source/pool_touch_3ds.cpp
   source/cheat_keyboard_3ds.cpp
   source/audio_stats_3ds.cpp
@@ -345,6 +347,8 @@ add_library(gtasa_platform OBJECT
   source/vehicle_lod_3ds.cpp
   source/grass_reach_3ds.cpp
   source/pixel_font_3ds.cpp
+  source/radar_upscale_3ds.cpp
+  source/radar_roads_3ds.cpp
   source/view_aspect_3ds.cpp
   source/vfx_settings_3ds.cpp
   source/fx_fill_3ds.cpp

@@ -964,9 +964,9 @@ void DrawWeaponBlock(const PortBottomLayout &layout, CPlayerPed *ped)
 
     const CRGBA &prevCol = IsHitPressed(PORT_BOTTOM_HIT_WEAPON_PREV, prevRect) ? COL_TEXT_PRIMARY : COL_TEXT_MUTED;
     const CRGBA &nextCol = IsHitPressed(PORT_BOTTOM_HIT_WEAPON_NEXT, nextRect) ? COL_TEXT_PRIMARY : COL_TEXT_MUTED;
-    PrintAsciiFit(0.5f * (float)(prevRect.x0 + prevRect.x1), (float)(prevRect.y0 + 18), 0.32f, 0.60f,
+    PrintAsciiFit(0.5f * (float)(prevRect.x0 + prevRect.x1), 0.5f * (float)(prevRect.y0 + prevRect.y1) - 10.0f, 0.32f, 0.60f,
                   FO_FONT_STYLE_STANDARD, FO_CENTRE, true, 0, prevCol, "<", 24.0f);
-    PrintAsciiFit(0.5f * (float)(nextRect.x0 + nextRect.x1), (float)(nextRect.y0 + 18), 0.32f, 0.60f,
+    PrintAsciiFit(0.5f * (float)(nextRect.x0 + nextRect.x1), 0.5f * (float)(nextRect.y0 + nextRect.y1) - 10.0f, 0.32f, 0.60f,
                   FO_FONT_STYLE_STANDARD, FO_CENTRE, true, 0, nextCol, ">", 24.0f);
 
     const eWeaponType weaponType = ped->GetWeapon()->GetWeaponType();
@@ -1054,7 +1054,8 @@ void DrawHudElements(const PortBottomLayout &layout, CPlayerPed *ped)
         } else if (parole > starSlot && FLASH_EVERY_N_FRAME(4)) {
             starColor = COL_PAROLE;
         }
-        PrintAsciiFit((float)layout.starCenterX[i], (float)layout.starY, 0.36f, 0.70f, FO_FONT_STYLE_BANK, FO_CENTRE,
+        const int rowY = layout.starY + i / layout.starsPerRow * layout.starRowStep;
+        PrintAsciiFit((float)layout.starCenterX[i], (float)rowY, 0.36f, 0.70f, FO_FONT_STYLE_BANK, FO_CENTRE,
                       true, 1, starColor, starAscii, 20.0f);
     }
 }
@@ -1233,7 +1234,7 @@ PortBottomRect ComputeInteriorBadgeRect(const PortBottomLayout &layout)
     PortBottomRect r;
     r.x1 = layout.mapViewport.x1 - 6;
     r.x0 = r.x1 - badgeW;
-    r.y1 = (layout.view == PORT_BOTTOM_VIEW_FULL_MAP) ? 231 : (layout.mapViewport.y1 - 6);
+    r.y1 = layout.mapViewport.y1 - 6;
     r.y0 = r.y1 - badgeH;
     return r;
 }
@@ -1280,11 +1281,13 @@ void DrawSplitFooter(const PortBottomLayout &layout, bool inInterior)
     DrawRadioSlot(layout);
 }
 
+const int kMaxPolyPoints = 24;
+
 void DrawConvexPoly2D(const HorizonPt *pts, int count, const CRGBA &color)
 {
-    if (!pts || count < 3 || count > 8)
+    if (!pts || count < 3 || count > kMaxPolyPoints)
         return;
-    RwIm2DVertex verts[8];
+    RwIm2DVertex verts[kMaxPolyPoints];
     const float z = CSprite2d::NearScreenZ;
     const float rhw = CSprite2d::RecipNearClip;
     for (int i = 0; i < count; i++) {
@@ -1365,56 +1368,6 @@ void DrawThickLine2D(float x0, float y0, float x1, float y1, float halfWidth, co
     DrawConvexPoly2D(quad, 4, color);
 }
 
-bool GetAircraftTelemetryRects(PortBottomUiView view, PortBottomRect *outAlt, PortBottomRect *outHorizon)
-{
-    PortBottomRect alt;
-    PortBottomRect hor;
-    if (view == PORT_BOTTOM_VIEW_FULL_MAP) {
-        alt.x0 = 287;
-        alt.y0 = g_uiState.diagCompiled ? 74 : 40;
-        alt.x1 = 309;
-        alt.y1 = 218;
-        hor.x0 = 218;
-        hor.y0 = 165;
-        hor.x1 = 283;
-        hor.y1 = 229;
-    } else if (view == PORT_BOTTOM_VIEW_EXPANDED_MAP) {
-        alt.x0 = 287;
-        alt.y0 = g_uiState.diagCompiled ? 74 : 40;
-        alt.x1 = 309;
-        alt.y1 = 190;
-        hor.x0 = 218;
-        hor.y0 = 136;
-        hor.x1 = 283;
-        hor.y1 = 198;
-    } else if (view == PORT_BOTTOM_VIEW_GROVE_SPLIT) {
-        alt.x0 = 159;
-        alt.y0 = 44;
-        alt.x1 = 183;
-        alt.y1 = 192;
-        hor.x0 = 12;
-        hor.y0 = 142;
-        hor.x1 = 74;
-        hor.y1 = 198;
-    } else if (view == PORT_BOTTOM_VIEW_PANORAMA) {
-        alt.x0 = 290;
-        alt.y0 = 110;
-        alt.x1 = 312;
-        alt.y1 = 194;
-        hor.x0 = 12;
-        hor.y0 = 140;
-        hor.x1 = 76;
-        hor.y1 = 198;
-    } else {
-        return false;
-    }
-    if (outAlt)
-        *outAlt = alt;
-    if (outHorizon)
-        *outHorizon = hor;
-    return true;
-}
-
 void AppendAircraftTelemetryOverlays(const PortBottomLayout &layout, const AircraftTelemetry &telemetry,
                                      PortBottomRect *overlays, int *ioCount)
 {
@@ -1422,7 +1375,7 @@ void AppendAircraftTelemetryOverlays(const PortBottomLayout &layout, const Aircr
         return;
     PortBottomRect altRect;
     PortBottomRect horizonRect;
-    if (!GetAircraftTelemetryRects(layout.view, &altRect, &horizonRect))
+    if (!PortBottomGetAircraftCardRects(layout.view, &altRect, &horizonRect))
         return;
     // Register the wider horizon card before the tall altimeter so north clears both.
     if (telemetry.mode == PORT_AIRCRAFT_TELEMETRY_FULL && *ioCount < PORT_BOTTOM_MAX_MAP_OVERLAYS)
@@ -1636,7 +1589,7 @@ void DrawAircraftTelemetry(const PortBottomLayout &layout, const AircraftTelemet
         return;
     PortBottomRect altRect;
     PortBottomRect horizonRect;
-    if (!GetAircraftTelemetryRects(layout.view, &altRect, &horizonRect))
+    if (!PortBottomGetAircraftCardRects(layout.view, &altRect, &horizonRect))
         return;
     DrawAltimeterCard(altRect, telemetry);
     if (telemetry.mode == PORT_AIRCRAFT_TELEMETRY_FULL)
@@ -1887,13 +1840,6 @@ void DrawFullMapView(const PortBottomLayout &layout, CPlayerPed *ped)
     PortBottomRect overlays[PORT_BOTTOM_MAX_MAP_OVERLAYS];
     int overlayCount = 0;
     overlays[overlayCount++] = scrim;
-    overlays[overlayCount++] = layout.footerRect;
-    PortBottomRect diagRect;
-    if (PortBottomFindButtonRect(layout, PORT_BOTTOM_HIT_DIAG, &diagRect))
-        overlays[overlayCount++] = diagRect;
-    PortBottomRect pickerClearance;
-    if (PortBottomComputeMapPickerClearance(layout, &pickerClearance) && overlayCount < PORT_BOTTOM_MAX_MAP_OVERLAYS)
-        overlays[overlayCount++] = pickerClearance;
     if (inInterior && overlayCount < PORT_BOTTOM_MAX_MAP_OVERLAYS)
         overlays[overlayCount++] = ComputeInteriorBadgeRect(layout);
     AppendAircraftTelemetryOverlays(layout, telemetry, overlays, &overlayCount);
@@ -1938,10 +1884,12 @@ void DrawSplitOrPanoramaView(const PortBottomLayout &layout, CPlayerPed *ped)
     PortBottomSetMapOverlayClearance(0, NULL);
 
     DrawSolidRect(0, 28, PORT_BOTTOM_SCREEN_WIDTH, 29, COL_TRACK_DIVIDER);
-    if (layout.view == PORT_BOTTOM_VIEW_GROVE_SPLIT)
+    if (layout.view == PORT_BOTTOM_VIEW_GROVE_SPLIT) {
         DrawSolidRect(192, 28, 193, 208, COL_TRACK_DIVIDER);
-    else
-        DrawSolidRect(0, 96, PORT_BOTTOM_SCREEN_WIDTH, 97, COL_TRACK_DIVIDER);
+    } else {
+        DrawSolidRect(layout.mapViewport.x0 - 1, 28, layout.mapViewport.x0, 208, COL_TRACK_DIVIDER);
+        DrawSolidRect(layout.mapViewport.x1, 28, layout.mapViewport.x1 + 1, 208, COL_TRACK_DIVIDER);
+    }
     DrawSolidRect(0, 208, PORT_BOTTOM_SCREEN_WIDTH, 209, COL_TRACK_DIVIDER);
     DrawSolidRect(192, 209, 193, PORT_BOTTOM_SCREEN_HEIGHT, COL_TRACK_DIVIDER);
 
@@ -1953,6 +1901,63 @@ void DrawSplitOrPanoramaView(const PortBottomLayout &layout, CPlayerPed *ped)
     DrawSplitFooter(layout, inInterior);
 }
 
+void DrawDisc(float centerX, float centerY, float radius, const CRGBA &color)
+{
+    HorizonPt pts[kMaxPolyPoints];
+    for (int i = 0; i < kMaxPolyPoints; i++) {
+        const float angle = (float)i * (6.2831853f / (float)kMaxPolyPoints);
+        pts[i].x = centerX + radius * cosf(angle);
+        pts[i].y = centerY + radius * sinf(angle);
+    }
+    DrawConvexPoly2D(pts, kMaxPolyPoints, color);
+}
+
+void DrawTouchStick(PortTouchStick stick, const char *label)
+{
+    const bool held = PortBottomActiveTouchStick(g_uiState) == stick;
+    int dx = 0;
+    int dy = 0;
+    if (held)
+        PortTouchStickKnob(stick, g_uiState.lastX, g_uiState.lastY, &dx, &dy);
+
+    const float cx = (float)PortTouchStickCenterX(stick);
+    const float cy = (float)PORT_TOUCH_STICK_CENTER_Y;
+    const float base = (float)PORT_TOUCH_STICK_BASE_RADIUS;
+    const float knob = (float)PORT_TOUCH_STICK_KNOB_RADIUS;
+    DrawDisc(cx, cy, base, held ? COL_GOLD : COL_TRACK_DIVIDER);
+    DrawDisc(cx, cy, base - 2.0f, COL_MENU_CARD_BG);
+    DrawDisc(cx + (float)dx, cy + (float)dy, knob, held ? COL_GOLD : COL_TEXT_MUTED);
+    DrawDisc(cx + (float)dx, cy + (float)dy, knob - 2.0f, COL_PRESSED_FILL);
+    PrintAsciiFit(cx + (float)dx, cy + (float)dy - 7.0f, 0.32f, 0.60f, FO_FONT_STYLE_STANDARD, FO_CENTRE, true, 0,
+                  held ? COL_GOLD : COL_TEXT_PRIMARY, label, 2.0f * knob);
+}
+
+void DrawTouchSticksView(const PortBottomLayout &layout, CPlayerPed *ped)
+{
+    const bool inInterior = IsPlayerInInterior(ped);
+    AircraftTelemetry telemetry;
+    SampleAircraftTelemetry(ped, &telemetry);
+    PortBottomRect overlays[PORT_BOTTOM_MAX_MAP_OVERLAYS];
+    int overlayCount = 0;
+    if (inInterior)
+        overlays[overlayCount++] = ComputeInteriorBadgeRect(layout);
+    AppendAircraftTelemetryOverlays(layout, telemetry, overlays, &overlayCount);
+
+    PortBottomSetMapOverlayClearance(overlayCount, overlays);
+    DrawMapViewport(layout, 5.0f);
+    PortBottomSetMapOverlayClearance(0, NULL);
+
+    DrawSolidRect(0, PORT_TOUCH_STICK_TOP, PORT_BOTTOM_SCREEN_WIDTH, PORT_TOUCH_STICK_TOP + 1, COL_TRACK_DIVIDER);
+    DrawInteriorBadge(layout, inInterior);
+    DrawAircraftTelemetry(layout, telemetry);
+    DrawDistrictAndRange(layout, COL_TEXT_MUTED, 0, true);
+    DrawDiagButton(layout, false);
+    DrawHudElements(layout, ped);
+    DrawSplitFooter(layout, inInterior);
+    DrawTouchStick(PORT_TOUCH_STICK_LEFT, "L");
+    DrawTouchStick(PORT_TOUCH_STICK_RIGHT, "R");
+}
+
 void DrawExpandedMapView(const PortBottomLayout &layout, CPlayerPed *ped)
 {
     const bool inInterior = IsPlayerInInterior(ped);
@@ -1962,12 +1967,6 @@ void DrawExpandedMapView(const PortBottomLayout &layout, CPlayerPed *ped)
     PortBottomRect overlays[PORT_BOTTOM_MAX_MAP_OVERLAYS];
     int overlayCount = 0;
     overlays[overlayCount++] = rangeScrim;
-    PortBottomRect diagRect;
-    if (PortBottomFindButtonRect(layout, PORT_BOTTOM_HIT_DIAG, &diagRect))
-        overlays[overlayCount++] = diagRect;
-    PortBottomRect pickerClearance;
-    if (PortBottomComputeMapPickerClearance(layout, &pickerClearance) && overlayCount < PORT_BOTTOM_MAX_MAP_OVERLAYS)
-        overlays[overlayCount++] = pickerClearance;
     if (inInterior && overlayCount < PORT_BOTTOM_MAX_MAP_OVERLAYS)
         overlays[overlayCount++] = ComputeInteriorBadgeRect(layout);
     AppendAircraftTelemetryOverlays(layout, telemetry, overlays, &overlayCount);
@@ -1984,9 +1983,8 @@ void DrawExpandedMapView(const PortBottomLayout &layout, CPlayerPed *ped)
     DrawInteriorBadge(layout, inInterior);
     DrawAircraftTelemetry(layout, telemetry);
 
-    DrawSolidRect(layout.footerRect.x0, layout.footerRect.y0, layout.footerRect.x1, layout.footerRect.y1,
-                  COL_BG_WARM_BLACK);
-    DrawSolidRect(0, 208, PORT_BOTTOM_SCREEN_WIDTH, 209, COL_TRACK_DIVIDER);
+    DrawBorderedRect(layout.footerRect.x0, layout.footerRect.y0, layout.footerRect.x1, layout.footerRect.y1,
+                     COL_BG_WARM_BLACK, COL_TRACK_DIVIDER);
     const CRGBA &zoomCol = inInterior ? COL_TEXT_MUTED : COL_TEXT_PRIMARY;
     DrawUnboxedButton(layout, PORT_BOTTOM_HIT_ZOOM_OUT, "-", zoomCol, 0.32f, 0.60f, 0, false, false);
     DrawUnboxedButton(layout, PORT_BOTTOM_HIT_ZOOM_IN, "+", zoomCol, 0.32f, 0.60f, 0, false, false);
@@ -3159,6 +3157,20 @@ void PortBottomUiTouchCancel()
     PortBottomThrottleForceDirty(g_bottomThrottle);
 }
 
+void PortBottomUiMergeTouchSticks(int *ioLeftX, int *ioLeftY, int *ioRightX, int *ioRightY)
+{
+    EnsureInitialized();
+    const PortTouchStick stick = PortBottomActiveTouchStick(g_uiState);
+    if (stick == PORT_TOUCH_STICK_NONE)
+        return;
+    int x, y;
+    PortTouchStickVector(stick, g_uiState.lastX, g_uiState.lastY, &x, &y);
+    if (stick == PORT_TOUCH_STICK_LEFT)
+        PortTouchStickMerge(x, y, ioLeftX, ioLeftY);
+    else
+        PortTouchStickMerge(x, y, ioRightX, ioRightY);
+}
+
 void PortBottomUiRender()
 {
     EnsureInitialized();
@@ -3245,6 +3257,8 @@ void PortBottomUiRender()
         DrawSplitOrPanoramaView(layout, ped);
     } else if (view == PORT_BOTTOM_VIEW_EXPANDED_MAP && ped) {
         DrawExpandedMapView(layout, ped);
+    } else if (view == PORT_BOTTOM_VIEW_TOUCH_STICKS && ped) {
+        DrawTouchSticksView(layout, ped);
     } else if (view == PORT_BOTTOM_VIEW_POOL) {
         DrawPoolView();
     } else if (view != PORT_BOTTOM_VIEW_NONE) {

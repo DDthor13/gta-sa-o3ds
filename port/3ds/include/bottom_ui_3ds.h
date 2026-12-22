@@ -25,6 +25,8 @@ void PortBottomUiTouchDown(int x, int y);
 void PortBottomUiTouchMove(int x, int y);
 void PortBottomUiTouchUp(int x, int y);
 void PortBottomUiTouchCancel();
+// Merge the held on-screen stick into raw Circle Pad and C-Stick axes.
+void PortBottomUiMergeTouchSticks(int *ioLeftX, int *ioLeftY, int *ioRightX, int *ioRightY);
 
 void PortBottomUiRender();
 

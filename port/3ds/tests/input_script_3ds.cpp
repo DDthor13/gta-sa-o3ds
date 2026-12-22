@@ -1010,12 +1010,12 @@ static void CheckBottomScreenAndTopHud()
     CHECK(Port3dsParseInputScript("0 remap 2\n", &script) == 1);
 
     CHECK(Port3dsParseInputScript("0 bottom\n", &script) == 1);
-    CHECK(Port3dsParseInputScript("0 bottom 4\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 bottom 5\n", &script) == 1);
     CHECK(Port3dsParseInputScript("0 bottom -1\n", &script) == 1);
     CHECK(Port3dsParseInputScript("0 bottom bogus\n", &script) == 1);
     CHECK(Port3dsParseInputScript("0 bottom 0 1\n", &script) == 1);
     CHECK(Port3dsParseInputScript("0 vfx bottom\n", &script) == 1);
-    CHECK(Port3dsParseInputScript("0 vfx bottom 4\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 vfx bottom 5\n", &script) == 1);
     CHECK(Port3dsParseInputScript("0 tophud\n", &script) == 1);
     CHECK(Port3dsParseInputScript("0 tophud 3\n", &script) == 1);
     CHECK(Port3dsParseInputScript("0 tophud bogus\n", &script) == 1);
@@ -1165,6 +1165,23 @@ static void CheckEndMission()
     CHECK(script.steps[1].command == PORT3DS_SCRIPT_END_MISSION);
     CHECK(Port3dsParseInputScript("0 endmission 0\n", &script) == 1);
     CHECK(Port3dsParseInputScript("0 endmission now\n", &script) == 1);
+}
+
+// Verify the bottom map comparison switches and the touch stick layout name
+static void CheckMapRoads()
+{
+    CHECK(Port3dsParseInputScript("0 maproads 0\n10 MAPROADS 1\n", &script) == 0);
+    CHECK(script.count == 2);
+    CHECK(script.steps[0].command == PORT3DS_SCRIPT_MAP_ROADS && script.steps[0].args[0] == 0);
+    CHECK(script.steps[1].command == PORT3DS_SCRIPT_MAP_ROADS && script.steps[1].args[0] == 1);
+    CHECK(Port3dsParseInputScript("0 maproads\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 maproads 2\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 mapupscale 0\n10 MAPUPSCALE 1\n", &script) == 0);
+    CHECK(script.steps[1].command == PORT3DS_SCRIPT_MAP_UPSCALE && script.steps[1].args[0] == 1);
+    CHECK(Port3dsParseInputScript("0 mapupscale\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 mapupscale 2\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 bottom sticks\n10 bottom 4\n", &script) == 0);
+    CHECK(script.steps[0].args[0] == 4 && script.steps[1].args[0] == 4);
 }
 
 // Verify opaque_sort and early_depth render toggle commands accept 0 or 1 only
@@ -1550,12 +1567,13 @@ int main()
     CheckEnex();
     CheckEndMission();
     CheckOpaqueSortAndEarlyDepth();
+    CheckMapRoads();
+    CheckTouch();
     CheckBike();
     CheckPhoto();
     CheckShot();
     CheckGyroLog();
     CheckGyroRateAndLockTest();
-    CheckTouch();
     CheckStripCommands();
     CheckDrive();
     CheckAim();

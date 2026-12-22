@@ -12,7 +12,8 @@ set_property(TARGET input_3ds_test PROPERTY CXX_STANDARD 98)
 target_include_directories(input_3ds_test PRIVATE ../include)
 add_test(NAME input_3ds COMMAND input_3ds_test)
 
-add_executable(control_map_3ds_test control_map_3ds.cpp ../source/control_map_3ds.cpp ../source/input_3ds.cpp)
+add_executable(control_map_3ds_test control_map_3ds.cpp ../source/control_map_3ds.cpp ../source/input_3ds.cpp
+  ../source/touch_sticks_3ds.cpp)
 set_property(TARGET control_map_3ds_test PROPERTY CXX_STANDARD 98)
 target_include_directories(control_map_3ds_test PRIVATE ../include)
 add_test(NAME control_map_3ds COMMAND control_map_3ds_test)
@@ -457,14 +458,32 @@ target_include_directories(pixel_font_3ds_test PRIVATE ../include ../source)
 add_test(NAME pixel_font_3ds COMMAND pixel_font_3ds_test)
 
 # Verify bottom screen map and touch HUD layouts, coordinates, and pointer state
-add_executable(bottom_ui_3ds_test bottom_ui_3ds.cpp ../source/bottom_ui_state_3ds.cpp ../source/bottom_pickers_3ds.cpp)
+add_executable(bottom_ui_3ds_test bottom_ui_3ds.cpp ../source/bottom_ui_state_3ds.cpp ../source/bottom_pickers_3ds.cpp
+  ../source/touch_sticks_3ds.cpp)
 set_property(TARGET bottom_ui_3ds_test PROPERTY CXX_STANDARD 98)
 target_include_directories(bottom_ui_3ds_test PRIVATE ../include)
 add_test(NAME bottom_ui_3ds COMMAND bottom_ui_3ds_test)
 
+add_executable(touch_sticks_3ds_test touch_sticks_3ds.cpp ../source/touch_sticks_3ds.cpp)
+set_property(TARGET touch_sticks_3ds_test PROPERTY CXX_STANDARD 98)
+target_include_directories(touch_sticks_3ds_test PRIVATE ../include)
+add_test(NAME touch_sticks_3ds COMMAND touch_sticks_3ds_test)
+
+# Verify radar tile names, DXT1 decoding, 2x upscaling, and the tile budget
+add_executable(radar_upscale_3ds_test radar_upscale_3ds.cpp ../source/radar_upscale_3ds.cpp)
+set_property(TARGET radar_upscale_3ds_test PROPERTY CXX_STANDARD 98)
+target_include_directories(radar_upscale_3ds_test PRIVATE ../include ../source)
+add_test(NAME radar_upscale_3ds COMMAND radar_upscale_3ds_test)
+
+# Verify vector road projection, styling, clipping, and the segment cache
+add_executable(radar_roads_3ds_test radar_roads_3ds.cpp ../source/radar_roads_3ds.cpp)
+set_property(TARGET radar_roads_3ds_test PROPERTY CXX_STANDARD 98)
+target_include_directories(radar_roads_3ds_test PRIVATE ../include)
+add_test(NAME radar_roads_3ds COMMAND radar_roads_3ds_test)
+
 # Verify bottom screen quick weapon and radio picker grids, hit testing, and auto-dismiss rules
 add_executable(bottom_pickers_3ds_test bottom_pickers_3ds.cpp ../source/bottom_pickers_3ds.cpp
-  ../source/bottom_ui_state_3ds.cpp)
+  ../source/bottom_ui_state_3ds.cpp ../source/touch_sticks_3ds.cpp)
 set_property(TARGET bottom_pickers_3ds_test PROPERTY CXX_STANDARD 98)
 target_compile_definitions(bottom_pickers_3ds_test PRIVATE GTASA_3DS_HOST_TEST=1)
 target_include_directories(bottom_pickers_3ds_test PRIVATE ../include)
@@ -472,7 +491,7 @@ add_test(NAME bottom_pickers_3ds COMMAND bottom_pickers_3ds_test)
 
 # Verify pool game detection, touch layouts, cue-tip drive, cue stroke, and pad merging
 add_executable(pool_touch_3ds_test pool_touch_3ds.cpp ../source/pool_touch_3ds.cpp ../source/bottom_ui_state_3ds.cpp
-  ../source/bottom_pickers_3ds.cpp)
+  ../source/bottom_pickers_3ds.cpp ../source/touch_sticks_3ds.cpp)
 set_property(TARGET pool_touch_3ds_test PROPERTY CXX_STANDARD 98)
 target_include_directories(pool_touch_3ds_test PRIVATE ../include)
 add_test(NAME pool_touch_3ds COMMAND pool_touch_3ds_test)

@@ -274,8 +274,9 @@ void CheckBottomView()
     PortBottomStateInit(ui, false);
     ui.gameplayStarted = true;
     ui.inGameplayScene = true;
-    const int modes[] = {PORT_BOTTOM_MODE_FULL_MAP, PORT_BOTTOM_MODE_GROVE_SPLIT, PORT_BOTTOM_MODE_PANORAMA};
-    for (int i = 0; i < 3; i++) {
+    const int modes[] = {PORT_BOTTOM_MODE_FULL_MAP, PORT_BOTTOM_MODE_GROVE_SPLIT, PORT_BOTTOM_MODE_PANORAMA,
+                         PORT_BOTTOM_MODE_TOUCH_STICKS};
+    for (int i = 0; i < 4; i++) {
         PortBottomStateSetScreenMode(ui, modes[i]);
         const PortBottomUiView chosen = PortBottomResolveView(ui);
         ui.poolActive = true;
@@ -291,6 +292,17 @@ void CheckBottomView()
         ui.poolActive = false;
         CHECK(PortBottomResolveView(ui) == chosen);
     }
+    // A held touch stick stops driving once a pool game takes the screen.
+    PortBottomStateSetScreenMode(ui, PORT_BOTTOM_MODE_TOUCH_STICKS);
+    PortBottomTouchDown(ui, PORT_TOUCH_STICK_LEFT_CENTER_X, PORT_TOUCH_STICK_CENTER_Y - 30, 0.0f, 1.0f);
+    CHECK(PortBottomActiveTouchStick(ui) == PORT_TOUCH_STICK_LEFT);
+    ui.poolActive = true;
+    CHECK(PortBottomActiveTouchStick(ui) == PORT_TOUCH_STICK_NONE);
+    PortBottomTouchCancel(ui);
+    ui.poolActive = false;
+    PortBottomTouchDown(ui, PORT_TOUCH_STICK_RIGHT_CENTER_X, PORT_TOUCH_STICK_CENTER_Y, 0.0f, 1.0f);
+    CHECK(PortBottomActiveTouchStick(ui) == PORT_TOUCH_STICK_RIGHT);
+    PortBottomTouchCancel(ui);
     PortBottomStateSetScreenMode(ui, PORT_BOTTOM_MODE_OFF);
     ui.poolActive = true;
     CHECK(PortBottomResolveView(ui) == PORT_BOTTOM_VIEW_NONE);

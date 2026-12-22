@@ -896,6 +896,7 @@ int CapturePad(unsigned int padID)
     Port3dsInputState input = nativeInput;
     bool skipPress = false;
     PortTestHarnessApplyInput(&input, &skipPress);
+    PortBottomUiMergeTouchSticks(&input.circleX, &input.circleY, &input.cStickX, &input.cStickY);
     // Menus and input scripts always use the default layout, so neither depends on stored bindings.
     const bool defaultLayout = FrontEndMenuManager.m_field5c || PortTestHarnessDefaultLayout();
     const Port3dsControlMap &controlMap = defaultLayout ? Port3dsDefaultControlMap() : PortControlMap();

@@ -82,6 +82,7 @@ typedef struct
 #include "../IOP/cdstream/CdStream.h"
 #include "Main.h"
 #ifdef PLATFORM_3DS
+#include "../FrontEnd/Radar.h"
 #include "texcache_3ds.h"
 #include "geocache_3ds.h"
 #include "startup_3ds.h"
@@ -2566,6 +2567,10 @@ void CStreaming::LoadCdDirectory(const char *pDirName, int32 imgIndex)
 #ifdef PLATFORM_3DS
                 if (geoIsDff && index >= 0 && index < RESOURCE_ID_TXD)
                     PortGeoCacheRegisterModel(index, imgIndex, geoCurEntry, geoRawName, info.posn, info.size);
+#ifdef GTASA_3DS_TEST_HARNESS
+                if (!strnicmp(pDot + 1, "TXD", 3))
+                    CRadar::PortNoteMapTileSource(info.name, imgIndex, info.posn, info.size);
+#endif
                 // Redirect pre-converted TXDs to stream from the texture cache archive:
                 // - Reset prevModel so contiguous CD read chains do not cross archives.
                 // - Grow ms_streamingBufferSize if the converted native entry exceeds existing entries.

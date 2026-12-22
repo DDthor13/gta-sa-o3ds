@@ -10,6 +10,8 @@
 #include "font_snap_3ds.h"
 #include "gpu_release_3ds.h"
 #include "pixel_font_3ds.h"
+#include "radar_tiles_3ds.h"
+#include "radar_upscale_3ds.h"
 #include "raster_texels_3ds.h"
 #include "render_hooks_3ds.h"
 #include "stencil_shadow_3ds.h"
@@ -1145,6 +1147,8 @@ void ReleaseRaster(RasterData &data)
     data.vramUseHits = 0;
     data.vramLastUsedFrame = 0;
     data.vramNoPromote = false;
+    if (data.radarTile != RADAR_TILE_NONE)
+        ForgetRadarTile(&data);
     if (data.offscreenTarget) {
         QueueRenderTargetDelete(data.offscreenTarget, data.allocated ? data.texture.data : NULL, data.offscreenBytes);
         data.offscreenTarget = NULL;
@@ -1350,6 +1354,24 @@ bool CreateGpuTexture(RwRaster *raster, RasterData *data, RwUInt32 levels, bool 
     return true;
 }
 
+void ReplaceTextureStorage(RwRaster *raster, RasterData *data, const C3D_Tex &texture, size_t bytes)
+{
+    if (farVerify.listPending)
+        CollectFarList();
+    ForgetBoundRaster(mainContext, raster, data);
+    ReleaseTextureStorage(data->texture.data, data->gpuBytes);
+    data->texture = texture;
+    data->levels = (RwUInt32)texture.maxLevel + 1;
+    data->gpuBytes = bytes;
+    if (bytes > largestTexture)
+        largestTexture = bytes;
+    C3D_TexSetWrap(&data->texture, GPU_REPEAT, GPU_REPEAT);
+    C3D_TexSetFilter(&data->texture, GPU_LINEAR, GPU_LINEAR);
+    C3D_TexSetFilterMipmap(&data->texture, GPU_LINEAR);
+    C3D_TexSetLodBias(&data->texture, -0.5f);
+    SyncRasterTexCache(data);
+}
+
 // Untextured draws sample this white texture
 bool CreateWhiteTexture()
 {
@@ -1492,6 +1514,9 @@ RwBool NativeTextureRead(void *streamIn, void *textureOut, RwInt32)
         PortTexCacheNoteUnrefillable();
     RwUInt32 width = header.width;
     RwUInt32 height = header.height;
+    const bool radarTile = PortRadarUpscaleEnabled() && data && data->allocated && data->levels == 1 && data->texture.fmt == GPU_RGB565 &&
+                           header.d3dFormat == D3DFMT_DXT1 && width == PORT_RADAR_TILE_DIM &&
+                           height == PORT_RADAR_TILE_DIM && PortIsRadarTileName(header.name);
 
     for (RwUInt32 level = 0; level < levels; level++) {
         RwUInt32 size = 0;
@@ -1524,8 +1549,17 @@ RwBool NativeTextureRead(void *streamIn, void *textureOut, RwInt32)
                     return FALSE;
                 }
             }
-            if (header.d3dFormat == D3DFMT_DXT1 || header.d3dFormat == D3DFMT_DXT3 ||
-                header.d3dFormat == D3DFMT_DXT5) {
+            if (radarTile && size >= PORT_RADAR_TILE_DXT1_BYTES) {
+                unsigned long long start = PortCountersNow();
+                PortRadarDecodeDxt1(pixels, (uint16_t *)data->texture.data);
+                PortCountersAdd(PORT_COST_TEXTURE, start);
+                FlushForGpu(data->texture.data, data->gpuBytes);
+                TextureContentsChanged(mainContext, data);
+                // Keep the source in linear memory, where the upscaler copies it.
+                data->vramNoPromote = true;
+                data->radarTile = RADAR_TILE_DECODED;
+            } else if (header.d3dFormat == D3DFMT_DXT1 || header.d3dFormat == D3DFMT_DXT3 ||
+                       header.d3dFormat == D3DFMT_DXT5) {
                 UploadDXT(mainContext, data, dstLevel, pixels, width, height, header.d3dFormat);
             } else if (header.d3dFormat == D3DFMT_A8R8G8B8 || header.d3dFormat == D3DFMT_X8R8G8B8) {
                 if (size < width * height * 4) {
@@ -1884,21 +1918,9 @@ void Port3dsGenerateMipmaps(RwRaster *raster)
             free(bufB);
             return;
         }
-        if (farVerify.listPending)
-            CollectFarList();
-        ForgetBoundRaster(mainContext, raster, data);
-        ReleaseTextureStorage(data->texture.data, data->gpuBytes);
-        data->texture = newTex;
-        data->levels = (RwUInt32)maxLevel + 1;
-        data->gpuBytes = newBytes;
-        if (newBytes > largestTexture)
-            largestTexture = newBytes;
         gpuTextureBytes += newBytes;
         PortMemoryTextureAlloc(newBytes, false);
-        C3D_TexSetWrap(&data->texture, GPU_REPEAT, GPU_REPEAT);
-        C3D_TexSetFilter(&data->texture, GPU_LINEAR, GPU_LINEAR);
-        C3D_TexSetFilterMipmap(&data->texture, GPU_LINEAR);
-        SyncRasterTexCache(data);
+        ReplaceTextureStorage(raster, data, newTex, newBytes);
         reallocated = true;
     }
     if (reallocated)

@@ -67,6 +67,7 @@
 #include "Effects/fxManager.h"
 #include "Effects/fxSystem.h"
 #include "FrontEnd/Frontend.h"
+#include "FrontEnd/Radar.h"
 #include "FrontEnd/hud.h"
 #include "ModelInfo/VehicleModelInfo.h"
 #include "Peds/CivilianPed.h"
@@ -3134,6 +3135,20 @@ void TestInputCommandUpdate()
             break;
         case PORT3DS_SCRIPT_LOCK_TEST:
             TestInputLockTest(ped, step.args[0]);
+            break;
+        case PORT3DS_SCRIPT_MAP_ROADS: {
+            int32 links, dropped;
+            CRadar::PortSetMapRoads(step.args[0] != 0);
+            CRadar::PortGetMapRoadLinks(&links, &dropped);
+            snprintf(detail, sizeof(detail), "maproads %d links=%d dropped=%d", step.args[0], (int)links,
+                     (int)dropped);
+            PortDiagEvent("test input", detail);
+            break;
+        }
+        case PORT3DS_SCRIPT_MAP_UPSCALE:
+            CRadar::PortSetMapUpscale(step.args[0] != 0);
+            snprintf(detail, sizeof(detail), "mapupscale %d", step.args[0]);
+            PortDiagEvent("test input", detail);
             break;
         case PORT3DS_SCRIPT_OPAQUE_SORT: {
             bool enabled = step.args[0] != 0;

@@ -14,6 +14,7 @@
 #include "gamma_3ds.h"
 #include "gpu_release_3ds.h"
 #include "gyro_3ds.h"
+#include "radar_tiles_3ds.h"
 #include "render_stage_3ds.h"
 #include "screen_grab_3ds.h"
 #include "skin_3ds.h"
@@ -730,6 +731,7 @@ void ShutdownGraphics()
     PortGyroShutdown();
     PortSuspendShutdown();
     PortSkinShutdown();
+    PortRadarTilesShutdown();
     // Detach and free bottom render target before closing citro3d
     if (bottomOutputActive) {
         C3D_RenderTargetSetOutput(NULL, GFX_BOTTOM, GFX_LEFT, 0);

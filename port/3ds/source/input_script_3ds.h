@@ -124,7 +124,7 @@ enum Port3dsScriptCommand
     PORT3DS_SCRIPT_TEX_REFUSE_WARP,
     // stereo 0|1 [SLIDER]: override stereoscopic 3D enable and optional 0..100 slider.
     PORT3DS_SCRIPT_STEREO,
-    // bottom <0|1|2|3|full|split|panorama|off> / vfx bottom <...>: select bottom-screen layout.
+    // bottom <0-4|full|split|panorama|off|sticks> / vfx bottom <...>: select bottom-screen layout.
     PORT3DS_SCRIPT_BOTTOM_SCREEN,
     // tophud <0|1|2|auto|full|minimal> / vfx tophud <...>: select top HUD declutter mode.
     PORT3DS_SCRIPT_TOP_HUD,
@@ -183,6 +183,10 @@ enum Port3dsScriptCommand
     // - the number is the lock release setting used with gyro aiming on
     // - holds the aim button from two seconds later until it is cleared or started again
     PORT3DS_SCRIPT_LOCK_TEST,
+    // maproads 0|1: toggle the bottom map's vector road overlay.
+    PORT3DS_SCRIPT_MAP_ROADS,
+    // mapupscale 0|1: toggle 2x upscaled map tiles and reload the resident tiles.
+    PORT3DS_SCRIPT_MAP_UPSCALE,
 };
 
 // Cars that the carfires command can hold.

@@ -1,0 +1,28 @@
+# Test input script: compare the bottom-screen map variants in two dense districts.
+# Use: emulator-run.py --until-control --hold 150 --hold-until 'clean exit'
+#      --capture-on 'test input: snap: \S+ ' --input-script FILE
+# Each place shows the default map, upscaled tiles, then upscaled tiles
+# with vector roads; switching back restores the default map and memory.
+0 name mapcmp
+100   time 10:00
+150   weather 0
+200   density 0 0
+250   tophud auto
+300   bottom full
+400   warp 2495 -1668 90
+6000  snap grove-default
+8000  mapupscale 1
+14000 snap grove-tiles
+16000 maproads 1
+17000 snap grove-roads
+19000 maproads 0
+19100 mapupscale 0
+23000 snap grove-back
+25000 warp 1480 -1740 0
+31000 snap dtown-default
+33000 mapupscale 1
+39000 snap dtown-tiles
+41000 maproads 1
+42000 snap dtown-roads
+43500 maproads 1       # logs the collected and dropped road links
+44000 quit

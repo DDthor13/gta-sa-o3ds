@@ -1,5 +1,6 @@
 #include "../source/input_3ds.h"
 #include "control_map_3ds.h"
+#include "touch_sticks_3ds.h"
 #include "special_stick_3ds.h"
 
 #include <stdio.h>
@@ -396,8 +397,43 @@ static void CheckCapture()
     CHECK(Port3dsCaptureTake(&capture) == PORT3DS_CAPTURE_CANCELLED);
 }
 
+// Route a fully pushed touch stick with no physical stick deflected.
+static Port3dsMappedState RouteTouch(const Port3dsControlMap &map, PortTouchStick stick, int dx, int dy)
+{
+    int raw[4] = {0, 0, 0, 0};
+    int x, y;
+    PortTouchStickVector(stick, PortTouchStickCenterX(stick) + dx, PORT_TOUCH_STICK_CENTER_Y + dy, &x, &y);
+    const int first = stick == PORT_TOUCH_STICK_LEFT ? 0 : 2;
+    PortTouchStickMerge(x, y, &raw[first], &raw[first + 1]);
+    const Port3dsStickConfig config = Config(100, 10, PORT_3DS_STICK_CURVE_LINEAR);
+    return Route(map, raw[0], raw[1], raw[2], raw[3], config, config);
+}
+
+static void CheckTouchStickRouting()
+{
+    Port3dsControlMap map = Port3dsDefaultControlMap();
+    Port3dsMappedState left = RouteTouch(map, PORT_TOUCH_STICK_LEFT, PORT_TOUCH_STICK_TRAVEL, 0);
+    Port3dsMappedState right = RouteTouch(map, PORT_TOUCH_STICK_RIGHT, PORT_TOUCH_STICK_TRAVEL, 0);
+    CHECK(left.leftX > 0 && left.rightX == 0);
+    CHECK(right.rightX > 0 && right.leftX == 0);
+
+    // Swapped sticks give the left touch stick the camera and the right one movement.
+    Port3dsSetStickPreset(&map, PORT3DS_STICKS_SWAPPED);
+    left = RouteTouch(map, PORT_TOUCH_STICK_LEFT, PORT_TOUCH_STICK_TRAVEL, 0);
+    right = RouteTouch(map, PORT_TOUCH_STICK_RIGHT, PORT_TOUCH_STICK_TRAVEL, 0);
+    CHECK(left.rightX > 0 && left.leftX == 0);
+    CHECK(right.leftX > 0 && right.rightX == 0);
+
+    // Inversion follows the game axis, whichever stick drives it.
+    const int cameraUp = RouteTouch(map, PORT_TOUCH_STICK_LEFT, 0, -PORT_TOUCH_STICK_TRAVEL).rightY;
+    map.inverted[PORT3DS_AXIS_CAMERA_Y] = 1;
+    CHECK(cameraUp != 0);
+    CHECK(RouteTouch(map, PORT_TOUCH_STICK_LEFT, 0, -PORT_TOUCH_STICK_TRAVEL).rightY == -cameraUp);
+}
+
 int main()
 {
+    CheckTouchStickRouting();
     CheckDefaults();
     CheckSwap();
     CheckStartAndDiagnostics();
