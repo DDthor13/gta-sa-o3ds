@@ -54,6 +54,12 @@
 39500  R+START          # r1=0: held, but nothing in the menu
 39650  R
 41000  -                # r1=255: aiming goes on without a new press
+42000  START
+42150  -
+44500  R                # aim pressed in the menu, which does nothing with it
+44800  R+START
+44950  R
+46300  -                # r1=255: taken up before play returned
 47000  snap aim
 48000  ZR               # one press changes the weapon once
 48500  ZR+START

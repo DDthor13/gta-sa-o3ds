@@ -204,6 +204,13 @@ static unsigned FunctionOf(const Port3dsControlMap &map, int input)
     return 0;
 }
 
+static bool UsedByMenus(int input)
+{
+    return input != PORT3DS_MAP_L && input != PORT3DS_MAP_R && input != PORT3DS_MAP_SELECT &&
+           input != PORT3DS_MAP_SELECT_L && input != PORT3DS_MAP_SELECT_R && input != PORT3DS_MAP_SELECT_UP &&
+           input != PORT3DS_MAP_SELECT_DOWN;
+}
+
 static void CheckMenuSides(const Port3dsControlMap &map)
 {
     for (int i = 0; i < PORT3DS_MAP_INPUTS; i++) {
@@ -228,13 +235,14 @@ static void CheckMenuSides(const Port3dsControlMap &map)
         CHECK(Frame(map, true, &remap, input) == input);
         CHECK(Frame(map, true, &remap, input) == input);
 
-        // In play it waits for its release.
-        CHECK(Frame(map, false, &remap, input) == 0);
+        // In play it waits for its release, unless no menu uses the button.
+        const unsigned passed = UsedByMenus(i) ? 0 : function;
+        CHECK(Frame(map, false, &remap, input) == passed);
         CHECK(remap.resumed == 0);
-        CHECK(Frame(map, false, &remap, input) == 0);
+        CHECK(Frame(map, false, &remap, input) == passed);
         // A menu opened and closed meanwhile does not bring it back.
         CHECK(Frame(map, true, &remap, input) == 0);
-        CHECK(Frame(map, false, &remap, input) == 0);
+        CHECK(Frame(map, false, &remap, input) == passed);
         CHECK(Frame(map, false, &remap, 0) == 0);
         CHECK(Frame(map, false, &remap, input) == function);
 
@@ -250,7 +258,8 @@ static void CheckMenuSides(const Port3dsControlMap &map)
     CHECK(Frame(map, false, &remap, a) == FunctionOf(map, PORT3DS_MAP_A));
     CHECK(Frame(map, true, &remap, a) == 0);
     CHECK(Frame(map, true, &remap, a | b | r) == (b | r));
-    CHECK(Frame(map, false, &remap, a | b | r) == FunctionOf(map, PORT3DS_MAP_A));
+    CHECK(Frame(map, false, &remap, a | b | r) ==
+          (FunctionOf(map, PORT3DS_MAP_A) | FunctionOf(map, PORT3DS_MAP_R)));
     CHECK(remap.resumed == a);
 
     // Start opens and closes the menu, so it always passes.

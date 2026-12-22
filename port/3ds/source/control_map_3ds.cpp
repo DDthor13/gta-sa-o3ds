@@ -11,6 +11,10 @@ const unsigned char BUTTON_DOWN = 0x80;
 // Virtual joypad button 12 is Start, which always pauses.
 const int START_SLOT = 11;
 const int CHORD_INPUTS = PORT3DS_MAP_SELECT_UP;
+// Inputs that some menu page reads; L, R, Select and its chords do nothing there.
+const unsigned MENU_INPUTS = 1u << PORT3DS_MAP_A | 1u << PORT3DS_MAP_B | 1u << PORT3DS_MAP_X | 1u << PORT3DS_MAP_Y |
+                             1u << PORT3DS_MAP_ZL | 1u << PORT3DS_MAP_ZR | 1u << PORT3DS_MAP_DPAD_UP |
+                             1u << PORT3DS_MAP_DPAD_RIGHT | 1u << PORT3DS_MAP_DPAD_DOWN | 1u << PORT3DS_MAP_DPAD_LEFT;
 
 const Port3dsControlMap defaultMap = {
     {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16},
@@ -274,7 +278,7 @@ void Port3dsRemapButtons(const Port3dsControlMap &map, bool inMenu, Port3dsRemap
     if (inMenu && !remap->inMenu)
         remap->carried = held;
     else if (inMenu)
-        remap->menuPressed |= pressed;
+        remap->menuPressed |= pressed & MENU_INPUTS;
     remap->carried &= held;
     remap->menuPressed &= held;
 

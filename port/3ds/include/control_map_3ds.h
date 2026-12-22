@@ -125,7 +125,7 @@ struct Port3dsRemapState
     unsigned held;
     // Down since before the menu opened: nothing in the menu, working again in play.
     unsigned carried;
-    // Pressed in the menu: held back in play.
+    // Pressed in the menu on a button that menus use: held back in play.
     unsigned menuPressed;
     // Does nothing on either side until the button is released.
     unsigned suppressed;
