@@ -38,19 +38,28 @@ const int DRIVE_TURN_STICK = 104;
 // Driven steering starts outside the Circle Pad deadzone and grows faster.
 const int DRIVE_STEER_MIN = 40;
 const int DRIVE_STEER_IDLE = 4;
-// Cannon aiming deadband and full-deflection error in degrees.
-const float AIM_DEADBAND = 0.4f;
-const float AIM_FULL_DEGREES = 20.0f;
-// Bias growth per second of error, its bound, and the error above which it resets.
-const float AIM_BIAS_RATE = 2.0f;
-const float AIM_BIAS_MAX = 20.0f;
-const float AIM_BIAS_RESET = 30.0f;
-// Smallest useful deflection, just outside the largest C-Stick deadzone.
-const float AIM_STICK_MIN = 70.0f;
+// Turn rate wanted per degree of error close to the target, and the share of the easing planned on.
+const float AIM_RATE_GAIN = 4.0f;
+const float AIM_EASE_SHARE = 0.8f;
+// Trim growth per second of rate error, and its bound in degrees per second.
+const float AIM_TRIM_RATE = 4.0f;
+const float AIM_TRIM_MAX = 60.0f;
+// Car camera turn rates in degrees per second at full C-Stick, sideways, up and down.
+const float AIM_STICK_YAW = 138.0f;
+const float AIM_STICK_UP = 41.0f;
+const float AIM_STICK_DOWN = 83.0f;
+// Swing of the car camera per degree off and metre per second across its view, and its bound.
+const float AIM_SWING_GAIN = 0.075f;
+const float AIM_SWING_MAX = 143.0f;
+// Smallest share of the full stick axis worth pressing.
+const float AIM_STICK_IDLE = 0.03f;
 // Target body radius in metres and alignment tolerance bounds in degrees.
 const float AIM_TARGET_RADIUS = 1.5f;
 const float AIM_TOLERANCE_MIN = 1.5f;
 const float AIM_TOLERANCE_MAX = 8.0f;
+// First and last surface numbers of the game's table for ground beside a carriageway:
+// - pavement and concrete, natural ground, generated scenery ground, park grass
+const int groundOffRoad[][2] = {{4, 7}, {9, 41}, {74, 157}, {160, 160}};
 // Scale bounds in thousandths and blended fill screen limit.
 const long SCALE_MIN = 300;
 const long SCALE_MAX = 1000;
@@ -137,6 +146,7 @@ const CommandName commandNames[] = {
     {"camfrom", PORT3DS_SCRIPT_CAM_FROM}, {"camlook", PORT3DS_SCRIPT_CAM_LOOK},
     {"campath", PORT3DS_SCRIPT_CAM_PATH}, {"camtrack", PORT3DS_SCRIPT_CAM_TRACK},
     {"camorbit", PORT3DS_SCRIPT_CAM_ORBIT}, {"camoff", PORT3DS_SCRIPT_CAM_OFF},
+    {"halt", PORT3DS_SCRIPT_HALT},
 };
 
 struct ButtonName
@@ -828,6 +838,10 @@ bool ParseCommand(int command, char **fields, int count, Port3dsScriptStep *step
             return false;
         value[0] = count == 1;
         break;
+    case PORT3DS_SCRIPT_HALT:
+        if (count != 0)
+            return false;
+        break;
     }
     step->command = command;
     for (int i = 0; i < 5; i++)
@@ -836,6 +850,17 @@ bool ParseCommand(int command, char **fields, int count, Port3dsScriptStep *step
 }
 
 // Angle wrapped to -180..180
+// Move small steering outside the Circle Pad deadzone and steepen the rest.
+void SharpenSteering(Port3dsInputState *input)
+{
+    int steer = abs(input->circleX);
+    if (steer <= DRIVE_STEER_IDLE)
+        return;
+    steer = DRIVE_STEER_MIN + steer * 9 / 8;
+    steer = steer > STICK_MAX ? (int)STICK_MAX : steer;
+    input->circleX = input->circleX < 0 ? -steer : steer;
+}
+
 float Wrap(float degrees)
 {
     while (degrees > 180.0f)
@@ -1061,16 +1086,26 @@ void Port3dsInputScriptDrive(float speed, float limit, bool stalled, Port3dsInpu
     }
     if (abs(input->circleX) > DRIVE_TURN_STICK && limit > PORT3DS_SCRIPT_DRIVE_TURN_SPEED)
         limit = PORT3DS_SCRIPT_DRIVE_TURN_SPEED;
-    int steer = abs(input->circleX);
-    if (steer > DRIVE_STEER_IDLE) {
-        steer = DRIVE_STEER_MIN + steer * 9 / 8;
-        steer = steer > STICK_MAX ? (int)STICK_MAX : steer;
-        input->circleX = input->circleX < 0 ? -steer : steer;
-    }
+    SharpenSteering(input);
     if (speed < limit)
         input->buttons |= PORT3DS_BUTTON_A;
     else if (speed > limit + PORT3DS_SCRIPT_DRIVE_BRAKE_MARGIN)
         input->buttons |= PORT3DS_BUTTON_X;
+}
+
+void Port3dsInputScriptHalt(float speed, Port3dsInputState *input)
+{
+    input->buttons &= ~(PORT3DS_BUTTON_A | PORT3DS_BUTTON_X | PORT3DS_BUTTON_R);
+    // Brake and throttle each stop the opposite motion and would drive on from a stand.
+    if (fabsf(speed) <= PORT3DS_SCRIPT_HALT_SPEED) {
+        input->buttons |= PORT3DS_BUTTON_R;
+        input->circleX = 0;
+        return;
+    }
+    input->buttons |= speed > 0.0f ? PORT3DS_BUTTON_X : PORT3DS_BUTTON_A;
+    if (speed < 0.0f)
+        input->circleX = -input->circleX;
+    SharpenSteering(input);
 }
 
 void Port3dsInputScriptFollow(Port3dsScriptStep *step, float startX, float startY, float x, float y, float offset)
@@ -1133,27 +1168,67 @@ int Port3dsAimSelect(const Port3dsAimSolution *solutions, int count, int current
     return best;
 }
 
-void Port3dsAimStick(float yawError, float elevationError, int *stickX, int *stickY)
+bool Port3dsAimFollows(const Port3dsAimSolution &solution, bool driving, bool current)
 {
-    *stickX = *stickY = 0;
-    yawError = Wrap(yawError);
-    float error = sqrtf(yawError * yawError + elevationError * elevationError);
-    if (error < AIM_DEADBAND)
-        return;
-    float share = error < AIM_FULL_DEGREES ? error / AIM_FULL_DEGREES : 1.0f;
-    float stick = AIM_STICK_MIN + (STICK_MAX - AIM_STICK_MIN) * share;
-    // Positive yaw lies to the left, against the stick's right
-    *stickX = (int)floorf(-yawError / error * stick + 0.5f);
-    *stickY = (int)floorf(elevationError / error * stick + 0.5f);
+    float keep = current ? PORT3DS_AIM_KEEP_DEGREES : 0.0f;
+    if (cosf(solution.elevation / DEGREES) * solution.distance > PORT3DS_AIM_FOLLOW_RANGE ||
+        solution.elevation > PORT3DS_AIM_FOLLOW_ELEVATION + keep)
+        return false;
+    return !driving || fabsf(solution.yaw) <= PORT3DS_AIM_DRIVING_YAW + keep;
 }
 
-float Port3dsAimBias(float bias, float error, float seconds)
+float Port3dsAimRate(float rate, float error, float limit, float ease, float seconds)
 {
     error = Wrap(error);
-    if (fabsf(error) > AIM_BIAS_RESET)
+    float size = fabsf(error);
+    float wanted = sqrtf(2.0f * ease * AIM_EASE_SHARE * size);
+    wanted = wanted > size * AIM_RATE_GAIN ? size * AIM_RATE_GAIN : wanted;
+    wanted = wanted > limit ? limit : wanted;
+    wanted = error < 0.0f ? -wanted : wanted;
+    float step = ease * seconds;
+    return wanted > rate + step ? rate + step : wanted < rate - step ? rate - step : wanted;
+}
+
+float Port3dsAimSwing(float speed, float offDegrees, float distance)
+{
+    // The camera stops falling in behind a nearly standing vehicle.
+    if (speed < 1.0f || distance < 1.0f)
         return 0.0f;
-    bias += error * AIM_BIAS_RATE * seconds;
-    return bias > AIM_BIAS_MAX ? AIM_BIAS_MAX : bias < -AIM_BIAS_MAX ? -AIM_BIAS_MAX : bias;
+    float off = Wrap(offDegrees);
+    float across = speed * fabsf(sinf(off / DEGREES));
+    float swing = across * AIM_SWING_GAIN * fabsf(off);
+    swing = swing > AIM_SWING_MAX ? AIM_SWING_MAX : swing;
+    // Its place also trails the vehicle, which turns the view by the motion across it.
+    swing += across / distance * DEGREES;
+    return off < 0.0f ? -swing : swing;
+}
+
+float Port3dsAimTrim(float trim, float rateError, float seconds)
+{
+    trim += rateError * AIM_TRIM_RATE * seconds;
+    return trim > AIM_TRIM_MAX ? AIM_TRIM_MAX : trim < -AIM_TRIM_MAX ? -AIM_TRIM_MAX : trim;
+}
+
+void Port3dsAimStick(float yawRate, float elevationRate, const Port3dsStickConfig &config, int *stickX, int *stickY)
+{
+    *stickX = *stickY = 0;
+    // The camera turns with the square of the stick axis.
+    float yaw = sqrtf(fabsf(yawRate) / AIM_STICK_YAW);
+    float elevation = sqrtf(fabsf(elevationRate) / (elevationRate > 0.0f ? AIM_STICK_UP : AIM_STICK_DOWN));
+    float axis = sqrtf(yaw * yaw + elevation * elevation);
+    if (axis < AIM_STICK_IDLE)
+        return;
+    float share = axis > 1.0f ? 1.0f : axis;
+    int curve = Port3dsClampStickCurve(config.curveMode);
+    if (curve == PORT_3DS_STICK_CURVE_SMOOTH)
+        share = powf(share, 2.0f / 3.0f);
+    else if (curve == PORT_3DS_STICK_CURVE_FINE)
+        share = sqrtf(share);
+    float deadzone = Port3dsClampCStickDeadzone(config.deadzonePct) / 100.0f;
+    float stick = (deadzone + share * (1.0f - deadzone)) * STICK_MAX / axis;
+    // Positive yaw lies to the left, against the stick's right
+    *stickX = (int)floorf((yawRate > 0.0f ? -yaw : yaw) * stick + 0.5f);
+    *stickY = (int)floorf((elevationRate > 0.0f ? elevation : -elevation) * stick + 0.5f);
 }
 
 bool Port3dsAimAligned(float yawError, float elevationError, float distance)
@@ -1163,6 +1238,24 @@ bool Port3dsAimAligned(float yawError, float elevationError, float distance)
                 : tolerance < AIM_TOLERANCE_MIN ? AIM_TOLERANCE_MIN
                                                 : tolerance;
     return fabsf(Wrap(yawError)) <= tolerance && fabsf(elevationError) <= tolerance;
+}
+
+float Port3dsScriptRoadGap(float x, float y, float fromX, float fromY, float toX, float toY, float halfWidth)
+{
+    float dx = toX - fromX, dy = toY - fromY;
+    float square = dx * dx + dy * dy;
+    float along = square > 0.0f ? ((x - fromX) * dx + (y - fromY) * dy) / square : 0.0f;
+    along = along < 0.0f ? 0.0f : along > 1.0f ? 1.0f : along;
+    float awayX = x - fromX - along * dx, awayY = y - fromY - along * dy;
+    return sqrtf(awayX * awayX + awayY * awayY) - halfWidth;
+}
+
+bool Port3dsScriptRoadSurface(int surface)
+{
+    for (unsigned i = 0; i < sizeof(groundOffRoad) / sizeof(groundOffRoad[0]); i++)
+        if (surface >= groundOffRoad[i][0] && surface <= groundOffRoad[i][1])
+            return false;
+    return true;
 }
 
 bool Port3dsInputScriptArrived(const Port3dsScriptStep &step, float x, float y)

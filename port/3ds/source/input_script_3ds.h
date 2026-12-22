@@ -210,6 +210,8 @@ enum Port3dsScriptCommand
     PORT3DS_SCRIPT_CAM_TRACK,
     PORT3DS_SCRIPT_CAM_ORBIT,
     PORT3DS_SCRIPT_CAM_OFF,
+    // halt: brake the driven vehicle on the line of the last drive step and hold it there.
+    PORT3DS_SCRIPT_HALT,
 };
 
 // Camera command lengths are stored in hundredths of a metre.
@@ -341,11 +343,15 @@ void Port3dsInputScriptPace(bool vehicle, float speed, float ahead, bool stalled
 const float PORT3DS_SCRIPT_DRIVE_TURN_SPEED = 6.0f;
 const float PORT3DS_SCRIPT_DRIVE_BRAKE_MARGIN = 2.0f;
 const float PORT3DS_SCRIPT_DRIVE_PASS_WIDTH = 15.0f;
+// Rolling speed in metres per second below which a halt changes to the handbrake.
+const float PORT3DS_SCRIPT_HALT_SPEED = 1.0f;
 // Distance ahead steered to on the driven line, in metres.
 const float PORT3DS_SCRIPT_DRIVE_AHEAD = 18.0f;
 
 // Set throttle, brake or reverse and sharpen the steering computed for a drive step.
 void Port3dsInputScriptDrive(float speed, float limit, bool stalled, Port3dsInputState *input);
+// Bring a vehicle rolling either way to a stop on its line, then hold it on the handbrake.
+void Port3dsInputScriptHalt(float speed, Port3dsInputState *input);
 // Retarget a drive step to the point ahead on its line, shifted right by offset metres.
 void Port3dsInputScriptFollow(Port3dsScriptStep *step, float startX, float startY, float x, float y, float offset);
 // Return true once a vehicle has crossed the line through the target, square to its approach.
@@ -360,6 +366,21 @@ const float PORT3DS_AIM_ELEVATION_MIN = -7.0f;
 const float PORT3DS_AIM_KEEP_BONUS = 10.0f;
 // Metres each degree of gun turn counts for when choosing between targets.
 const float PORT3DS_AIM_TURN_WEIGHT = 0.4f;
+// Camera turn limits in degrees per second, with their easing in degrees per second squared:
+// - both lie just under the Rhino turret's own rates of 43 and 14, so the gun keeps up
+// - a C-Stick held full over turns the car camera at about 140 sideways
+const float PORT3DS_AIM_YAW_RATE = 40.0f;
+const float PORT3DS_AIM_YAW_EASE = 60.0f;
+const float PORT3DS_AIM_ELEVATION_RATE = 12.0f;
+const float PORT3DS_AIM_ELEVATION_EASE = 24.0f;
+// Horizontal distance in metres beyond which a target is not followed.
+const float PORT3DS_AIM_FOLLOW_RANGE = 90.0f;
+// Bounds in degrees of the targets followed, and what is added to them for the current one:
+// - off the bow while a drive step runs, any direction otherwise
+// - elevation, as a target near overhead would spin the camera
+const float PORT3DS_AIM_DRIVING_YAW = 70.0f;
+const float PORT3DS_AIM_FOLLOW_ELEVATION = 50.0f;
+const float PORT3DS_AIM_KEEP_DEGREES = 15.0f;
 
 struct Port3dsAimSolution
 {
@@ -374,10 +395,17 @@ struct Port3dsAimSolution
 void Port3dsAimSolve(float right, float forward, float up, Port3dsAimSolution *solution);
 // Pick a reachable target before others, near and little turned from gunYaw, or -1 without targets.
 int Port3dsAimSelect(const Port3dsAimSolution *solutions, int count, int current, float gunYaw);
-// Convert angle errors in degrees to C-Stick deflection with a deadband.
-void Port3dsAimStick(float yawError, float elevationError, int *stickX, int *stickY);
-// Add up a held angle error into a bounded stick bias that cancels the camera's own pull.
-float Port3dsAimBias(float bias, float error, float seconds);
+// Return true for a target worth turning to; the current one is kept longer.
+bool Port3dsAimFollows(const Port3dsAimSolution &solution, bool driving, bool current);
+// Ease a turn rate toward the one that closes an angle error, within a limit and slowing before the target.
+float Port3dsAimRate(float rate, float error, float limit, float ease, float seconds);
+// Return the turn rate the car camera adds itself to fall in behind a moving vehicle:
+// - speed in metres per second, the direction of motion off the camera's in degrees, camera distance in metres
+float Port3dsAimSwing(float speed, float offDegrees, float distance);
+// Add up the gap between wanted and measured turn rates, which cancels what the swing misses.
+float Port3dsAimTrim(float trim, float rateError, float seconds);
+// Convert camera turn rates in degrees per second to the C-Stick deflection that gives them.
+void Port3dsAimStick(float yawRate, float elevationRate, const Port3dsStickConfig &config, int *stickX, int *stickY);
 // Return true when both angle errors place the shot on the target body.
 bool Port3dsAimAligned(float yawError, float elevationError, float distance);
 
@@ -386,5 +414,11 @@ void Port3dsCameraTrackOffset(const Port3dsScriptStep &step, float heading, floa
 // Offset of a camorbit camera after elapsed milliseconds, given the subject's heading at its start.
 void Port3dsCameraOrbitOffset(const Port3dsScriptStep &step, float heading, unsigned elapsed, float *x, float *y,
                               float *z);
+// Return how far a point lies beyond half the width of a straight road piece, negative inside it.
+float Port3dsScriptRoadGap(float x, float y, float fromX, float fromY, float toX, float toY, float halfWidth);
+// Return false for ground that lies beside a carriageway:
+// - tarmac kinds, road markings and unnamed ground count as road
+// - so do a lifted wheel, and wreck or barrier parts under the tracks
+bool Port3dsScriptRoadSurface(int surface);
 
 #endif
