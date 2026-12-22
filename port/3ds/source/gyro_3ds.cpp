@@ -28,6 +28,12 @@ const float kMinFovDeg = 5.0f;
 const float kMaxFovDeg = 120.0f;
 const float kReferenceFovDeg = 70.0f;
 
+// A lock-on is released by a turn that adds up faster than it fades.
+// - a knock that swings back, tremor, and slow sway cancel out or fade away
+// - a steady turn must exceed twice the step's angle each second
+const float kLockFadeSec = 0.5f;
+const float kLockBreakDeg[PORT_GYRO_LOCK_BREAK_LARGE + 1] = {0.0f, 4.0f, 8.0f, 15.0f};
+
 // The console counts as still while a half-second block of samples varies little.
 // - the spread limit lets ordinary hand tremor pass
 // - the mean plays no part, so any constant offset can be learned
@@ -74,6 +80,7 @@ const float kDefaultUpZ = 0.8660254f;
 
 PortGyroConfig g_config = {PORT_GYRO_OFF, PORT_GYRO_SENS_DEFAULT, PORT_GYRO_DEFAULT_COEFF};
 PortGyroState g_state;
+int g_lockBreak = PORT_GYRO_LOCK_BREAK_DEFAULT;
 bool g_exiting = false;
 float g_storedBias[3];
 bool g_haveStoredBias = false;
@@ -153,6 +160,13 @@ void ClearPending()
 {
     g_state.pendingYawRad = 0.0f;
     g_state.pendingPitchRad = 0.0f;
+}
+
+void ClearLockTurn(PortGyroState *state)
+{
+    state->lockHeld = false;
+    state->lockYawDeg = 0.0f;
+    state->lockPitchDeg = 0.0f;
 }
 
 void ResetStillBlock(PortGyroStillness *still)
@@ -488,6 +502,7 @@ void DisableHardware()
     g_state.settleFrames = 0;
     ResetGravityReference(&g_state);
     ClearPending();
+    ClearLockTurn(&g_state);
 }
 
 #ifdef GTASA_3DS_TEST_HARNESS
@@ -516,6 +531,7 @@ struct GyroCapture {
 };
 
 GyroCapture g_capture;
+int g_injectedDps[3];
 
 const char *const kBiasSourceNames[] = {"none", "console", "stored", "learned"};
 
@@ -558,6 +574,17 @@ void CaptureAddSample(const short value[3])
     }
     g_capture.samples++;
     g_capture.lineSamples++;
+}
+
+// Adds the scripted rotation to the samples, as if the sensor had measured it.
+void InjectRate(PortGyroSamples *samples)
+{
+    for (int i = 0; i < samples->count; i++) {
+        for (int axis = 0; axis < 3; axis++) {
+            const float counts = (float)samples->rate[i][axis] + (float)g_injectedDps[axis] * g_config.rawToDpsCoeff;
+            samples->rate[i][axis] = (short)ClampFloat(counts, -32768.0f, 32767.0f);
+        }
+    }
 }
 
 // Writes the settings, the console calibration, and the filter bias at the start.
@@ -724,6 +751,7 @@ void PortGyroStateReset(PortGyroState *state)
     ResetGravityReference(state);
     state->pendingYawRad = 0.0f;
     state->pendingPitchRad = 0.0f;
+    ClearLockTurn(state);
 }
 
 int PortGyroRingAdvance(PortGyroRingReader *reader, const PortGyroRingHeader &header)
@@ -794,6 +822,13 @@ bool PortGyroStep(PortGyroState *state, const PortGyroConfig &cfg, const PortGyr
         ResetStillness(&state->still);
     }
 
+    // Motion from before the lock-on must not count towards its release.
+    const bool locked = state->lockHeld;
+    if (!locked)
+        ClearLockTurn(state);
+    state->lockHeld = false;
+    const float lockKeep = 1.0f - samples.periodSec / kLockFadeSec;
+
     const float coeff = PortGyroSanitizeCoeff(cfg.rawToDpsCoeff);
     const float dpsPerCount = 1.0f / coeff;
     float yawSum = 0.0f;
@@ -819,8 +854,14 @@ bool PortGyroStep(PortGyroState *state, const PortGyroConfig &cfg, const PortGyr
             pitchDps *= share;
         }
 
-        yawSum += ClampFloat(yawDps, -kMaxRateDps, kMaxRateDps);
-        pitchSum += ClampFloat(pitchDps, -kMaxRateDps, kMaxRateDps);
+        yawDps = ClampFloat(yawDps, -kMaxRateDps, kMaxRateDps);
+        pitchDps = ClampFloat(pitchDps, -kMaxRateDps, kMaxRateDps);
+        yawSum += yawDps;
+        pitchSum += pitchDps;
+        if (locked) {
+            state->lockYawDeg = state->lockYawDeg * lockKeep + yawDps * samples.periodSec;
+            state->lockPitchDeg = state->lockPitchDeg * lockKeep + pitchDps * samples.periodSec;
+        }
     }
 
     const float gain = 0.2f * (float)PortGyroSanitizeSensitivity(cfg.sensitivity);
@@ -866,6 +907,16 @@ int PortGyroGetSensitivity()
     return g_config.sensitivity;
 }
 
+void PortGyroSetLockBreak(int level)
+{
+    g_lockBreak = PortGyroSanitizeLockBreak(level);
+}
+
+int PortGyroGetLockBreak()
+{
+    return g_lockBreak;
+}
+
 void PortGyroSyncActive(bool inGameplay)
 {
     // Leaving the menu ends a calibration and clears its result.
@@ -887,6 +938,9 @@ void PortGyroSample()
 
     PortGyroSamples samples;
     ReadRing(&samples);
+#ifdef GTASA_3DS_TEST_HARNESS
+    InjectRate(&samples);
+#endif
 
     int hwAccelX = 0;
     int hwAccelY = 0;
@@ -997,6 +1051,25 @@ bool PortGyroConsumeTurretDelta(bool invertX, bool invertY, float *outYawRad, fl
         *outYawRad = outYaw;
     if (outPitchRad)
         *outPitchRad = outPitch;
+    return true;
+}
+
+bool PortGyroBreaksLock()
+{
+    if (g_lockBreak == PORT_GYRO_LOCK_BREAK_OFF || PortGyroSanitizeMode(g_config.mode) == PORT_GYRO_OFF ||
+        !g_state.hardwareEnabled || g_state.suspended)
+        return false;
+    g_state.lockHeld = true;
+    const float limit = kLockBreakDeg[g_lockBreak];
+    if (g_state.lockYawDeg * g_state.lockYawDeg + g_state.lockPitchDeg * g_state.lockPitchDeg < limit * limit)
+        return false;
+#if defined(__3DS__) && defined(GTASA_3DS_TEST_HARNESS)
+    char detail[64];
+    snprintf(detail, sizeof(detail), "level=%d turn=%.1f,%.1f", g_lockBreak, g_state.lockYawDeg,
+             g_state.lockPitchDeg);
+    PortDiagEvent("gyro lock break", detail);
+#endif
+    ClearLockTurn(&g_state);
     return true;
 }
 
@@ -1124,6 +1197,13 @@ bool PortGyroCaptureActive()
 {
     return g_capture.active;
 }
+
+void PortGyroInjectRate(int hwRateX, int hwRateY, int hwRateZ)
+{
+    g_injectedDps[0] = hwRateX;
+    g_injectedDps[1] = hwRateY;
+    g_injectedDps[2] = hwRateZ;
+}
 #endif
 
 #ifndef __3DS__
@@ -1134,12 +1214,14 @@ void PortGyroHostResetForTest(PortGyroHostBackend *backend)
     g_config.rawToDpsCoeff = PORT_GYRO_DEFAULT_COEFF;
     PortGyroStateReset(&g_state);
     g_exiting = false;
+    g_lockBreak = PORT_GYRO_LOCK_BREAK_DEFAULT;
     g_haveStoredBias = false;
     g_storeWaitSec = 0.0f;
     g_storeNow = false;
     memset(&g_ring, 0, sizeof(g_ring));
 #ifdef GTASA_3DS_TEST_HARNESS
     memset(&g_capture, 0, sizeof(g_capture));
+    PortGyroInjectRate(0, 0, 0);
 #endif
     g_hostBackend = backend;
 }

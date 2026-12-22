@@ -167,10 +167,10 @@ static void CheckNonOverlappingPitches()
     CHECK(382.0f + 28.0f < 417.2f);
     CHECK(382.0f + 47.0f < 448.0f);
 
-    // SCR_CONTROLLER_JOYPADSETTINGS (96..276 step 30, Back 360) fits cleanly.
+    // SCR_CONTROLLER_JOYPADSETTINGS (96..306 step 30, Back 360) fits cleanly.
     CHECK(96.0f - 5.0f > titleBottom);
     CHECK(primaryLine < 30.0f);
-    CHECK(276.0f + 31.0f < 360.0f);
+    CHECK(306.0f + 31.0f < 360.0f);
     CHECK(360.0f + 47.0f < 448.0f);
 
     // SCR_3DS_STICK_MAP shares the SCR_DISPLAY geometry; the button list is 12 rows of 28 from 74.

@@ -1205,6 +1205,7 @@ void CheckMenuDescriptionsAndWrap()
         PORT_MENU_ITEM_CTRL_STICK_CURVE,
         PORT_MENU_ITEM_CTRL_GYRO_AIM,
         PORT_MENU_ITEM_CTRL_GYRO_SENS,
+        PORT_MENU_ITEM_CTRL_GYRO_LOCK_BREAK,
         PORT_MENU_ITEM_CTRL_GYRO_CALIBRATE,
     };
     for (int i = 0; i < (int)(sizeof(joypadItems) / sizeof(joypadItems[0])); i++) {

@@ -9,6 +9,12 @@ enum {
     PORT_GYRO_SENS_MIN = 1,
     PORT_GYRO_SENS_MAX = 10,
     PORT_GYRO_SENS_DEFAULT = 5,
+    // Turn of the console that releases a weapon lock-on into free aim.
+    PORT_GYRO_LOCK_BREAK_OFF = 0,
+    PORT_GYRO_LOCK_BREAK_SMALL = 1,
+    PORT_GYRO_LOCK_BREAK_MEDIUM = 2,
+    PORT_GYRO_LOCK_BREAK_LARGE = 3,
+    PORT_GYRO_LOCK_BREAK_DEFAULT = PORT_GYRO_LOCK_BREAK_MEDIUM,
     PORT_GYRO_SETTLE_FRAMES = 4,
     // Entries in the shared-memory ring, about 317 ms of motion.
     PORT_GYRO_RING_SIZE = 32
@@ -99,6 +105,8 @@ struct PortGyroState {
     bool upValid;
     // An aim camera or turret used the motion of the previous frame.
     bool consumed;
+    // A weapon lock-on asked about the motion of the previous frame.
+    bool lockHeld;
     int settleFrames;
     int biasSource;
     // Still blocks behind the bias; as many contrary ones are needed to replace it.
@@ -113,6 +121,9 @@ struct PortGyroState {
     float upZ;
     float pendingYawRad;
     float pendingPitchRad;
+    // Turn made during a lock-on, fading over half a second.
+    float lockYawDeg;
+    float lockPitchDeg;
 };
 
 // Clamp persisted or external gyroscope mode values to supported options.
@@ -129,6 +140,16 @@ inline int PortGyroSanitizeSensitivity(int sensitivity)
     if (sensitivity > PORT_GYRO_SENS_MAX)
         return PORT_GYRO_SENS_MAX;
     return sensitivity;
+}
+
+// Clamp a lock-on release step into the supported range.
+inline int PortGyroSanitizeLockBreak(int level)
+{
+    if (level < PORT_GYRO_LOCK_BREAK_OFF)
+        return PORT_GYRO_LOCK_BREAK_OFF;
+    if (level > PORT_GYRO_LOCK_BREAK_LARGE)
+        return PORT_GYRO_LOCK_BREAK_LARGE;
+    return level;
 }
 
 // Validate the raw-to-dps calibration coefficient and fall back when out of range.
@@ -157,10 +178,16 @@ void PortGyroSetMode(int mode);
 int PortGyroGetMode();
 void PortGyroSetSensitivity(int sensitivity);
 int PortGyroGetSensitivity();
+void PortGyroSetLockBreak(int level);
+int PortGyroGetLockBreak();
 void PortGyroSyncActive(bool inGameplay);
 void PortGyroSample();
 bool PortGyroConsumeAimDelta(float fovDeg, bool invertX, bool invertY, float *outBetaRad, float *outAlphaRad);
 bool PortGyroConsumeTurretDelta(bool invertX, bool invertY, float *outYawRad, float *outPitchRad);
+// Return true when the console has turned far enough to release the current weapon lock-on.
+// - called once in every frame of the lock-on; a frame without a call starts the turn afresh
+// - the size of the turn is physical, whatever the sensitivity and zoom are
+bool PortGyroBreaksLock();
 void PortGyroSuspend();
 void PortGyroOnResumeFrame();
 void PortGyroShutdown();
@@ -191,6 +218,8 @@ void PortGyroCaptureStart(int seconds);
 // Write the capture summary and return the sensors to the state the setting asks for.
 void PortGyroCaptureStop();
 bool PortGyroCaptureActive();
+// Add a rotation rate, in deg/s on the sensor axes, to every sample until it is set again.
+void PortGyroInjectRate(int hwRateX, int hwRateY, int hwRateZ);
 #endif
 
 #ifndef __3DS__

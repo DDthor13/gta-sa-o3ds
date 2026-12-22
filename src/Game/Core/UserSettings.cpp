@@ -350,6 +350,7 @@ const UserSettingsKey UserSettingsKeys[] = {
     {"Controls", "StickCurve", "Stick response curve: 0 linear, 1 smooth (the default), 2 fine"},
     {"Controls", "GyroAim", "0 off (the default), 1 active while aiming"},
     {"Controls", "GyroSensitivity", "Gyroscope aiming sensitivity, 1 to 10 (5 the default)"},
+    {"Controls", "GyroLockBreak", "Turn that releases a lock-on: 0 off, 1 small, 2 medium (the default), 3 large"},
     {"Controls", "GyroBias", "Learned gyroscope rate at rest, x,y,z in hundredths of a degree per second"},
     {"Controls", "ControlMap", "Button and stick mapping, written by the Controls menu (none: the default layout)"},
 #endif
@@ -1187,6 +1188,7 @@ const NamedKey NamedKeys[] = {
     {"StickCurve", "Controls", "StickCurve", false, NamedKey::CLAMPED, 0, 2, "1"},
     {"GyroAim", "Controls", "GyroAim", false, NamedKey::BOOL, 0, 1, "0"},
     {"GyroSensitivity", "Controls", "GyroSensitivity", false, NamedKey::CLAMPED, 1, 10, "5"},
+    {"GyroLockBreak", "Controls", "GyroLockBreak", false, NamedKey::CLAMPED, 0, 3, "2"},
     {"GyroBias", "Controls", "GyroBias", false, NamedKey::TEXT, 0, 0, NULL},
     {"ControlMap", "Controls", "ControlMap", false, NamedKey::TEXT, 0, 0, NULL},
 #endif

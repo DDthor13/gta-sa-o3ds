@@ -152,6 +152,7 @@ int SettingsChild(const char *mode)
         PortSettingsSetInt("GTA:San Andreas", "StickCurve", PORT_3DS_STICK_CURVE_FINE);
         PortSettingsSetInt("GTA:San Andreas", "GyroAim", PORT_GYRO_AIMING);
         PortSettingsSetInt("GTA:San Andreas", "GyroSensitivity", 8);
+        PortSettingsSetInt("GTA:San Andreas", "GyroLockBreak", PORT_GYRO_LOCK_BREAK_LARGE);
         PortSettingsSetString("GTA:San Andreas", "GyroBias", "-167,-118,-237");
         char text[PORT3DS_CONTROL_MAP_TEXT];
         if (!Port3dsEncodeControlMap(RemappedControls(), text, sizeof(text)))
@@ -173,13 +174,16 @@ int SettingsChild(const char *mode)
         ok = PortSettingsGetInt("GTA:San Andreas", "StickCurve", &stickCurve) && ok;
         ok = PortSettingsGetInt("GTA:San Andreas", "GyroAim", &gyroAim) && ok;
         ok = PortSettingsGetInt("GTA:San Andreas", "GyroSensitivity", &gyroSens) && ok;
+        int lockBreak = -1;
+        ok = PortSettingsGetInt("GTA:San Andreas", "GyroLockBreak", &lockBreak) && ok;
         char gyroBias[48] = {0};
         ok = PortSettingsGetString("GTA:San Andreas", "GyroBias", gyroBias, sizeof(gyroBias)) && ok;
         if (!ok || cpadSens != 75 || cstickSens != 140 || cstickDeadzone != 25 ||
             stickCurve != PORT_3DS_STICK_CURVE_FINE || gyroAim != PORT_GYRO_AIMING || gyroSens != 8 ||
-            strcmp(gyroBias, "-167,-118,-237") != 0) {
-            fprintf(stderr, "controls reload failed: cpad=%d sens=%d dz=%d curve=%d gyro=%d gsens=%d gbias=%s\n",
-                    cpadSens, cstickSens, cstickDeadzone, stickCurve, gyroAim, gyroSens, gyroBias);
+            lockBreak != PORT_GYRO_LOCK_BREAK_LARGE || strcmp(gyroBias, "-167,-118,-237") != 0) {
+            fprintf(stderr,
+                    "controls reload failed: cpad=%d sens=%d dz=%d curve=%d gyro=%d gsens=%d lock=%d gbias=%s\n",
+                    cpadSens, cstickSens, cstickDeadzone, stickCurve, gyroAim, gyroSens, lockBreak, gyroBias);
             return 1;
         }
         char text[64] = "";
@@ -212,17 +216,20 @@ int SettingsChild(const char *mode)
         int stickCurve = 99;
         int gyroAim = PORT_GYRO_OFF;
         int gyroSens = 0;
+        int lockBreak = -1;
         bool ok = PortSettingsGetInt("GTA:San Andreas", "CirclePadSensitivity", &cpadSens);
         ok = PortSettingsGetInt("GTA:San Andreas", "CStickSensitivity", &cstickSens) && ok;
         ok = PortSettingsGetInt("GTA:San Andreas", "CStickDeadzone", &cstickDeadzone) && ok;
         ok = PortSettingsGetInt("GTA:San Andreas", "StickCurve", &stickCurve) && ok;
         bool gyroRead = PortSettingsGetInt("GTA:San Andreas", "GyroAim", &gyroAim);
         ok = PortSettingsGetInt("GTA:San Andreas", "GyroSensitivity", &gyroSens) && ok;
+        ok = PortSettingsGetInt("GTA:San Andreas", "GyroLockBreak", &lockBreak) && ok;
         if (!ok || gyroRead || cpadSens != PORT_3DS_CPAD_SENS_MIN || cstickSens != PORT_3DS_CSTICK_SENS_MIN ||
             cstickDeadzone != PORT_3DS_CSTICK_DEADZONE_MIN || stickCurve != PORT_3DS_STICK_CURVE_LINEAR ||
-            gyroAim != PORT_GYRO_OFF || gyroSens != PORT_GYRO_SENS_MIN) {
-            fprintf(stderr, "controls low clamp failed: cpad=%d sens=%d dz=%d curve=%d gyroRead=%d gsens=%d\n",
-                    cpadSens, cstickSens, cstickDeadzone, stickCurve, gyroRead ? 1 : 0, gyroSens);
+            gyroAim != PORT_GYRO_OFF || gyroSens != PORT_GYRO_SENS_MIN ||
+            lockBreak != PORT_GYRO_LOCK_BREAK_OFF) {
+            fprintf(stderr, "controls low clamp failed: cpad=%d sens=%d dz=%d curve=%d gyroRead=%d gsens=%d lock=%d\n",
+                    cpadSens, cstickSens, cstickDeadzone, stickCurve, gyroRead ? 1 : 0, gyroSens, lockBreak);
             return 1;
         }
         return 0;
@@ -234,16 +241,18 @@ int SettingsChild(const char *mode)
         int cstickDeadzone = 0;
         int stickCurve = 0;
         int gyroSens = 0;
+        int lockBreak = 0;
         bool ok = PortSettingsGetInt("GTA:San Andreas", "CirclePadSensitivity", &cpadSens);
         ok = PortSettingsGetInt("GTA:San Andreas", "CStickSensitivity", &cstickSens) && ok;
         ok = PortSettingsGetInt("GTA:San Andreas", "CStickDeadzone", &cstickDeadzone) && ok;
         ok = PortSettingsGetInt("GTA:San Andreas", "StickCurve", &stickCurve) && ok;
         ok = PortSettingsGetInt("GTA:San Andreas", "GyroSensitivity", &gyroSens) && ok;
+        ok = PortSettingsGetInt("GTA:San Andreas", "GyroLockBreak", &lockBreak) && ok;
         if (!ok || cpadSens != PORT_3DS_CPAD_SENS_MAX || cstickSens != PORT_3DS_CSTICK_SENS_MAX ||
             cstickDeadzone != PORT_3DS_CSTICK_DEADZONE_MAX || stickCurve != PORT_3DS_STICK_CURVE_FINE ||
-            gyroSens != PORT_GYRO_SENS_MAX) {
-            fprintf(stderr, "controls high clamp failed: cpad=%d sens=%d dz=%d curve=%d gsens=%d\n", cpadSens,
-                    cstickSens, cstickDeadzone, stickCurve, gyroSens);
+            gyroSens != PORT_GYRO_SENS_MAX || lockBreak != PORT_GYRO_LOCK_BREAK_LARGE) {
+            fprintf(stderr, "controls high clamp failed: cpad=%d sens=%d dz=%d curve=%d gsens=%d lock=%d\n", cpadSens,
+                    cstickSens, cstickDeadzone, stickCurve, gyroSens, lockBreak);
             return 1;
         }
         return 0;
@@ -424,7 +433,7 @@ void CheckGalleryAndControlsSettings(const char *program)
     // Verify all 3DS control settings map into the [Controls] section.
     const char *controlKeys[] = {
         "CirclePadSensitivity", "CStickSensitivity", "CStickDeadzone", "StickCurve", "GyroAim", "GyroSensitivity",
-        "GyroBias",
+        "GyroLockBreak", "GyroBias",
         "ControlMap",
     };
     for (size_t i = 0; i < sizeof(controlKeys) / sizeof(controlKeys[0]); i++) {
@@ -460,6 +469,7 @@ void CheckGalleryAndControlsSettings(const char *program)
         CHECK(doc.Get("Controls", "StickCurve", &val) && val == "1");
         CHECK(doc.Get("Controls", "GyroAim", &val) && val == "0");
         CHECK(doc.Get("Controls", "GyroSensitivity", &val) && val == "5");
+        CHECK(doc.Get("Controls", "GyroLockBreak", &val) && val == "2");
         // No bias is written until one has been learned.
         CHECK(!doc.Has("Controls", "GyroBias"));
         CHECK(!doc.Has("Controls", "ControlMap"));
@@ -477,14 +487,14 @@ void CheckGalleryAndControlsSettings(const char *program)
     // Verify low out-of-range values clamp and invalid GyroAim falls back to default.
     const char lowIni[] =
         "[Controls]\nCirclePadSensitivity=5\nCStickSensitivity=10\nCStickDeadzone=0\n"
-        "StickCurve=-3\nGyroAim=7\nGyroSensitivity=0\n";
+        "StickCurve=-3\nGyroAim=7\nGyroSensitivity=0\nGyroLockBreak=-1\n";
     CHECK(WriteWholeFile(target, lowIni, sizeof(lowIni) - 1));
     CHECK(RunChild(program, "--settings-controls-clamp-low"));
 
     // Verify high out-of-range values clamp cleanly to their maximum bounds.
     const char highIni[] =
         "[Controls]\nCirclePadSensitivity=999\nCStickSensitivity=999\nCStickDeadzone=80\n"
-        "StickCurve=9\nGyroSensitivity=99\n";
+        "StickCurve=9\nGyroSensitivity=99\nGyroLockBreak=9\n";
     CHECK(WriteWholeFile(target, highIni, sizeof(highIni) - 1));
     CHECK(RunChild(program, "--settings-controls-clamp-high"));
 }

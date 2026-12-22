@@ -438,24 +438,55 @@ int Counts(float value)
     return (int)floorf(value + 0.5f);
 }
 
+// What the hand does: a steady turn, a slow sway, and one knock out and back at the start.
+struct Motion {
+    float yawDps;
+    float pitchDps;
+    float swayDeg;
+    float swayHz;
+    float knockDeg;
+    float knockSec;
+};
+
+Motion SteadyTurn(float yawDps, float pitchDps)
+{
+    const Motion motion = {yawDps, pitchDps, 0.0f, 0.0f, 0.0f, 0.0f};
+    return motion;
+}
+
+// Plays one frame of gameplay that starts the given time after the motion did.
+void HandFrame(Hand *hand, const Motion &motion, float startSec)
+{
+    const float circle = 2.0f * 3.14159265f;
+    const float share = 0.70710678f;
+    const double frameStart = sensor.nowSec;
+    sensor.nowSec += hand->frameSec;
+    while (sensor.nextSec <= sensor.nowSec) {
+        const float time = startSec + (float)(sensor.nextSec - frameStart);
+        // The two axes sway at rates that never repeat together.
+        const float swayDps = motion.swayDeg * circle * motion.swayHz;
+        float yawDps = motion.yawDps + swayDps * cosf(circle * motion.swayHz * time);
+        const float pitchDps = motion.pitchDps + 0.6f * swayDps * cosf(0.83f * circle * motion.swayHz * time + 1.0f);
+        if (time < motion.knockSec)
+            yawDps += 0.5f * motion.knockDeg * circle / motion.knockSec * sinf(circle * time / motion.knockSec);
+        const float x = Tremor(hand, 0) - pitchDps;
+        const float y = Tremor(hand, 1) + yawDps * share;
+        const float z = Tremor(hand, 2) + yawDps * share;
+        WriteEntry(&hand->backend, hand->offset[0] + Counts(x * kCounts), hand->offset[1] + Counts(y * kCounts),
+                   hand->offset[2] + Counts(z * kCounts));
+    }
+    PortGyroSyncActive(true);
+    PortGyroSample();
+}
+
 // Turns at a steady yaw and pitch rate in gameplay, steering an aim camera or not.
 void Turn(Hand *hand, float seconds, float yawDps, float pitchDps, bool aiming)
 {
-    const float share = 0.70710678f;
     const int frames = (int)(seconds / hand->frameSec + 0.5f);
     hand->yawDeg = 0.0f;
     hand->pitchDeg = 0.0f;
     for (int i = 0; i < frames; i++) {
-        sensor.nowSec += hand->frameSec;
-        while (sensor.nextSec <= sensor.nowSec) {
-            const float x = Tremor(hand, 0) - pitchDps;
-            const float y = Tremor(hand, 1) + yawDps * share;
-            const float z = Tremor(hand, 2) + yawDps * share;
-            WriteEntry(&hand->backend, hand->offset[0] + Counts(x * kCounts), hand->offset[1] + Counts(y * kCounts),
-                       hand->offset[2] + Counts(z * kCounts));
-        }
-        PortGyroSyncActive(true);
-        PortGyroSample();
+        HandFrame(hand, SteadyTurn(yawDps, pitchDps), 0.0f);
         float yaw = 0.0f;
         float pitch = 0.0f;
         if (aiming)
@@ -1234,6 +1265,165 @@ void TestRingPeriod()
     CHECK(Near(yaw, 60.0f, 0.5f));
 }
 
+// Holds a lock-on for a time; returns the seconds until its release, or -1 when it lasts.
+float HoldLock(Hand *hand, float seconds, const Motion &motion)
+{
+    float time = 0.0f;
+    PortGyroBreaksLock();
+    while (time < seconds) {
+        HandFrame(hand, motion, time);
+        time += hand->frameSec;
+        if (PortGyroBreaksLock())
+            return time;
+    }
+    return -1.0f;
+}
+
+void StartLock(Hand *hand, int level, float tremorDps)
+{
+    StartHand(hand, -24, -17, -34, tremorDps);
+    PortGyroSetLockBreak(level);
+    Turn(hand, 5.0f, 0.0f, 0.0f, false);
+}
+
+void TestLockBreak()
+{
+    Hand hand;
+    const Motion still = SteadyTurn(0.0f, 0.0f);
+    CHECK(PortGyroSanitizeLockBreak(-1) == PORT_GYRO_LOCK_BREAK_OFF);
+    CHECK(PortGyroSanitizeLockBreak(9) == PORT_GYRO_LOCK_BREAK_LARGE);
+    CHECK(PortGyroSanitizeLockBreak(PORT_GYRO_LOCK_BREAK_SMALL) == PORT_GYRO_LOCK_BREAK_SMALL);
+
+    // Ten minutes of tremor and sway release nothing at any step.
+    const Motion sways[3] = {
+        {0.0f, 0.0f, 2.0f, 0.5f, 0.0f, 0.0f},
+        {0.0f, 0.0f, 5.0f, 1.0f, 0.0f, 0.0f},
+        {0.0f, 0.0f, 9.0f, 1.0f, 0.0f, 0.0f},
+    };
+    for (int level = PORT_GYRO_LOCK_BREAK_SMALL; level <= PORT_GYRO_LOCK_BREAK_LARGE; level++) {
+        StartLock(&hand, level, 3.0f);
+        CHECK(HoldLock(&hand, 600.0f, still) < 0.0f);
+        StartLock(&hand, level, 1.0f);
+        CHECK(HoldLock(&hand, 600.0f, sways[level - 1]) < 0.0f);
+    }
+
+    // A sensor offset nothing has learned yet releases nothing either.
+    StartHand(&hand, 0, 0, 58, 1.0f);
+    PortGyroSetLockBreak(PORT_GYRO_LOCK_BREAK_SMALL);
+    CHECK(HoldLock(&hand, 60.0f, still) < 0.0f);
+
+    // A deliberate turn releases in any direction, and faster turns or smaller steps do so sooner.
+    const float turns[4][2] = {{1.0f, 0.0f}, {-1.0f, 0.0f}, {0.0f, 1.0f}, {-0.6f, -0.8f}};
+    const float rates[3] = {30.0f, 60.0f, 120.0f};
+    const float limits[3][3] = {{0.25f, 0.15f, 0.1f}, {0.45f, 0.2f, 0.15f}, {10.0f, 0.4f, 0.2f}};
+    for (int level = PORT_GYRO_LOCK_BREAK_SMALL; level <= PORT_GYRO_LOCK_BREAK_LARGE; level++) {
+        for (int rate = level == PORT_GYRO_LOCK_BREAK_LARGE ? 1 : 0; rate < 3; rate++) {
+            for (int way = 0; way < 4; way++) {
+                StartLock(&hand, level, 0.5f);
+                const Motion turn = SteadyTurn(turns[way][0] * rates[rate], turns[way][1] * rates[rate]);
+                const float released = HoldLock(&hand, 3.0f, turn);
+                CHECK(released > 0.0f && released <= limits[level - 1][rate] + 0.5f * hand.frameSec);
+            }
+        }
+    }
+
+    // A steady turn below twice the step's angle each second never adds up to it.
+    const float slow[3] = {7.0f, 15.0f, 28.0f};
+    for (int level = PORT_GYRO_LOCK_BREAK_SMALL; level <= PORT_GYRO_LOCK_BREAK_LARGE; level++) {
+        StartLock(&hand, level, 0.5f);
+        CHECK(HoldLock(&hand, 3.0f, SteadyTurn(slow[level - 1], 0.0f)) < 0.0f);
+    }
+
+    // A knock that swings back releases nothing, whatever part of it a frame catches.
+    const float knocks[3] = {3.0f, 6.0f, 12.0f};
+    const float frameSecs[4] = {1.0f / 60.0f, 1.0f / 30.0f, 1.0f / 20.0f, 0.1f};
+    for (int level = PORT_GYRO_LOCK_BREAK_SMALL; level <= PORT_GYRO_LOCK_BREAK_LARGE; level++) {
+        for (int i = 0; i < 4; i++) {
+            StartLock(&hand, level, 0.5f);
+            hand.frameSec = frameSecs[i];
+            const Motion knock = {0.0f, 0.0f, 0.0f, 0.0f, knocks[level - 1], 0.12f};
+            CHECK(HoldLock(&hand, 2.0f, knock) < 0.0f);
+        }
+    }
+
+    // The release time follows neither the frame time nor the sensitivity.
+    for (int i = 0; i < 4; i++) {
+        StartLock(&hand, PORT_GYRO_LOCK_BREAK_MEDIUM, 0.0f);
+        PortGyroSetSensitivity(i % 2 == 0 ? PORT_GYRO_SENS_MIN : PORT_GYRO_SENS_MAX);
+        hand.frameSec = frameSecs[i];
+        const float released = HoldLock(&hand, 2.0f, SteadyTurn(45.0f, 0.0f));
+        CHECK(released >= 0.2f && released <= 0.24f + hand.frameSec);
+    }
+}
+
+void TestLockBreakHandover()
+{
+    Hand hand;
+    float yaw = 0.0f;
+    float pitch = 0.0f;
+    Motion turn = SteadyTurn(60.0f, 0.0f);
+    const Motion still = SteadyTurn(0.0f, 0.0f);
+
+    // The release frame hands over its own motion only, so the camera does not jump.
+    StartLock(&hand, PORT_GYRO_LOCK_BREAK_MEDIUM, 0.0f);
+    CHECK(HoldLock(&hand, 2.0f, turn) > 0.0f);
+    CHECK(PortGyroConsumeAimDelta(70.0f, false, false, &yaw, &pitch));
+    CHECK(yaw / kDegToRad > 1.0f && yaw / kDegToRad < 2.5f);
+    // Free aim then follows the whole turn.
+    Turn(&hand, 1.0f, 60.0f, 0.0f, true);
+    CHECK(Near(hand.yawDeg, 60.0f, 1.0f));
+
+    // The turn made before the lock-on, or for the previous one, does not count.
+    CHECK(!PortGyroBreaksLock());
+    HandFrame(&hand, still, 0.0f);
+    CHECK(!PortGyroBreaksLock());
+    CHECK(HoldLock(&hand, 2.0f, turn) > 0.15f);
+    HandFrame(&hand, turn, 0.0f);
+    CHECK(!PortGyroBreaksLock());
+
+    // A pause ends the count too.
+    for (int i = 0; i < 4; i++) {
+        HandFrame(&hand, SteadyTurn(45.0f, 0.0f), 0.0f);
+        CHECK(!PortGyroBreaksLock());
+    }
+    PowerCycle();
+    Turn(&hand, 0.2f, 0.0f, 0.0f, false);
+    CHECK(!PortGyroBreaksLock());
+
+    // The step off, gyro aiming off, and a suspended game all keep the lock.
+    turn.yawDps = 120.0f;
+    StartLock(&hand, PORT_GYRO_LOCK_BREAK_OFF, 0.0f);
+    CHECK(HoldLock(&hand, 2.0f, turn) < 0.0f);
+    StartLock(&hand, PORT_GYRO_LOCK_BREAK_SMALL, 0.0f);
+    PortGyroSetMode(PORT_GYRO_OFF);
+    CHECK(HoldLock(&hand, 2.0f, turn) < 0.0f);
+    StartLock(&hand, PORT_GYRO_LOCK_BREAK_SMALL, 0.0f);
+    PortGyroSuspend();
+    CHECK(!PortGyroBreaksLock());
+
+    // Asking about the lock leaves the learning of the bias alone.
+    StartHand(&hand, -24, -17, -34, 0.3f);
+    CHECK(HoldLock(&hand, 6.0f, still) < 0.0f);
+    float bias[3];
+    CHECK(PortGyroTakeBiasToStore(bias) && BiasNear(hand, bias, 0.2f));
+}
+
+void TestInjectedRate()
+{
+    // A scripted rate reaches the filter as if the sensor had measured it.
+    Hand hand;
+    StartHand(&hand, 0, 0, 0, 0.0f);
+    hand.backend.hwAccelY = 0;
+    hand.backend.hwAccelZ = -512;
+    Turn(&hand, 1.0f, 0.0f, 0.0f, true);
+    PortGyroInjectRate(-20, 5, 40);
+    Turn(&hand, 1.0f, 0.0f, 0.0f, true);
+    CHECK(Near(hand.yawDeg, 40.0f, 0.5f) && Near(hand.pitchDeg, 20.0f, 0.5f));
+    PortGyroInjectRate(0, 0, 0);
+    Turn(&hand, 1.0f, 0.0f, 0.0f, true);
+    CHECK(hand.yawDeg == 0.0f && hand.pitchDeg == 0.0f);
+}
+
 // Run one frame as the platform loop does: advance time, sync power, then sample.
 void CaptureFrames(PortGyroHostBackend *backend, int frames, unsigned frameMs)
 {
@@ -1357,6 +1547,9 @@ int main()
     TestRingIntegration();
     TestRingGuards();
     TestRingPeriod();
+    TestLockBreak();
+    TestLockBreakHandover();
+    TestInjectedRate();
     TestCapture();
     if (failures) {
         printf("%d failure(s)\n", failures);
