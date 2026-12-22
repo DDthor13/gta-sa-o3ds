@@ -174,6 +174,9 @@ SCRIPT_MAX_STEPS = 256
 # PORT3DS_SCRIPT_LABEL includes its terminator.
 SCRIPT_MAX_LABEL = 15
 SCRIPT_FIELDS = (2, 7)
+# PORT3DS_SCRIPT_NAME_MAX includes its terminator; the text of a cue runs to the end of its line.
+SCRIPT_MAX_CUE_WORD = 7
+SCRIPT_MAX_CUE_TEXT = 24
 SCRIPT_LIST_BYTES = 16 * 1024
 # Backup file patterns excluded from synchronization by default.
 DEFAULT_EXCLUDES = ("*.jpb", "*.bak", "*.orig", "*.old", "*~")
@@ -2242,6 +2245,13 @@ def read_script(path):
             raise ConfigError(f"script line {number} has {len(line)} bytes; the game reads at most {SCRIPT_MAX_LINE}")
         fields = [field for field in re.split(rb"[ \t\r]+", line.split(b"#", 1)[0]) if field]
         if not fields:
+            continue
+        if len(fields) >= 3 and fields[1].lower() == b"cue":
+            text = line.split(b"#", 1)[0].split(None, 3)[3:]
+            if len(fields[2]) > SCRIPT_MAX_CUE_WORD or text and len(text[0].rstrip()) > SCRIPT_MAX_CUE_TEXT:
+                raise ConfigError(f"script line {number} has a cue that is too long; the game reads a word of at most "
+                                  f"{SCRIPT_MAX_CUE_WORD} characters and a text of at most {SCRIPT_MAX_CUE_TEXT}")
+            steps += 1
             continue
         if not low <= len(fields) <= high or (len(fields) > 6 and fields[1].lower() not in (b"burn", b"damage", b"drive", b"enex", b"localight", b"sweepz", b"campath", b"camorbit")):
             raise ConfigError(f"script line {number} has {len(fields)} fields; ordinary steps take 2 to 6, "

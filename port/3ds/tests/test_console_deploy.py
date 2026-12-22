@@ -3978,6 +3978,8 @@ class ScriptTests(DeployCase):
             "one field": b"0 -\n10\n",
             "seven fields": b"0 A 1 2 3 4 5\n",
             "zero byte": b"0 -\n\x00 20 A\n",
+            "cue word": b"0 cue eightlet turn left\n",
+            "cue text": b"0 cue hold " + b"a" * 25 + b"\n",
         }
         for name, data in cases.items():
             with self.assertRaises(console_deploy.ConfigError, msg=name):
@@ -3997,6 +3999,7 @@ class ScriptTests(DeployCase):
             "drive fields": b"0 drive 2048 1625 12 out.end leg\n",
             "campath fields": b"0 campath 2050 1352 45 8000 ease\n",
             "camorbit fields": b"0 camorbit 9 3 16000 60000 90\n",
+            "cue text": b"0 cue press a b c d e f g h i j k l # note\n",
             "comments and blanks": b"# only\n\n   \t\n0 -  # note\r\n",
             "no final newline": b"0 -",
             "empty": b"",

@@ -92,6 +92,8 @@
 #include "Renderer/Lines.h"
 #include "Renderer/PostEffects.h"
 #include "Renderer/Streaming.h"
+#include "Renderer/font.h"
+#include "Renderer/sprite2d.h"
 #include "Renderer/weather.h"
 #include "RwStuff/handy.h"
 #include "RwStuff/setup.h"
@@ -180,6 +182,9 @@ uint32 testInputClock;
 int testInputStep;
 // Script display name shown on the bottom diagnostics screen.
 char testInputName[PORT3DS_SCRIPT_NAME_MAX];
+// Step of the cue on the top screen, or -1; its text is printed even while texts are hidden.
+int testCueStep = -1;
+bool testCueDrawing;
 Port3dsSteerState testSteer;
 unsigned testAsideLogged;
 // Active scripted sweep state, start position, ground height, and travelled distance.
@@ -4479,6 +4484,12 @@ void TestInputCommandUpdate()
             }
             TestInputSnapReport(step);
             break;
+        case PORT3DS_SCRIPT_CUE:
+            testCueStep = strcmp(step.label, "-") != 0 ? testInputStep : -1;
+            if (testCueStep < 0)
+                break;
+            // A cue names the script as well, so the name step follows.
+            // fall through
         case PORT3DS_SCRIPT_NAME:
             snprintf(testInputName, sizeof(testInputName), "%s", step.label);
             PortDiagScreenTestName(testInputName, testInputStep == testInput.count - 1);
@@ -5328,12 +5339,92 @@ bool PortTestHudHidden()
 
 bool PortTestTextsHidden()
 {
-    return testTextsHidden && !FrontEndMenuManager.m_field5c && !PortRenderIsBottomPass();
+    return testTextsHidden && !testCueDrawing && !FrontEndMenuManager.m_field5c && !PortRenderIsBottomPass();
 }
 
 bool PortTestOverlaysHidden()
 {
     return testOverlaysHidden && !FrontEndMenuManager.m_field5c && !PortRenderIsBottomPass();
+}
+
+// Cue layout in top screen pixels, and the time before its end that changes the colours.
+static const float CUE_BOX_SIDE = 12.0f;
+static const float CUE_BOX_TOP = 18.0f;
+static const float CUE_BOX_BOTTOM = 106.0f;
+static const float CUE_MARGIN = 24.0f;
+static const float CUE_WORD_TOP = 13.0f;
+static const float CUE_WORD_SCALE_X = 1.9f;
+static const float CUE_WORD_SCALE_Y = 3.4f;
+static const float CUE_SECONDS_WIDTH = 90.0f;
+static const float CUE_TEXT_TOP = 78.0f;
+static const float CUE_TEXT_SCALE_X = 0.75f;
+static const float CUE_TEXT_SCALE_Y = 1.2f;
+static const unsigned CUE_ENDING_MS = 1000;
+
+// Print one line of a cue, narrowed when it is wider than maxWidth.
+static void TestCuePrint(const char *text, float x, float y, float scaleX, float scaleY, float maxWidth,
+                         uint8 orientation, const CRGBA &colour)
+{
+    char gxt[PORT3DS_SCRIPT_CUE_TEXT + 1];
+    AsciiToGxtChar(text, gxt);
+    CFont::SetOrientation(orientation);
+    CFont::SetColor(colour);
+    CFont::SetScale(scaleX, scaleY);
+    const float width = CFont::GetStringWidth(gxt, true, false);
+    if (width > maxWidth)
+        CFont::SetScale(scaleX * maxWidth / width, scaleY);
+    CFont::PrintString(x, y, gxt);
+}
+
+void PortTestDrawCue()
+{
+    if (!testInputActive || testCueStep < 0 || PortRenderIsBottomPass())
+        return;
+    const Port3dsScriptStep &cue = testInput.steps[testCueStep];
+    const unsigned end = Port3dsInputScriptCueEnd(testInput, testCueStep);
+    const unsigned left = end > testInputClock ? end - testInputClock : 0;
+    const bool ending = left <= CUE_ENDING_MS;
+    char word[PORT3DS_SCRIPT_NAME_MAX];
+    for (int i = 0; i < PORT3DS_SCRIPT_NAME_MAX; i++)
+        word[i] = cue.label[i] >= 'a' && cue.label[i] <= 'z' ? (char)(cue.label[i] - 'a' + 'A') : cue.label[i];
+    char seconds[12];
+    snprintf(seconds, sizeof(seconds), "%u", (left + 999) / 1000);
+    char text[PORT3DS_SCRIPT_CUE_TEXT + 1];
+    Port3dsScriptCueText(cue, text);
+
+    RwRenderStateSet(rwRENDERSTATEZTESTENABLE, (void *)FALSE);
+    RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, (void *)FALSE);
+    RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void *)TRUE);
+    RwRenderStateSet(rwRENDERSTATESRCBLEND, (void *)rwBLENDSRCALPHA);
+    RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void *)rwBLENDINVSRCALPHA);
+    const CFontDetails saved = CFont::GetDetails();
+    const float width = (float)RsGlobal.screenWidth;
+    CSprite2d::DrawRect(CRect(CUE_BOX_SIDE, CUE_BOX_TOP, width - CUE_BOX_SIDE, text[0] ? CUE_BOX_BOTTOM : CUE_TEXT_TOP),
+                        ending ? CRGBA(150, 0, 0, 235) : CRGBA(0, 0, 0, 215));
+
+    CFont::SetBackground(false, false);
+    CFont::SetJustify(false);
+    CFont::SetProportional(true);
+    CFont::SetFontStyle(FO_FONT_STYLE_STANDARD);
+    CFont::SetCentreSize(width);
+    CFont::SetWrapx(width);
+    CFont::SetRightJustifyWrap(0.0f);
+    CFont::SetSlant(0.0f);
+    CFont::SetAlphaFade(255.0f);
+    CFont::SetEdge(0);
+    CFont::SetDropShadowPosition(0);
+    const float inner = width - 2.0f * CUE_MARGIN;
+    const CRGBA white(255, 255, 255, 255), yellow(255, 225, 0, 255);
+    testCueDrawing = true;
+    TestCuePrint(word, CUE_MARGIN, CUE_WORD_TOP, CUE_WORD_SCALE_X, CUE_WORD_SCALE_Y, inner - CUE_SECONDS_WIDTH,
+                 FO_LEFT, ending ? yellow : white);
+    TestCuePrint(seconds, width - CUE_MARGIN, CUE_WORD_TOP, CUE_WORD_SCALE_X, CUE_WORD_SCALE_Y, CUE_SECONDS_WIDTH,
+                 FO_RIGHT, yellow);
+    if (text[0])
+        TestCuePrint(text, CUE_MARGIN, CUE_TEXT_TOP, CUE_TEXT_SCALE_X, CUE_TEXT_SCALE_Y, inner, FO_LEFT, white);
+    testCueDrawing = false;
+    CFont::RenderFontBuffer();
+    CFont::SetDetails(saved);
 }
 
 bool PortTestMissionKeyDown(int key)

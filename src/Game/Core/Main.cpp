@@ -943,6 +943,9 @@ void Render2dStuffAfterFade()
     PORT_RENDER(PORT_RENDER_TEXT, RenderFontBuffer());
     CSprite2d::EndCentred43();
     CCredits::Render();
+#if defined(PLATFORM_3DS) && defined(GTASA_3DS_TEST_HARNESS)
+    PortTestDrawCue();
+#endif
 }
 
 // libGTASA's DWARF declares MultiPlayerMapDatFiles (4739, no location), as Android's text does. With no parameters

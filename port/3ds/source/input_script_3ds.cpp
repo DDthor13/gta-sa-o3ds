@@ -192,6 +192,7 @@ const CommandName commandNames[] = {
     {"mvar", PORT3DS_SCRIPT_MISSION_VAR},
     {"await", PORT3DS_SCRIPT_AWAIT},
     {"aimjet", PORT3DS_SCRIPT_AIM_JET},
+    {"cue", PORT3DS_SCRIPT_CUE},
 };
 
 struct ButtonName
@@ -363,6 +364,22 @@ bool ParseName(const char *field, char *name)
             return false;
     }
     memcpy(name, field, length + 1);
+    return true;
+}
+
+// Pack a cue's instruction text into six values, four characters to each.
+bool ParseCueText(const char *field, long *value)
+{
+    size_t length = strlen(field);
+    if (length > PORT3DS_SCRIPT_CUE_TEXT)
+        return false;
+    for (size_t i = 0; i < length; i++) {
+        char c = field[i];
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == ' ' || c == ',' ||
+              c == '.' || c == '-'))
+            return false;
+        value[i / 4] |= (long)c << (8 * (i % 4));
+    }
     return true;
 }
 
@@ -606,6 +623,11 @@ bool ParseCommand(int command, char **fields, int count, Port3dsScriptStep *step
         break;
     case PORT3DS_SCRIPT_NAME:
         if (count != 1 || !ParseName(fields[0], step->label))
+            return false;
+        break;
+    case PORT3DS_SCRIPT_CUE:
+        if (count < 1 || count > 2 || !ParseName(fields[0], step->label) ||
+            (count == 2 && (strcmp(fields[0], "-") == 0 || !ParseCueText(fields[1], value))))
             return false;
         break;
     case PORT3DS_SCRIPT_TIME: {
@@ -1095,6 +1117,13 @@ int ParseLine(char *line, Port3dsScriptStep *step)
         if (count == MAX_FIELDS)
             return -1;
         fields[count++] = c;
+        // The text of a cue is one field that runs to the end of the line.
+        if (count == 4 && strcasecmp(fields[1], "cue") == 0) {
+            char *end = c + strlen(c);
+            while (end[-1] == ' ' || end[-1] == '\t' || end[-1] == '\r')
+                *--end = '\0';
+            break;
+        }
         while (*c && *c != ' ' && *c != '\t' && *c != '\r')
             c++;
     }
@@ -1669,6 +1698,21 @@ int Port3dsInputScriptStep(const Port3dsInputScript &script, int current, unsign
     if (current + 1 < script.count && (script.steps[current + 1].time <= elapsed || (current >= 0 && arrived)))
         return current + 1;
     return current;
+}
+
+void Port3dsScriptCueText(const Port3dsScriptStep &step, char *text)
+{
+    for (int i = 0; i < PORT3DS_SCRIPT_CUE_TEXT; i++)
+        text[i] = (char)(step.args[i / 4] >> (8 * (i % 4)));
+    text[PORT3DS_SCRIPT_CUE_TEXT] = '\0';
+}
+
+unsigned Port3dsInputScriptCueEnd(const Port3dsInputScript &script, int step)
+{
+    for (int i = step + 1; i < script.count; i++)
+        if (script.steps[i].command == PORT3DS_SCRIPT_CUE)
+            return script.steps[i].time;
+    return script.steps[script.count - 1].time;
 }
 
 Port3dsInputState Port3dsInputScriptHeld(const Port3dsInputScript &script, int step)

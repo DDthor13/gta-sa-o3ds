@@ -33,6 +33,8 @@ bool PortTestHudHidden();
 bool PortTestTextsHidden();
 // True while the help box and a script's own drawing are left out of a shot too.
 bool PortTestOverlaysHidden();
+// Draw the script's cue and its countdown over the finished top screen picture.
+void PortTestDrawCue();
 bool PortTestHarnessNewGameActive();
 bool PortTestHarnessShouldAutoStartNewGame();
 bool PortTestControlLogged();
