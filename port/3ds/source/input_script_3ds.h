@@ -99,6 +99,10 @@ enum Port3dsScriptCommand
     // vpath PART N: configure one stage of the vertex submission path.
     PORT3DS_SCRIPT_VERTEX_PATH,
     // traffic 0|1: no ambient cars or peds, area cleared
+    // - 0 removes random and parked vehicles within 400 m, then makes no more
+    // - mission vehicles, the player's own and those of other commands stay
+    // - trains, aircraft, roadblocks and emergency services can still appear
+    // - each snap logs the vehicles near the player, his own left out
     PORT3DS_SCRIPT_TRAFFIC,
     // density PEDS CARS: set ambient population density percentages.
     PORT3DS_SCRIPT_DENSITY,

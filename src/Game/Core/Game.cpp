@@ -142,6 +142,9 @@
 #if defined(PLATFORM_3DS) && defined(GTASA_3DS_TEST_HARNESS)
 // Test harness camera moves, placed from this frame's positions of their subject.
 void PortTestCameraUpdate();
+// Test harness traffic control, applied after the scripts and before anything spawns.
+void PortTestTrafficUpdate();
+bool PortTestTrafficOff();
 #endif
 
 class CAutomobile;
@@ -620,6 +623,9 @@ void CGame::Process()
         CWeather::Update();
 
         PORT_UPDATE(PORT_UPDATE_SCRIPT, CTheScripts::Process());
+#if defined(PLATFORM_3DS) && defined(GTASA_3DS_TEST_HARNESS)
+        PortTestTrafficUpdate();
+#endif
         PORT_UPDATE_ADD(PORT_UPDATE_COUNT_SCRIPTS, CTheScripts::ScriptsUpdated);
         PORT_UPDATE_ADD(PORT_UPDATE_COUNT_SCRIPT_COMMANDS, CTheScripts::CommandsExecuted);
 
@@ -655,7 +661,11 @@ void CGame::Process()
 
         CWeapon::UpdateWeapons();
 
+#if defined(PLATFORM_3DS) && defined(GTASA_3DS_TEST_HARNESS)
+        if (!CCutsceneMgr::IsCutsceneRunning() && !PortTestTrafficOff())
+#else
         if (!CCutsceneMgr::IsCutsceneRunning())
+#endif
             PORT_UPDATE(PORT_UPDATE_CARS, CTheCarGenerators::Process());
 
         if (CReplay::Mode != REPLAY_MODE_PLAYBACK)
