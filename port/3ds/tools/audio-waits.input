@@ -1,0 +1,32 @@
+# Test input script: waits of the game thread for the audio stream thread.
+# Use: emulator-run.py --until-control --hold 160 --hold-until 'clean exit'
+#      --capture-on 'test input: snap: \S+ ' --input-script FILE
+# The radio plays in a Savanna when mission 28 starts, so its opening cutscene
+# waits for the radio to stop and for its own track to open. The mission then
+# passes on its debug key, with the radio on in a second Savanna, and the
+# mission-passed tune waits for that radio.
+# Log: each "audio waits snap" line lists the places that have waited since the
+# start of the run as name=count/total/longest@game time, in milliseconds.
+# - snap cutscene: cutscene.radio, cutscene.open and cutscene.stop
+# - snap tune: beat.radio as well
+0      name audwait
+10     endmission
+20     time 12:00
+30     weather 1
+40     traffic 0
+50     top2d 0
+60     snap start
+2000   vehicle savanna 2490,-1668 90
+12000  snap radio
+14000  mission 28
+20000  A                  # skip the cutscene
+20300  -
+24000  A
+24300  -
+36000  snap cutscene
+38000  vehicle savanna 2490,-1668 90
+48000  snap radio2
+50000  missionkey S       # pass the mission
+54000  snap tune
+66000  snap after
+68000  quit

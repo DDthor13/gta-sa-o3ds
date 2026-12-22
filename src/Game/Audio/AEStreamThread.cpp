@@ -8,6 +8,7 @@
 #include <string.h>
 #ifdef PLATFORM_3DS
 #include <3ds.h>
+#include "../Core/Timer.h"
 #include "audio_stats_3ds.h"
 #include "memory_3ds.h"
 #include "suspend_3ds.h"
@@ -34,6 +35,9 @@ public:
 };
 }
 #endif
+#else
+#define PORT_AUDIO_WAIT_BEGIN(name)
+#define PORT_AUDIO_WAIT_END(name, place)
 #endif
 
 #include "AEUserRadioTrackManager.h"
@@ -406,7 +410,9 @@ void CAEStreamThread::PlayTrack(unsigned int TrackID, int NextTrackID, unsigned 
     if (!m_bInitialised || !m_pStreamingChannel)
         return;
 
+    PORT_AUDIO_WAIT_BEGIN(wait);
     EnterCriticalSection(&m_mutex);
+    PORT_AUDIO_WAIT_END(wait, PORT_AUDIO_WAIT_REQUEST_LOCK);
 
     if (m_pStreamingChannel->GetPlayTime() == STREAM_STATUS_READY)
         m_pStreamingChannel->Stop();
@@ -845,7 +851,9 @@ void CAEStreamThread::StopTrack()
         return;
 
 #if defined(PLATFORM_3DS) || defined(PLATFORM_LINUX)
+    PORT_AUDIO_WAIT_BEGIN(wait);
     EnterCriticalSection(&m_mutex);
+    PORT_AUDIO_WAIT_END(wait, PORT_AUDIO_WAIT_REQUEST_LOCK);
     m_bShouldStop = true;
     m_bNeedService = false;
     m_requestGen++;

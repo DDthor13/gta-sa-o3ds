@@ -184,6 +184,96 @@ public:
     int GetStreamID() { return id; }
 };
 
+// Move the clock on by the ticks that read back as exactly this many microseconds.
+void PassUs(unsigned long long us)
+{
+    fakeTick += (us * SYSCLOCK_ARM11 + 999999ULL) / 1000000ULL;
+}
+
+// End a wait of the given length at a place, with the game clock at gameMs.
+void Wait(PortAudioWaitPlace place, unsigned us, uint32_t gameMs)
+{
+    unsigned long long start = PortAudioWaitBegin();
+    PassUs(us);
+    PortAudioWaitEnd(place, start, gameMs);
+}
+
+// Verify the waits of the game thread: what counts, the longest one, suspended time and the lines.
+void TestGameThreadWaits()
+{
+    ResetHostStubs(0);
+    char text[560];
+    PortAudioWaitSnapshot wait;
+
+    // A run without a wait says so at a snap only.
+    PortAudioWaitsFormat(text, sizeof(text));
+    CHECK(strcmp(text, "none") == 0);
+    PortAudioWaitsReport(NULL);
+    CHECK(reportCount == 0);
+    PortAudioWaitsReport("start");
+    CHECK(reportCount == 1 && strcmp(lastReportEvent, "audio waits snap") == 0);
+    CHECK(strcmp(lastReportDetail, "label=start none") == 0);
+
+    // A free lock or a loop without a pass is no wait.
+    Wait(PORT_AUDIO_WAIT_REQUEST_LOCK, 99, 10);
+    PortAudioWaitGet(PORT_AUDIO_WAIT_REQUEST_LOCK, &wait);
+    CHECK(wait.count == 0 && wait.totalUs == 0 && wait.longestUs == 0);
+    PortAudioWaitsReport(NULL);
+    CHECK(reportCount == 1);
+
+    // Counting writes no line by itself, and the longest wait keeps its time.
+    Wait(PORT_AUDIO_WAIT_BEAT_RADIO, 40000, 5000);
+    Wait(PORT_AUDIO_WAIT_BEAT_RADIO, 1250300, 65000);
+    Wait(PORT_AUDIO_WAIT_BEAT_RADIO, 60000, 125000);
+    Wait(PORT_AUDIO_WAIT_CUTSCENE_OPEN, 100, 90000);
+    CHECK(reportCount == 1);
+    PortAudioWaitGet(PORT_AUDIO_WAIT_BEAT_RADIO, &wait);
+    CHECK(wait.count == 3 && wait.totalUs == 1350300 && wait.longestUs == 1250300 && wait.longestAtMs == 65000);
+    PortAudioWaitsFormat(text, sizeof(text));
+    CHECK(strcmp(text, "cutscene.open=1/0.1/0.1@90000 beat.radio=3/1350.3/1250.3@65000") == 0);
+
+    // The periodic line follows a change, and a snap repeats the totals.
+    PortAudioWaitsReport(NULL);
+    CHECK(reportCount == 2 && strcmp(lastReportEvent, "audio waits") == 0 && strcmp(lastReportDetail, text) == 0);
+    PortAudioWaitsReport(NULL);
+    CHECK(reportCount == 2);
+    PortAudioWaitsReport("tune");
+    CHECK(reportCount == 3 && strstr(lastReportDetail, "label=tune cutscene.open=") == lastReportDetail);
+
+    // Minutes in the HOME Menu are left out of the wait around them and of later ones.
+    unsigned long long start = PortAudioWaitBegin();
+    PassUs(20000);
+    unsigned long long pump = PortAudioWaitBegin();
+    PassUs(300000000);
+    PortAudioWaitSuspended(pump);
+    PassUs(10000);
+    PortAudioWaitEnd(PORT_AUDIO_WAIT_CUTSCENE_STOP, start, 130000);
+    PortAudioWaitGet(PORT_AUDIO_WAIT_CUTSCENE_STOP, &wait);
+    CHECK(wait.count == 1 && wait.longestUs == 30000);
+    Wait(PORT_AUDIO_WAIT_CUTSCENE_STOP, 45000, 140000);
+    PortAudioWaitGet(PORT_AUDIO_WAIT_CUTSCENE_STOP, &wait);
+    CHECK(wait.count == 2 && wait.totalUs == 75000 && wait.longestUs == 45000 && wait.longestAtMs == 140000);
+
+    // Every place has its own name, and long lines are cut at the end of the buffer.
+    static const char *const names[PORT_AUDIO_WAIT_PLACES] = {
+        "reset.radio=", "reset.track=", "cutscene.radio=", "cutscene.track=", "cutscene.open=", "cutscene.stop=",
+        "beat.radio=", "beat.track=", "ambience.stop=", "user.skip=", "request.lock=", "user.tracks=",
+    };
+    for (int i = 0; i < PORT_AUDIO_WAIT_PLACES; i++)
+        Wait((PortAudioWaitPlace)i, 1000, 150000);
+    PortAudioWaitsFormat(text, sizeof(text));
+    const char *at = text;
+    for (int i = 0; i < PORT_AUDIO_WAIT_PLACES && at; i++) {
+        at = strstr(at, names[i]);
+        CHECK(at != NULL);
+    }
+    char small[24];
+    memset(small, 'x', sizeof(small));
+    PortAudioWaitsFormat(small, sizeof(small) - 1);
+    CHECK(strcmp(small, "reset.radio=1/1.0/1.0@") == 0 && small[sizeof(small) - 1] == 'x');
+    PortAudioWaitsReport(NULL);
+}
+
 void TestNormalAndOutputStarved()
 {
     ResetHostStubs(0);
@@ -1064,6 +1154,7 @@ HRESULT STDMETHODCALLTYPE CAEDataStream::Stat(STATSTG *, DWORD) { return E_NOTIM
 
 int main()
 {
+    TestGameThreadWaits();
     TestNormalAndOutputStarved();
     TestDecoderStarved();
     TestStreamOverrun();

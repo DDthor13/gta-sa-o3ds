@@ -39,6 +39,8 @@
 #include "AEWMADecoder.h"
 #ifdef PLATFORM_3DS
 #include <string>
+#include "../Core/Timer.h"
+#include "audio_stats_3ds.h"
 #include "diag_hooks_3ds.h"
 #include "usertracks_scan_3ds.h"
 
@@ -259,8 +261,10 @@ bool CUserTracksStuff::InitializeUtrax()
     UserFilesFolder();  // taken here, on the game's thread, before the stream thread reads it (see above)
 #ifdef PLATFORM_3DS
     // Drain Phase 2 stream opens before freeing and reloading user-track metadata.
+    PORT_AUDIO_WAIT_BEGIN(wait);
     PortWaitStreamIdle();
     PortUserTrackLockScope trackLock;
+    PORT_AUDIO_WAIT_END(wait, PORT_AUDIO_WAIT_USER_TRACKS);
     if (m_pTrackInfo)
     {
         CMemoryMgr::Free(m_pTrackInfo);

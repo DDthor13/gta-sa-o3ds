@@ -32,6 +32,12 @@
 #include "../Vehicles/handlingMgr.h"
 #include "../Core/Camera.h"
 #include "../Control/replay.h"
+#ifdef PLATFORM_3DS
+#include "audio_stats_3ds.h"
+#else
+#define PORT_AUDIO_WAIT_BEGIN(name)
+#define PORT_AUDIO_WAIT_END(name, place)
+#endif
 
 // the radio channel's streams (the hardware client's channel)
 enum eRadioStreams
@@ -331,12 +337,14 @@ void CAERadioTrackManager::Service(int TrackPlayTime)
             CPad::GetPad(0)->UserTrackSkipButtonJustPressed())
         {
             StopRadio(NULL, true);
+            PORT_AUDIO_WAIT_BEGIN(wait);
             while (IsRadioOn())
             {
                 Service(AEAudioHardware.GetTrackPlayTime());
                 AEAudioHardware.Service();
                 Sleep(1);
             }
+            PORT_AUDIO_WAIT_END(wait, PORT_AUDIO_WAIT_USER_SKIP);
             StartRadio(m_ActiveSettings.StationID, m_ActiveSettings.BassSetting, m_ActiveSettings.BassFactor, true);
         }
 

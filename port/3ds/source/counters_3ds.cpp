@@ -2124,6 +2124,7 @@ void Snap(const char *label)
 #ifdef GTASA_3DS_RENDER_STAGES
         WriteRenderLog(snapped, label);
 #endif
+        PortAudioWaitsReport(label);
 #ifdef GTASA_3DS_GARAGE_CHECK
         PortGarageCheckWrite(label);
 #endif
