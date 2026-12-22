@@ -243,13 +243,14 @@ static const PortScreenOverride kScreenOverrides[] = {
           {MENUOPT_STICK_CURVE, "3DS_SCV", TI_OPTION, SCR_CONTROLLER_JOYPADSETTINGS, 0, 57, 186, {MENU_ALIGN_LEFT, 0}},
           {MENUOPT_GYRO_AIM, "3DS_GYR", TI_OPTION, SCR_CONTROLLER_JOYPADSETTINGS, 0, 57, 216, {MENU_ALIGN_LEFT, 0}},
           {MENUOPT_SLIDER_GYRO_SENS, "3DS_GYS", TI_OPTION, SCR_CONTROLLER_JOYPADSETTINGS, 0, 57, 246, {MENU_ALIGN_LEFT, 0}},
-          {MENUOPT_JUMP, "3DS_AXI", TI_ENTER, SCR_3DS_AXIS_INVERT, 0, 57, 282, {MENU_ALIGN_LEFT, 0}},
+          {MENUOPT_GYRO_CALIBRATE, "3DS_GYC", TI_OPTION, SCR_CONTROLLER_JOYPADSETTINGS, 0, 57, 276, {MENU_ALIGN_LEFT, 0}},
+          {MENUOPT_JUMP, "3DS_AXI", TI_ENTER, SCR_3DS_AXIS_INVERT, 0, 57, 312, {MENU_ALIGN_LEFT, 0}},
           {MENUOPT_BACK, "FEDS_TB", TI_ENTER, SCR_CONTROLLER_CONFIG_PC, 0, 320, 360, {MENU_ALIGN_CENTRE, 0}},
       }}},
     {SCR_3DS_AXIS_INVERT,
      {"3DS_AXI",
       SCR_CONTROLLER_JOYPADSETTINGS,
-      6,
+      7,
       {
           {MENUOPT_ONOFF_JOY_LEFT_X_INVERSION, "FEJ_INX", TI_OPTION, SCR_3DS_AXIS_INVERT, 0, 57, 108, {MENU_ALIGN_LEFT, 0}},
           {MENUOPT_ONOFF_JOY_LEFT_Y_INVERSION, "FEJ_INY", TI_OPTION, SCR_3DS_AXIS_INVERT, 0, 57, 140, {MENU_ALIGN_LEFT, 0}},
@@ -1032,6 +1033,11 @@ bool PortFrontendHandleOption(CMenuManager *menu, uint8 action, int8 leftRight)
             return false;
         SetGyroSensitivity(GetGyroSensitivity() + leftRight);
         return true;
+    case MENUOPT_GYRO_CALIBRATE:
+        if (leftRight != 0)
+            return false;
+        PortGyroCalibrateStart();
+        return true;
     case MENUOPT_UPDATE_OPEN:
         if (menu->m_MainMenu)
         {
@@ -1216,6 +1222,9 @@ bool PortFrontendDrawHelperText(CMenuManager *menu, char *passedHelper)
                 break;
             case MENUOPT_3DS_TOP_2D:
                 hint = "A/L/R: CYCLE 2D MODE   B: BACK";
+                break;
+            case MENUOPT_GYRO_CALIBRATE:
+                hint = "A: CALIBRATE AT REST   B: BACK";
                 break;
             case MENUOPT_JUMP:
             case MENUOPT_JUMP_MOUSEJOYPAD:
@@ -1561,6 +1570,7 @@ bool PortFrontendGetEntryLabel(const CMenuManager *menu, Int32 optionIndex, char
         {"3DS_SCV", "STICK CURVE"},
         {"3DS_GYR", "GYRO AIM"},
         {"3DS_GYS", "GYRO SENSITIVITY"},
+        {"3DS_GYC", "CALIBRATE GYRO"},
         {"3DS_AXI", "AXIS INVERSIONS"},
     };
     for (size_t i = 0; i < sizeof(kEntryLabels) / sizeof(kEntryLabels[0]); i++)
@@ -1667,6 +1677,12 @@ char *PortFrontendGetOptionValue(uint8 action, char *printBuf)
         char text[16];
         sprintf(text, "%d/10", (int)GetGyroSensitivity());
         AsciiToGxtChar(text, printBuf);
+        return printBuf;
+    }
+    case MENUOPT_GYRO_CALIBRATE:
+    {
+        static const char *const kCalibrationLabels[5] = {"START", "KEEP STILL", "DONE", "MOVED", "NO SENSOR"};
+        AsciiToGxtChar(kCalibrationLabels[PortGyroCalibrationResult()], printBuf);
         return printBuf;
     }
     default:

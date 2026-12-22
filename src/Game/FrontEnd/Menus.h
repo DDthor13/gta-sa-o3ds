@@ -205,6 +205,7 @@ enum
     MENUOPT_STICK_CURVE,
     MENUOPT_GYRO_AIM,
     MENUOPT_SLIDER_GYRO_SENS,
+    MENUOPT_GYRO_CALIBRATE,
 #endif
     MENUOPT_ONOFF_VSYNC,  // Display Setup's Vertical Sync row (Frontend_PC.cpp's GetVerticalSync), not PC's
     MENUOPT_ONOFF_DISCORD,  // Display Setup > Advanced's Discord Presence row (discord_presence.cpp), not PC's

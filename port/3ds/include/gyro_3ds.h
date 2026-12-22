@@ -73,6 +73,25 @@ struct PortGyroStillness {
     float spreadDps;
 };
 
+// Outcome of the last calibration the player asked for.
+enum {
+    PORT_GYRO_CALIBRATION_IDLE = 0,
+    PORT_GYRO_CALIBRATION_RUNNING = 1,
+    PORT_GYRO_CALIBRATION_DONE = 2,
+    PORT_GYRO_CALIBRATION_MOVED = 3,
+    PORT_GYRO_CALIBRATION_FAILED = 4
+};
+
+struct PortGyroCalibration {
+    int result;
+    int framesLeft;
+    float waitSec;
+    int blocks;
+    float first[3];
+    float firstAccel[3];
+    float total[3];
+};
+
 struct PortGyroState {
     bool hardwareEnabled;
     bool accelEnabled;
@@ -88,6 +107,7 @@ struct PortGyroState {
     float biasY;
     float biasZ;
     PortGyroStillness still;
+    PortGyroCalibration calibration;
     float upX;
     float upY;
     float upZ;
@@ -147,8 +167,13 @@ void PortGyroShutdown();
 
 // Start from the bias of an earlier session, unless this session has already learned one.
 void PortGyroSetStoredBias(const float bias[3]);
+// Measure the bias over about two seconds of rest, after a second for the button press to settle.
+// - powers the sensors for that time, in a menu and with gyro aiming off too
+// - any motion ends it with PORT_GYRO_CALIBRATION_MOVED and keeps the old bias
+void PortGyroCalibrateStart();
+int PortGyroCalibrationResult();
 // Give the bias once when it differs from the stored one and is due for storing.
-// - at most one per five minutes of sampling
+// - at most one per five minutes of sampling, except right after a calibration
 bool PortGyroTakeBiasToStore(float bias[3]);
 
 #ifdef GTASA_3DS_TEST_HARNESS

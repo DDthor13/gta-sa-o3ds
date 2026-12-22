@@ -1587,6 +1587,11 @@ void PortBottomDescribeMenuOption(PortBottomMenuItemId itemId, bool inMainMenu, 
         outDesc->optionTitle = "GYRO SENSITIVITY";
         outDesc->body = "Adjusts gyroscope aiming responsiveness from 1 to 10, automatically scaled with sniper and camera zoom. Default: 5.";
         break;
+    case PORT_MENU_ITEM_CTRL_GYRO_CALIBRATE:
+        outDesc->screenTitle = "JOYPAD SETTINGS";
+        outDesc->optionTitle = "CALIBRATE GYRO";
+        outDesc->body = "Stops aim drift. Lay the console on a table, press A, and do not touch it for three seconds. Repeat if it reports movement.";
+        break;
     case PORT_MENU_ITEM_CTRL_AXIS_INVERT:
         outDesc->screenTitle = "JOYPAD SETTINGS";
         outDesc->optionTitle = "AXIS INVERSIONS";

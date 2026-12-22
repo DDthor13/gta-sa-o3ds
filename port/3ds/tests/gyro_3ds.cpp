@@ -589,6 +589,21 @@ void TestRatesAfterLearning()
     }
 }
 
+void TestModeOff()
+{
+    // With gyro aiming off, play powers nothing up, moves nothing, learns nothing, and stores nothing.
+    Hand hand;
+    float bias[3];
+    StartHand(&hand, -24, -17, -34, 0.3f);
+    PortGyroSetMode(PORT_GYRO_OFF);
+    Turn(&hand, 20.0f, 0.0f, 0.0f, false);
+    Turn(&hand, 5.0f, 60.0f, 30.0f, true);
+    CHECK(hand.yawDeg == 0.0f && hand.pitchDeg == 0.0f);
+    CHECK(hand.backend.enableCalls == 0 && hand.backend.accelEnableCalls == 0);
+    CHECK(hand.backend.calibrationReads == 0);
+    CHECK(!PortGyroTakeBiasToStore(bias));
+}
+
 void TestBiasSeedAndStorage()
 {
     Hand hand;
@@ -938,6 +953,113 @@ void TestHardwareTransitionPairing()
     CHECK(backend.accelEnableCalls == backend.accelDisableCalls);
 }
 
+// Run the menu for a while with the console lying at rest or being turned.
+void MenuFrames(Hand *hand, float seconds, float yawDps)
+{
+    const float share = 0.70710678f;
+    const int frames = (int)(seconds * 30.0f + 0.5f);
+    for (int i = 0; i < frames; i++) {
+        for (sensor.nowSec += 1.0 / 30.0; sensor.nextSec <= sensor.nowSec;) {
+            const float y = Tremor(hand, 1) + yawDps * share;
+            const float z = Tremor(hand, 2) + yawDps * share;
+            WriteEntry(&hand->backend, hand->offset[0] + Counts(Tremor(hand, 0) * kCounts),
+                       hand->offset[1] + Counts(y * kCounts), hand->offset[2] + Counts(z * kCounts));
+        }
+        PortGyroSyncActive(false);
+        PortGyroSample();
+    }
+}
+
+void TestCalibration()
+{
+    Hand hand;
+    float bias[3];
+
+    // At rest in a menu the sensors run for about three seconds, then the value is stored at once.
+    for (int mode = PORT_GYRO_OFF; mode <= PORT_GYRO_AIMING; mode++) {
+        StartHand(&hand, 58, -58, 58, 0.1f);
+        PortGyroSetMode(mode);
+        MenuFrames(&hand, 1.0f, 0.0f);
+        CHECK(hand.backend.enableCalls == 0 && PortGyroCalibrationResult() == PORT_GYRO_CALIBRATION_IDLE);
+        PortGyroCalibrateStart();
+        CHECK(hand.backend.enableCalls == 1 && hand.backend.accelEnableCalls == 1);
+        MenuFrames(&hand, 2.5f, 0.0f);
+        CHECK(PortGyroCalibrationResult() == PORT_GYRO_CALIBRATION_RUNNING);
+        CHECK(!PortGyroTakeBiasToStore(bias));
+        MenuFrames(&hand, 1.0f, 0.0f);
+        CHECK(PortGyroCalibrationResult() == PORT_GYRO_CALIBRATION_DONE);
+        CHECK(hand.backend.disableCalls == 1 && hand.backend.accelDisableCalls == 1);
+        CHECK(PortGyroTakeBiasToStore(bias) && BiasNear(hand, bias, 0.05f));
+        CHECK(!PortGyroTakeBiasToStore(bias));
+        CHECK(PortGyroGetMode() == mode);
+
+        // The result stays on the menu until play resumes.
+        MenuFrames(&hand, 5.0f, 0.0f);
+        CHECK(PortGyroCalibrationResult() == PORT_GYRO_CALIBRATION_DONE && hand.backend.enableCalls == 1);
+        PortGyroSyncActive(true);
+        CHECK(PortGyroCalibrationResult() == PORT_GYRO_CALIBRATION_IDLE);
+    }
+
+    // The new value holds in the very next aim.
+    Turn(&hand, 0.2f, 0.0f, 0.0f, true);
+    Turn(&hand, 5.0f, 0.0f, 0.0f, true);
+    CHECK(fabsf(hand.yawDeg) < 0.05f && fabsf(hand.pitchDeg) < 0.05f);
+
+    // A turn, a knock, an unsteady hand, or a tilt is rejected and leaves the old bias in place.
+    for (int motion = 0; motion < 4; motion++) {
+        Learn(&hand, bias);
+        PortGyroCalibrateStart();
+        MenuFrames(&hand, 1.8f, 0.0f);
+        if (motion == 0)
+            MenuFrames(&hand, 0.5f, 3.0f);
+        else if (motion == 1)
+            WriteEntry(&hand.backend, 0, 0, 2000);
+        else if (motion == 2)
+            hand.tremorDps = 1.0f;
+        else
+            hand.backend.hwAccelY += 40;
+        MenuFrames(&hand, 3.0f, 0.0f);
+        CHECK(PortGyroCalibrationResult() == PORT_GYRO_CALIBRATION_MOVED);
+        CHECK(hand.backend.enableCalls == hand.backend.disableCalls);
+        CHECK(!PortGyroTakeBiasToStore(bias));
+        hand.tremorDps = 0.1f;
+        Turn(&hand, 5.0f, 0.0f, 0.0f, true);
+        CHECK(fabsf(hand.yawDeg) < 0.1f && fabsf(hand.pitchDeg) < 0.1f);
+    }
+
+    // The press that starts it shakes the console, which the first second forgives.
+    StartHand(&hand, 58, -58, 58, 0.1f);
+    PortGyroCalibrateStart();
+    MenuFrames(&hand, 0.5f, 20.0f);
+    MenuFrames(&hand, 3.0f, 0.0f);
+    CHECK(PortGyroCalibrationResult() == PORT_GYRO_CALIBRATION_DONE);
+
+    // It fails without a sensor or without samples, and leaving the menu or suspending ends it.
+    StartHand(&hand, 0, 0, 0, 0.0f);
+    hand.backend.enableShouldFail = true;
+    PortGyroCalibrateStart();
+    CHECK(PortGyroCalibrationResult() == PORT_GYRO_CALIBRATION_FAILED);
+    hand.backend.enableShouldFail = false;
+    hand.backend.enableCalls = 0;
+    PortGyroCalibrateStart();
+    for (int i = 0; i < 600; i++) {
+        PortGyroSyncActive(false);
+        PortGyroSample();
+    }
+    CHECK(PortGyroCalibrationResult() == PORT_GYRO_CALIBRATION_FAILED);
+    PortGyroCalibrateStart();
+    PortGyroSyncActive(true);
+    CHECK(PortGyroCalibrationResult() == PORT_GYRO_CALIBRATION_IDLE);
+    PortGyroSyncActive(false);
+    PortGyroCalibrateStart();
+    PortGyroSuspend();
+    CHECK(PortGyroCalibrationResult() == PORT_GYRO_CALIBRATION_IDLE);
+    PortGyroCalibrateStart();
+    CHECK(PortGyroCalibrationResult() == PORT_GYRO_CALIBRATION_FAILED);
+    PortGyroShutdown();
+    CHECK(hand.backend.enableCalls == hand.backend.disableCalls);
+}
+
 // Yaw reaching the aim, in degrees, from one frame at the current ring position.
 float FrameYawDeg()
 {
@@ -1225,11 +1347,13 @@ int main()
     TestBiasLearning();
     TestBiasRejectsMotion();
     TestRatesAfterLearning();
+    TestModeOff();
     TestBiasSeedAndStorage();
     TestSpikeClamp();
     TestSensitivityScaling();
     TestRuntimeFovInvertOverwriteAndIdempotence();
     TestHardwareTransitionPairing();
+    TestCalibration();
     TestRingIntegration();
     TestRingGuards();
     TestRingPeriod();

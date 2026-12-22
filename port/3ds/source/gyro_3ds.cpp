@@ -49,6 +49,14 @@ const int kBiasMaxBlocks = 30;
 const float kBiasMaxDps = 20.0f;
 const float kBiasSeedMaxDps = 10.0f;
 
+// A calibration asks for real rest: a table, or a hand far steadier than play needs.
+const float kRestWaitSec = 1.0f;
+const int kRestBlocks = 4;
+const float kRestSpreadDps = 0.5f;
+const float kRestDriftDps = 0.3f;
+const float kRestAccel = 8.0f;
+const int kRestMaxFrames = 600;
+
 // Storing the bias: least change, least evidence, and least playing time between writes.
 const float kBiasStoreDps = 0.3f;
 const int kBiasStoreBlocks = 8;
@@ -70,6 +78,7 @@ bool g_exiting = false;
 float g_storedBias[3];
 bool g_haveStoredBias = false;
 float g_storeWaitSec = 0.0f;
+bool g_storeNow = false;
 PortGyroRingReader g_ring;
 #ifdef __3DS__
 bool g_loggedFirstSample = false;
@@ -183,6 +192,34 @@ void SetBias(PortGyroState *state, const float bias[3], int source, int blocks)
     state->biasBlocks = blocks;
 }
 
+// Averages the calibration blocks, all of which must agree with the first one.
+void CalibrateFromBlock(PortGyroState *state, const float mean[3], const float accel[3])
+{
+    PortGyroCalibration *calibration = &state->calibration;
+    if (calibration->blocks == 0) {
+        memcpy(calibration->first, mean, sizeof(calibration->first));
+        memcpy(calibration->firstAccel, accel, sizeof(calibration->firstAccel));
+        memset(calibration->total, 0, sizeof(calibration->total));
+    }
+    const float zero[3] = {0.0f, 0.0f, 0.0f};
+    if (state->still.spreadDps > kRestSpreadDps || LargestDifference(mean, zero) > kBiasMaxDps ||
+        LargestDifference(mean, calibration->first) > kRestDriftDps ||
+        LargestDifference(accel, calibration->firstAccel) > kRestAccel) {
+        calibration->result = PORT_GYRO_CALIBRATION_MOVED;
+        return;
+    }
+    calibration->blocks++;
+    for (int i = 0; i < 3; i++)
+        calibration->total[i] += mean[i];
+    if (calibration->blocks < kRestBlocks)
+        return;
+    float bias[3];
+    for (int i = 0; i < 3; i++)
+        bias[i] = calibration->total[i] / (float)kRestBlocks;
+    SetBias(state, bias, PORT_GYRO_BIAS_LEARNED, kBiasMaxBlocks);
+    calibration->result = PORT_GYRO_CALIBRATION_DONE;
+}
+
 // Judges a finished block by its spread, then adjusts the bias or counts it as contrary.
 void FinishStillBlock(PortGyroState *state, float coeff)
 {
@@ -201,6 +238,11 @@ void FinishStillBlock(PortGyroState *state, float coeff)
     }
     still->spreadDps = sqrtf(variance) / coeff;
     ResetStillBlock(still);
+
+    if (state->calibration.result == PORT_GYRO_CALIBRATION_RUNNING) {
+        CalibrateFromBlock(state, mean, accel);
+        return;
+    }
 
     const float zero[3] = {0.0f, 0.0f, 0.0f};
     if (still->spreadDps > kStillSpreadDps || LargestDifference(mean, zero) > kBiasMaxDps) {
@@ -249,11 +291,20 @@ void FinishStillBlock(PortGyroState *state, float coeff)
 void AddStillSample(PortGyroState *state, const short rate[3], float periodSec, float coeff)
 {
     PortGyroStillness *still = &state->still;
+    PortGyroCalibration *calibration = &state->calibration;
+    const bool calibrating = calibration->result == PORT_GYRO_CALIBRATION_RUNNING;
+    if (calibrating && calibration->waitSec > 0.0f) {
+        calibration->waitSec -= periodSec;
+        ResetStillness(still);
+        return;
+    }
     for (int i = 0; i < 3; i++) {
         if (still->samples == 0)
             still->first[i] = rate[i];
         const int step = rate[i] - still->first[i];
         if (step > kStillMaxStep || step < -kStillMaxStep) {
+            if (calibrating)
+                calibration->result = PORT_GYRO_CALIBRATION_MOVED;
             ResetStillness(still);
             return;
         }
@@ -412,6 +463,8 @@ void EnableHardware()
 
 void DisableHardware()
 {
+    if (g_state.calibration.result == PORT_GYRO_CALIBRATION_RUNNING)
+        g_state.calibration.result = PORT_GYRO_CALIBRATION_IDLE;
     if (!g_state.hardwareEnabled) {
         g_state.settleFrames = 0;
         ClearPending();
@@ -593,9 +646,16 @@ void CaptureFrame(const PortGyroSamples &samples, int hwAccelX, int hwAccelY, in
 }
 #endif
 
-// Mode the sensors and filter run in; a capture raises it to aiming.
+bool Calibrating()
+{
+    return g_state.calibration.result == PORT_GYRO_CALIBRATION_RUNNING;
+}
+
+// Mode the sensors and filter run in; a calibration or a capture raises it to aiming.
 int ActiveMode()
 {
+    if (Calibrating())
+        return PORT_GYRO_AIMING;
 #ifdef GTASA_3DS_TEST_HARNESS
     if (g_capture.active)
         return PORT_GYRO_AIMING;
@@ -605,12 +665,35 @@ int ActiveMode()
 
 void SyncHardware(bool inGameplay)
 {
-    const int transition = PortGyroDesiredHardwareTransition(g_state.hardwareEnabled, ActiveMode(), inGameplay,
-                                                             g_state.suspended, g_exiting);
+    const int transition = PortGyroDesiredHardwareTransition(g_state.hardwareEnabled, ActiveMode(),
+                                                             inGameplay || Calibrating(), g_state.suspended, g_exiting);
     if (transition > 0)
         EnableHardware();
     else if (transition < 0)
         DisableHardware();
+}
+
+// Offers a good measurement for storing at once and reports either outcome in the log.
+void FinishCalibration()
+{
+    const PortGyroCalibration &calibration = g_state.calibration;
+    if (calibration.result == PORT_GYRO_CALIBRATION_DONE)
+        g_storeNow = true;
+#ifdef __3DS__
+    char detail[96];
+    snprintf(detail, sizeof(detail), "result=%d blocks=%d std=%.2f bias=%.2f,%.2f,%.2f", calibration.result,
+             calibration.blocks, g_state.still.spreadDps, g_state.biasX, g_state.biasY, g_state.biasZ);
+    PortDiagEvent("gyro calibration", detail);
+#endif
+}
+
+// A learned bias is worth storing when it is well founded, has moved, and the last write is old.
+bool LearnedBiasDue()
+{
+    if (g_state.biasSource != PORT_GYRO_BIAS_LEARNED || g_state.biasBlocks < kBiasStoreBlocks || g_storeWaitSec > 0.0f)
+        return false;
+    const float learned[3] = {g_state.biasX, g_state.biasY, g_state.biasZ};
+    return !g_haveStoredBias || LargestDifference(learned, g_storedBias) >= kBiasStoreDps;
 }
 
 }  // namespace
@@ -637,6 +720,7 @@ void PortGyroStateReset(PortGyroState *state)
     state->biasY = 0.0f;
     state->biasZ = 0.0f;
     memset(&state->still, 0, sizeof(state->still));
+    memset(&state->calibration, 0, sizeof(state->calibration));
     ResetGravityReference(state);
     state->pendingYawRad = 0.0f;
     state->pendingPitchRad = 0.0f;
@@ -784,6 +868,9 @@ int PortGyroGetSensitivity()
 
 void PortGyroSyncActive(bool inGameplay)
 {
+    // Leaving the menu ends a calibration and clears its result.
+    if (inGameplay)
+        g_state.calibration.result = PORT_GYRO_CALIBRATION_IDLE;
     SyncHardware(inGameplay);
 }
 
@@ -833,16 +920,19 @@ void PortGyroSample()
     // Overwrite pending deltas every frame so idle frames never stockpile motion.
     float yawRad = 0.0f;
     float pitchRad = 0.0f;
-#ifdef GTASA_3DS_TEST_HARNESS
     PortGyroConfig config = g_config;
     config.mode = ActiveMode();
+#ifdef GTASA_3DS_TEST_HARNESS
     const bool frozen = g_state.consumed;
-#else
-    const PortGyroConfig &config = g_config;
 #endif
+    const bool calibrating = Calibrating();
+    if (calibrating && --g_state.calibration.framesLeft <= 0)
+        g_state.calibration.result = PORT_GYRO_CALIBRATION_FAILED;
     PortGyroStep(&g_state, config, samples, hwAccelX, hwAccelY, hwAccelZ, &yawRad, &pitchRad);
     g_state.pendingYawRad = yawRad;
     g_state.pendingPitchRad = pitchRad;
+    if (calibrating && !Calibrating())
+        FinishCalibration();
     if (g_storeWaitSec > 0.0f)
         g_storeWaitSec -= (float)samples.count * samples.periodSec;
 #ifdef GTASA_3DS_TEST_HARNESS
@@ -960,17 +1050,35 @@ void PortGyroSetStoredBias(const float bias[3])
         SetBias(&g_state, bias, PORT_GYRO_BIAS_STORED, kBiasStoredBlocks);
 }
 
+void PortGyroCalibrateStart()
+{
+    PortGyroCalibration *calibration = &g_state.calibration;
+    calibration->result = PORT_GYRO_CALIBRATION_RUNNING;
+    calibration->framesLeft = kRestMaxFrames;
+    calibration->waitSec = kRestWaitSec;
+    calibration->blocks = 0;
+    ResetStillness(&g_state.still);
+    SyncHardware(false);
+    if (!g_state.hardwareEnabled)
+        calibration->result = PORT_GYRO_CALIBRATION_FAILED;
+}
+
+int PortGyroCalibrationResult()
+{
+    return g_state.calibration.result;
+}
+
 bool PortGyroTakeBiasToStore(float bias[3])
 {
-    if (g_state.biasSource != PORT_GYRO_BIAS_LEARNED || g_state.biasBlocks < kBiasStoreBlocks || g_storeWaitSec > 0.0f)
+    if (!g_storeNow && !LearnedBiasDue())
         return false;
-    const float learned[3] = {g_state.biasX, g_state.biasY, g_state.biasZ};
-    if (g_haveStoredBias && LargestDifference(learned, g_storedBias) < kBiasStoreDps)
-        return false;
-    memcpy(g_storedBias, learned, sizeof(g_storedBias));
+    g_storeNow = false;
+    bias[0] = g_state.biasX;
+    bias[1] = g_state.biasY;
+    bias[2] = g_state.biasZ;
+    memcpy(g_storedBias, bias, sizeof(g_storedBias));
     g_haveStoredBias = true;
     g_storeWaitSec = kBiasStoreWaitSec;
-    memcpy(bias, learned, sizeof(learned));
     return true;
 }
 
@@ -1028,6 +1136,7 @@ void PortGyroHostResetForTest(PortGyroHostBackend *backend)
     g_exiting = false;
     g_haveStoredBias = false;
     g_storeWaitSec = 0.0f;
+    g_storeNow = false;
     memset(&g_ring, 0, sizeof(g_ring));
 #ifdef GTASA_3DS_TEST_HARNESS
     memset(&g_capture, 0, sizeof(g_capture));
