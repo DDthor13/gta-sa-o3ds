@@ -1230,6 +1230,164 @@ static void CheckPhoto()
     CHECK(Port3dsParseInputScript("0 photo 1 2\n", &script) == 1);
 }
 
+// Verify cannon aiming, driving, roadblock and tally command syntax.
+static void CheckStripCommands()
+{
+    CHECK(Port3dsParseInputScript("0 wanted 4\n10 wanted 4 4\n20 wanted 0 1\n", &script) == 0);
+    CHECK(script.steps[0].args[0] == 4 && script.steps[0].args[1] == 6);
+    CHECK(script.steps[1].args[0] == 4 && script.steps[1].args[1] == 4);
+    CHECK(Port3dsParseInputScript("0 wanted 4 3\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 wanted 4 7\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 wanted 4 4 4\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 aimheli 1\n10 AIMHELI 0\n20 drive 2048 -1330 12\n30 drive 1 2 40 out.mid\n"
+                                  "40 drive 1 2 1 out.end leg\n50 roadblock 2038 1392 2076 -1396\n60 tally\n",
+                                  &script) == 0);
+    CHECK(script.count == 7);
+    CHECK(script.steps[0].command == PORT3DS_SCRIPT_AIM_HELI && script.steps[0].args[0] == 1);
+    CHECK(script.steps[1].command == PORT3DS_SCRIPT_AIM_HELI && script.steps[1].args[0] == 0);
+    CHECK(script.steps[2].command == PORT3DS_SCRIPT_DRIVE && script.steps[2].steer &&
+          script.steps[2].targetX == 2048 && script.steps[2].targetY == -1330 && script.steps[2].args[2] == 12 &&
+          script.steps[2].args[3] == 0 && script.steps[2].label[0] == '\0');
+    CHECK(script.steps[3].args[2] == 40 && script.steps[3].args[3] == 0 &&
+          strcmp(script.steps[3].label, "out.mid") == 0);
+    CHECK(script.steps[4].args[3] == 1 && strcmp(script.steps[4].label, "out.end") == 0);
+    CHECK(script.steps[5].command == PORT3DS_SCRIPT_ROADBLOCK && !script.steps[5].steer &&
+          script.steps[5].args[0] == 2038 && script.steps[5].args[1] == 1392 && script.steps[5].args[2] == 2076 &&
+          script.steps[5].args[3] == -1396);
+    CHECK(script.steps[6].command == PORT3DS_SCRIPT_TALLY);
+    static const char *const bad[] = {"0 aimheli",          "0 aimheli 2",          "0 aimheli 1 1",
+                                      "0 drive 1 2",        "0 drive 1 2 0",        "0 drive 1 2 41",
+                                      "0 drive 4001 2 10",  "0 drive 1 2 10 a/b",   "0 drive 1 2 10 a stop",
+                                      "0 drive 1 2 10 a leg b", "0 roadblock 1 2 3", "0 roadblock 1 2 3 4 5",
+                                      "0 roadblock 1 2 1 2", "0 roadblock 1 2 3 4001", "0 tally 1"};
+    for (unsigned i = 0; i < sizeof(bad) / sizeof(bad[0]); i++)
+        CHECK(Port3dsParseInputScript(bad[i], &script) == 1);
+}
+
+// Verify throttle, braking, reversing and passed-target detection for driven steps.
+static void CheckDrive()
+{
+    Port3dsInputState input;
+    memset(&input, 0, sizeof(input));
+    Port3dsInputScriptDrive(5.0f, 12.0f, false, &input);
+    CHECK(input.buttons == PORT3DS_BUTTON_A);
+    // Coast inside the margin, brake above it
+    Port3dsInputScriptDrive(13.0f, 12.0f, false, &input);
+    CHECK(input.buttons == 0);
+    Port3dsInputScriptDrive(14.5f, 12.0f, false, &input);
+    CHECK(input.buttons == PORT3DS_BUTTON_X);
+    // A sharp turn lowers the speed limit
+    input.circleX = -140;
+    Port3dsInputScriptDrive(7.0f, 12.0f, false, &input);
+    CHECK(input.buttons == 0 && input.circleX == -156);
+    // Small corrections clear the deadzone, none stay centred
+    input.circleX = 16;
+    Port3dsInputScriptDrive(7.0f, 12.0f, false, &input);
+    CHECK(input.buttons == PORT3DS_BUTTON_A && input.circleX == 58);
+    input.circleX = 4;
+    Port3dsInputScriptDrive(7.0f, 12.0f, false, &input);
+    CHECK(input.circleX == 4);
+    input.circleX = -140;
+    Port3dsInputScriptDrive(4.5f, 4.0f, false, &input);
+    CHECK(input.buttons == 0);
+    // A stall reverses on opposite lock and leaves other buttons alone
+    input.buttons = PORT3DS_BUTTON_A | PORT3DS_BUTTON_B;
+    Port3dsInputScriptDrive(0.0f, 12.0f, true, &input);
+    CHECK(input.buttons == (PORT3DS_BUTTON_X | PORT3DS_BUTTON_B) && input.circleX == 156);
+
+    Port3dsScriptStep step;
+    memset(&step, 0, sizeof(step));
+    step.steer = true;
+    step.targetX = 0;
+    step.targetY = 100;
+    CHECK(!Port3dsInputScriptPassed(step, 0.0f, 0.0f, 10.0f, 99.0f));
+    CHECK(Port3dsInputScriptPassed(step, 0.0f, 0.0f, 10.0f, 101.0f));
+    CHECK(!Port3dsInputScriptPassed(step, 0.0f, 0.0f, 16.0f, 101.0f));
+    CHECK(!Port3dsInputScriptPassed(step, 0.0f, 100.0f, 0.0f, 120.0f));
+
+    // Follow the line, not the far target, with an optional shift to the right
+    Port3dsScriptStep follow = step;
+    Port3dsInputScriptFollow(&follow, 0.0f, 0.0f, 6.0f, 20.0f, 0.0f);
+    CHECK(follow.targetX == 0 && follow.targetY == 38);
+    follow = step;
+    Port3dsInputScriptFollow(&follow, 0.0f, 0.0f, 6.0f, 20.0f, 4.0f);
+    CHECK(follow.targetX == 4 && follow.targetY == 38);
+    follow = step;
+    Port3dsInputScriptFollow(&follow, 0.0f, 0.0f, 6.0f, 90.0f, 4.0f);
+    CHECK(follow.targetX == 0 && follow.targetY == 100);
+}
+
+static bool Near(float value, float expected)
+{
+    return fabsf(value - expected) < 0.05f;
+}
+
+// Verify cannon angles, reach limits, target choice, stick deflection and alignment.
+static void CheckAim()
+{
+    Port3dsAimSolution aim;
+    Port3dsAimSolve(0.0f, 40.0f, 0.0f, &aim);
+    CHECK(Near(aim.yaw, 0.0f) && Near(aim.elevation, 0.0f) && Near(aim.distance, 40.0f) && aim.reachable);
+    // Left is positive, and the rise per metre is the sine of the elevation
+    Port3dsAimSolve(-40.0f, 0.0f, 20.0f, &aim);
+    CHECK(Near(aim.yaw, 90.0f) && Near(aim.elevation, 30.0f) && aim.inRange && aim.reachable);
+    Port3dsAimSolve(30.0f, -30.0f, 0.0f, &aim);
+    CHECK(Near(aim.yaw, -135.0f));
+    // Outside the cone: too steep, too low, overhead, too far
+    Port3dsAimSolve(0.0f, 30.0f, 18.0f, &aim);
+    CHECK(aim.inRange && !aim.reachable);
+    Port3dsAimSolve(0.0f, 30.0f, -5.0f, &aim);
+    CHECK(aim.inRange && !aim.reachable);
+    Port3dsAimSolve(0.0f, 0.0f, 20.0f, &aim);
+    CHECK(Near(aim.elevation, 90.0f) && !aim.reachable);
+    Port3dsAimSolve(0.0f, 61.0f, 10.0f, &aim);
+    CHECK(!aim.inRange && !aim.reachable);
+
+    Port3dsAimSolution targets[3];
+    Port3dsAimSolve(0.0f, 10.0f, 20.0f, &targets[0]);
+    Port3dsAimSolve(0.0f, 50.0f, 10.0f, &targets[1]);
+    Port3dsAimSolve(0.0f, 45.0f, 10.0f, &targets[2]);
+    CHECK(Port3dsAimSelect(targets, 0, -1, 0.0f) == -1);
+    // The nearest is out of reach, so the nearest reachable one wins
+    CHECK(Port3dsAimSelect(targets, 1, -1, 0.0f) == 0);
+    CHECK(Port3dsAimSelect(targets, 3, -1, 0.0f) == 2);
+    CHECK(Port3dsAimSelect(targets, 3, 1, 0.0f) == 1);
+    CHECK(Port3dsAimSelect(targets, 3, 0, 0.0f) == 2);
+    // A target behind loses to a farther one the gun already faces
+    Port3dsAimSolve(0.0f, -20.0f, 5.0f, &targets[0]);
+    CHECK(Port3dsAimSelect(targets, 3, -1, 0.0f) == 2);
+    CHECK(Port3dsAimSelect(targets, 3, -1, 180.0f) == 0);
+    CHECK(Port3dsAimSelect(targets, 3, -1, -170.0f) == 0);
+
+    int x = 9, y = 9;
+    Port3dsAimStick(0.2f, -0.2f, &x, &y);
+    CHECK(x == 0 && y == 0);
+    // Errors turn the stick right for negative yaw and up for positive elevation
+    Port3dsAimStick(-20.0f, 0.0f, &x, &y);
+    CHECK(x == 156 && y == 0);
+    Port3dsAimStick(0.0f, 60.0f, &x, &y);
+    CHECK(x == 0 && y == 156);
+    Port3dsAimStick(10.0f, 0.0f, &x, &y);
+    CHECK(x == -113 && y == 0);
+    // Wrapped yaw takes the short way
+    Port3dsAimStick(350.0f, 0.0f, &x, &y);
+    CHECK(x == 113 && y == 0);
+    Port3dsAimStick(-100.0f, 100.0f, &x, &y);
+    CHECK(x == 110 && y == 110);
+
+    // The tolerance shrinks with distance between its bounds
+    CHECK(Port3dsAimAligned(7.0f, 0.0f, 10.0f) && !Port3dsAimAligned(9.0f, 0.0f, 10.0f));
+    CHECK(Port3dsAimAligned(-2.5f, 2.5f, 30.0f) && !Port3dsAimAligned(0.0f, 3.0f, 30.0f));
+
+    // A held error builds the bias to its bound; a wide one clears it
+    CHECK(Near(Port3dsAimBias(0.0f, 10.0f, 0.1f), 2.0f));
+    CHECK(Near(Port3dsAimBias(2.0f, -10.0f, 0.1f), 0.0f));
+    CHECK(Near(Port3dsAimBias(19.5f, 25.0f, 0.1f), 20.0f) && Near(Port3dsAimBias(-19.5f, -25.0f, 0.1f), -20.0f));
+    CHECK(Near(Port3dsAimBias(5.0f, 350.0f, 0.1f), 3.0f));
+    CHECK(Port3dsAimBias(12.0f, 31.0f, 0.1f) == 0.0f);
+    CHECK(Port3dsAimAligned(358.5f, 0.0f, 50.0f) && !Port3dsAimAligned(2.5f, 0.0f, 50.0f));
+}
+
 int main()
 {
     CheckCommands();
@@ -1272,6 +1430,9 @@ int main()
     CheckOpaqueSortAndEarlyDepth();
     CheckBike();
     CheckPhoto();
+    CheckStripCommands();
+    CheckDrive();
+    CheckAim();
     CheckSteer();
     CheckPace();
     CheckParse();

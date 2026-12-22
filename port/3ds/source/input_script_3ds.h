@@ -28,7 +28,7 @@ enum Port3dsScriptCommand
     PORT3DS_SCRIPT_DAMAGE,
     // tank X Y H SPEED: spawn Rhino tank with fixed forward speed.
     PORT3DS_SCRIPT_TANK,
-    // wanted LEVEL: set and hold minimum wanted level (0..6).
+    // wanted LEVEL [MAX]: set and hold minimum wanted level (0..6), capped at MAX (6 by default).
     PORT3DS_SCRIPT_WANTED,
     // helis COUNT: spawn pursuing police helicopters (1..4).
     PORT3DS_SCRIPT_HELIS,
@@ -146,6 +146,16 @@ enum Port3dsScriptCommand
     PORT3DS_SCRIPT_PHOTO,
     // firetest <corridor|cjburn|clear>: manage fire visibility smoke and flame fixtures.
     PORT3DS_SCRIPT_FIRE_TEST,
+    // aimheli 0|1: aim the Rhino cannon at police helicopters by C-Stick and fire.
+    PORT3DS_SCRIPT_AIM_HELI,
+    // drive X Y SPEED [LABEL [leg]]: drive the player's vehicle to a point by pad input:
+    // - ends on arrival, moving the clock to the next step's time, which is the time limit
+    // - optional LABEL logs snap counters, and leg closes a driven leg
+    PORT3DS_SCRIPT_DRIVE,
+    // roadblock X1 Y1 X2 Y2: register a police roadblock between two points.
+    PORT3DS_SCRIPT_ROADBLOCK,
+    // tally: log shots, helicopter hits, roadblocks, legs and aiming geometry.
+    PORT3DS_SCRIPT_TALLY,
 };
 
 // Subcommands accepted by the firetest script command.
@@ -172,9 +182,11 @@ struct Port3dsScriptStep
     // tank: X, Y, H, SPEED, HEALTH (1000)
     // bike: X, Y, H, Z, Z given
     // sweep / sweepz: X, Y, SPEED, Z, Z given
-    // wanted: LEVEL
+    // wanted: LEVEL, MAX
     // helis: COUNT
     // fpslimit: FPS
+    // drive: X, Y, SPEED, leg end
+    // roadblock: X1, Y1, X2, Y2
     int args[5];
     char label[PORT3DS_SCRIPT_LABEL];
 };
@@ -236,5 +248,49 @@ const float PORT3DS_SCRIPT_BRAKE_SPEED = 3.0f;
 float Port3dsInputScriptAside(Port3dsSteerState *state, bool steering, float x, float y, unsigned elapsed);
 // Adjust throttle and brake inputs for vehicles based on speed, ahead traffic, and stall state.
 void Port3dsInputScriptPace(bool vehicle, float speed, float ahead, bool stalled, Port3dsInputState *input);
+
+// Scripted driving speeds in metres per second and the lateral pass width in metres.
+const float PORT3DS_SCRIPT_DRIVE_TURN_SPEED = 6.0f;
+const float PORT3DS_SCRIPT_DRIVE_BRAKE_MARGIN = 2.0f;
+const float PORT3DS_SCRIPT_DRIVE_PASS_WIDTH = 15.0f;
+// Distance ahead steered to on the driven line, in metres.
+const float PORT3DS_SCRIPT_DRIVE_AHEAD = 18.0f;
+
+// Set throttle, brake or reverse and sharpen the steering computed for a drive step.
+void Port3dsInputScriptDrive(float speed, float limit, bool stalled, Port3dsInputState *input);
+// Retarget a drive step to the point ahead on its line, shifted right by offset metres.
+void Port3dsInputScriptFollow(Port3dsScriptStep *step, float startX, float startY, float x, float y, float offset);
+// Return true once a vehicle has crossed the line through the target, square to its approach.
+bool Port3dsInputScriptPassed(const Port3dsScriptStep &step, float startX, float startY, float x, float y);
+
+// Reach of the Rhino cannon in its own frame:
+// - the shot is a line of fixed horizontal length whose rise is the sine of the gun elevation
+const float PORT3DS_AIM_RANGE = 60.0f;
+const float PORT3DS_AIM_ELEVATION_MAX = 35.0f;
+const float PORT3DS_AIM_ELEVATION_MIN = -7.0f;
+// Range bonus in metres that keeps the current target selected.
+const float PORT3DS_AIM_KEEP_BONUS = 10.0f;
+// Metres each degree of gun turn counts for when choosing between targets.
+const float PORT3DS_AIM_TURN_WEIGHT = 0.4f;
+
+struct Port3dsAimSolution
+{
+    // Gun angles in degrees relative to the hull, yaw positive to the left.
+    float yaw, elevation;
+    float distance;
+    bool inRange;
+    bool reachable;
+};
+
+// Solve gun angles for a target offset in hull axes: right, forward, up.
+void Port3dsAimSolve(float right, float forward, float up, Port3dsAimSolution *solution);
+// Pick a reachable target before others, near and little turned from gunYaw, or -1 without targets.
+int Port3dsAimSelect(const Port3dsAimSolution *solutions, int count, int current, float gunYaw);
+// Convert angle errors in degrees to C-Stick deflection with a deadband.
+void Port3dsAimStick(float yawError, float elevationError, int *stickX, int *stickY);
+// Add up a held angle error into a bounded stick bias that cancels the camera's own pull.
+float Port3dsAimBias(float bias, float error, float seconds);
+// Return true when both angle errors place the shot on the target body.
+bool Port3dsAimAligned(float yawError, float elevationError, float distance);
 
 #endif

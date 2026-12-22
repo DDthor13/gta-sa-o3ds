@@ -3968,6 +3968,7 @@ class ScriptTests(DeployCase):
             "damage fields": b"0 damage 2050 1340 180 15 640\n",
             "local light fields": b"0 localight point 0 0 0 300\n",
             "sweepz fields": b"0 sweepz 2676 2159 -4 55 lv.underpass\n",
+            "drive fields": b"0 drive 2048 1625 12 out.end leg\n",
             "comments and blanks": b"# only\n\n   \t\n0 -  # note\r\n",
             "no final newline": b"0 -",
             "empty": b"",
@@ -4029,6 +4030,15 @@ class ScriptTests(DeployCase):
         with self.assertRaises(console_deploy.ConfigError) as caught:
             console_deploy.read_script(self.script(refused_z))
         self.assertIn("script line 2", str(caught.exception))
+
+    def test_drive_labels_fit_the_game(self):
+        for tail in (b"", b" leg"):
+            accepted = b"0 drive 1 2 3 " + b"a" * 15 + tail + b"\n"
+            self.assertEqual(console_deploy.read_script(self.script(accepted)), (accepted, 1))
+            refused = b"0 -\n10 drive 1 2 3 " + b"a" * 16 + tail + b"\n"
+            with self.assertRaises(console_deploy.ConfigError) as caught:
+                console_deploy.read_script(self.script(refused))
+            self.assertIn("script line 2", str(caught.exception))
 
     def test_snap_dash_means_no_label(self):
         accepted = b"0 snap -\n"
