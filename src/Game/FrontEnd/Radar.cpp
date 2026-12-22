@@ -45,6 +45,7 @@
 #include "../Core/ModelIds.h"
 #ifdef PLATFORM_3DS
 #include <math.h>
+#include <stdlib.h>
 #include <string.h>
 #include "../Control/pathfind.h"
 #include "bottom_ui_3ds.h"
@@ -244,10 +245,21 @@ static void DrawBottomMapRectRing(const CRect &frameRect, float innerOffset, flo
 }
 
 static const int32 kRoadBatchQuads = 64;
-static PortRadarRoadCache s_roadCache;
-#ifdef GTASA_3DS_TEST_HARNESS
-static bool s_mapRoads = true;
-#endif
+struct PortRoadBatch
+{
+    int32 quads;
+    RwIm2DVertex vertices[kRoadBatchQuads * 4];
+};
+
+// Allocated only while the overlay is on.
+struct PortMapRoads
+{
+    PortRadarRoadCache cache;
+    PortRoadBatch batch;
+};
+
+static PortMapRoads *s_roads;
+static bool s_mapRoads = PORT_RADAR_ROADS_DEFAULT;
 
 // Collect car path segments of loaded regions around the map origin.
 static void CollectMapRoads(float originX, float originY, float reach)
@@ -256,10 +268,10 @@ static void CollectMapRoads(float originX, float originY, float reach)
     for (int32 region = 0; region < NUM_PATH_MAP_AREAS; region++)
         if (ThePaths.pNodes[region])
             regions |= (uint64_t)1 << region;
-    if (PortRadarRoadCacheCurrent(s_roadCache, originX, originY, reach, regions))
+    if (PortRadarRoadCacheCurrent(s_roads->cache, originX, originY, reach, regions))
         return;
 
-    PortRadarRoadCacheBegin(&s_roadCache, originX, originY, reach, regions);
+    PortRadarRoadCacheBegin(&s_roads->cache, originX, originY, reach, regions);
     for (int32 region = 0; region < NUM_PATH_MAP_AREAS; region++)
     {
         if (!ThePaths.pNodes[region] || !ThePaths.pAdjacentNodes[region] || !ThePaths.pAdjacentLinks[region])
@@ -287,18 +299,12 @@ static void CollectMapRoads(float originX, float originY, float reach)
                     lanes = pLink->LanesTo + pLink->LanesFro;
                 }
                 const int32 speed = node.Speed < pOther->Speed ? node.Speed : pOther->Speed;
-                PortRadarRoadCacheAdd(&s_roadCache, node.CoorsX, node.CoorsY, pOther->CoorsX, pOther->CoorsY, lanes,
-                                      speed);
+                PortRadarRoadCacheAdd(&s_roads->cache, node.CoorsX, node.CoorsY, pOther->CoorsX, pOther->CoorsY,
+                                      lanes, speed);
             }
         }
     }
 }
-
-struct PortRoadBatch
-{
-    int32 quads;
-    RwIm2DVertex vertices[kRoadBatchQuads * 4];
-};
 
 static void FlushRoadBatch(PortRoadBatch *batch)
 {
@@ -324,9 +330,9 @@ static void DrawRoadPass(const PortRadarRoadTransform &xf, PortRoadBatch *batch,
     const uint8 *rgba = edge ? edgeRgba : fillRgba;
     const CRGBA color(rgba[0], rgba[1], rgba[2], rgba[3]);
 
-    for (int32 i = 0; i < s_roadCache.count; i++)
+    for (int32 i = 0; i < s_roads->cache.count; i++)
     {
-        const PortRadarRoadLink &link = s_roadCache.links[i];
+        const PortRadarRoadLink &link = s_roads->cache.links[i];
         if (link.tier != tier)
             continue;
         float x0, y0, x1, y1;
@@ -353,24 +359,25 @@ static void DrawRoadPass(const PortRadarRoadTransform &xf, PortRoadBatch *batch,
 // Overlay loaded vehicle roads as solid ribbons, busier road classes on top.
 static void DrawMapRoads(const PortRadarRoadTransform &xf, float range)
 {
-    static PortRoadBatch batch;
-#ifdef GTASA_3DS_TEST_HARNESS
     if (!s_mapRoads)
         return;
-#endif
     // Wider zooms shrink the tiles, whose own roads are then already sharp.
     if (!PortRadarRangeWantsUpscale(range))
+        return;
+    if (!s_roads)
+        s_roads = (PortMapRoads *)calloc(1, sizeof(PortMapRoads));
+    if (!s_roads)
         return;
     CollectMapRoads(xf.originX, xf.originY, range * 1.4142135f);
     CSprite2d::RenderVertexBuffer();
     RwRenderStateSet(rwRENDERSTATETEXTURERASTER, (void *)NULL);
     RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void *)TRUE);
-    batch.quads = 0;
+    s_roads->batch.quads = 0;
     // Every soft edge goes below every fill, so junctions stay solid.
     for (int32 pass = 0; pass < 2; pass++)
         for (int32 tier = PORT_RADAR_ROAD_MINOR; tier <= PORT_RADAR_ROAD_HIGHWAY; tier++)
-            DrawRoadPass(xf, &batch, (uint8)tier, pass == 0);
-    FlushRoadBatch(&batch);
+            DrawRoadPass(xf, &s_roads->batch, (uint8)tier, pass == 0);
+    FlushRoadBatch(&s_roads->batch);
     RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void *)FALSE);
 }
 
@@ -481,6 +488,8 @@ static RwTexture *FirstRadarTextureCB(RwTexture *texture, void *data)
 // Hand resident window tiles to the upscale worker while the map magnifies them.
 static void UpscaleResidentRadarTiles(bool bottomActive, float range)
 {
+    if (!PortRadarUpscaleEnabled())
+        return;
     if (PortRadarTilesCommit())
         PortBottomUiMarkDirty();
     if (!bottomActive || !PortRadarRangeWantsUpscale(range))
@@ -3615,13 +3624,65 @@ void CRadar::PortUpdateRadarTileStreaming()
 void CRadar::PortSetMapRoads(bool enabled)
 {
     s_mapRoads = enabled;
+    if (!enabled)
+    {
+        free(s_roads);
+        s_roads = NULL;
+    }
+    PortBottomUiMarkDirty();
+}
+
+struct PortMapTileLocation
+{
+    int32 image;
+    uint32 posn;
+    uint32 size;
+};
+
+// The archive location of each map tile that is not in use.
+static PortMapTileLocation s_otherTileLocation[RADAR_NUM_TILES * RADAR_NUM_TILES];
+
+void CRadar::PortNoteMapTileSource(const char *stem, int32 image, uint32 posn, uint32 size)
+{
+    if (!PortIsRadarTileName(stem))
+        return;
+    PortMapTileLocation &source = s_otherTileLocation[atoi(stem + 5)];
+    source.image = image;
+    source.posn = posn;
+    source.size = size;
+}
+
+void CRadar::PortSetMapUpscale(bool enabled)
+{
+    if (enabled == PortRadarUpscaleEnabled())
+        return;
+    RemoveRadarSections();
+    // Exchange the texture cache copy of every tile with its source archive entry.
+    for (int32 i = 0; i < RADAR_NUM_TILES * RADAR_NUM_TILES; i++)
+    {
+        PortMapTileLocation &other = s_otherTileLocation[i];
+        if (gRadarTextures[i] == -1 || other.size == 0)
+            continue;
+        CStreamingInfo &info = CStreaming::ms_aInfoForModel[gRadarTextures[i] + RESOURCE_ID_TXD];
+        PortMapTileLocation current;
+        current.image = info.GetCdImage();
+        if (!info.GetCdPosnAndSize(current.posn, current.size))
+            continue;
+        // Reads return absolute sectors, so take off the archive's own start.
+        info.SetCdPosnAndSize(0, current.size);
+        current.posn -= info.GetCdPosn();
+        info.SetCdImage(other.image);
+        info.SetCdPosnAndSize(other.posn, other.size);
+        other = current;
+    }
+    PortRadarSetUpscale(enabled);
     PortBottomUiMarkDirty();
 }
 
 void CRadar::PortGetMapRoadLinks(int32 *count, int32 *dropped)
 {
-    *count = s_roadCache.count;
-    *dropped = s_roadCache.dropped;
+    *count = s_roads ? s_roads->cache.count : 0;
+    *dropped = s_roads ? s_roads->cache.dropped : 0;
 }
 #endif
 

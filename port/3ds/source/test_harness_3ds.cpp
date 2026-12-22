@@ -2793,6 +2793,11 @@ void TestInputCommandUpdate()
             PortDiagEvent("test input", detail);
             break;
         }
+        case PORT3DS_SCRIPT_MAP_UPSCALE:
+            CRadar::PortSetMapUpscale(step.args[0] != 0);
+            snprintf(detail, sizeof(detail), "mapupscale %d", step.args[0]);
+            PortDiagEvent("test input", detail);
+            break;
         case PORT3DS_SCRIPT_OPAQUE_SORT: {
             bool enabled = step.args[0] != 0;
             snprintf(detail, sizeof(detail), "opaque_sort %d", enabled ? 1 : 0);

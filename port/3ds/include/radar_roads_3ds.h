@@ -11,6 +11,8 @@ enum PortRadarRoadTier {
     PORT_RADAR_ROAD_HIGHWAY = 3
 };
 
+// Draw loaded vehicle roads over the bottom map tiles.
+const bool PORT_RADAR_ROADS_DEFAULT = false;
 // Largest number of road segments kept around the map origin (20 KiB).
 const int PORT_RADAR_ROAD_MAX_LINKS = 2048;
 // Path node coordinates are stored in eighths of a metre.

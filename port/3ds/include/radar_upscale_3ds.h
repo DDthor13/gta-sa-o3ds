@@ -4,6 +4,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
+// Load map tiles from their source archive and upscale them 2x:
+// - costs up to 2.5 MiB of texture memory during play
+// - when false, tiles stay in the compressed texture cache
+const bool PORT_RADAR_UPSCALE_DEFAULT = false;
 // Native square dimension of world radar map tiles (radar00..radar143).
 const uint32_t PORT_RADAR_TILE_DIM = 128u;
 const uint32_t PORT_RADAR_TILE_TEXELS = PORT_RADAR_TILE_DIM * PORT_RADAR_TILE_DIM;

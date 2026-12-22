@@ -3,6 +3,12 @@
 
 struct RwRaster;
 
+// Return true when map tiles bypass the texture cache and get upscaled.
+bool PortRadarUpscaleEnabled();
+#ifdef GTASA_3DS_TEST_HARNESS
+// Switch upscaling for tiles loaded from now on; switching off stops the worker.
+void PortRadarSetUpscale(bool enabled);
+#endif
 // Swap a finished upscaled tile into its raster, returning true when the map picture changed.
 bool PortRadarTilesCommit();
 // Start upscaling one decoded tile on the worker thread:

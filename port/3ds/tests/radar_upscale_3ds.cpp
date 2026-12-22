@@ -179,6 +179,8 @@ void CheckDiagonalAndOrientation()
 
 int main()
 {
+    // Upscaling ships switched off, so tiles stay in the compressed cache.
+    CHECK(!PORT_RADAR_UPSCALE_DEFAULT);
     CheckRadarTileNames();
     CheckBudgetPolicy();
     CheckDxt1Decode();

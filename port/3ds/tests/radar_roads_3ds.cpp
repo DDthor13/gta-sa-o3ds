@@ -136,6 +136,8 @@ void CheckSegmentCache()
 
 int main()
 {
+    // The overlay ships switched off.
+    CHECK(!PORT_RADAR_ROADS_DEFAULT);
     CheckProjectionAndRotation();
     CheckClassificationWidthsAndVisibility();
     CheckQuadAndColors();

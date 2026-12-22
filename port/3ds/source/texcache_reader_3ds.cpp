@@ -525,8 +525,8 @@ bool PortTexCacheRemap(const char *imagePath, const char *stem, unsigned int pos
 {
     if (cacheImage < 0 || !tableFile)
         return false;
-    // Radar map tiles decode from their source archive for sharper street edges.
-    if (PortIsRadarTileName(stem))
+    // Upscaled radar map tiles decode from their source archive for sharper street edges.
+    if (PORT_RADAR_UPSCALE_DEFAULT && PortIsRadarTileName(stem))
         return false;
     char path[64];
     NormalizeSource(imagePath, path, sizeof(path));

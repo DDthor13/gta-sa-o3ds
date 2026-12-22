@@ -166,6 +166,8 @@ enum Port3dsScriptCommand
     PORT3DS_SCRIPT_TALLY,
     // maproads 0|1: toggle the bottom map's vector road overlay.
     PORT3DS_SCRIPT_MAP_ROADS,
+    // mapupscale 0|1: toggle 2x upscaled map tiles and reload the resident tiles.
+    PORT3DS_SCRIPT_MAP_UPSCALE,
 };
 
 // Subcommands accepted by the firetest script command.

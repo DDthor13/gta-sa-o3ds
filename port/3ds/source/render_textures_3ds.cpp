@@ -10,6 +10,7 @@
 #include "font_snap_3ds.h"
 #include "gpu_release_3ds.h"
 #include "pixel_font_3ds.h"
+#include "radar_tiles_3ds.h"
 #include "radar_upscale_3ds.h"
 #include "raster_texels_3ds.h"
 #include "render_hooks_3ds.h"
@@ -1513,7 +1514,7 @@ RwBool NativeTextureRead(void *streamIn, void *textureOut, RwInt32)
         PortTexCacheNoteUnrefillable();
     RwUInt32 width = header.width;
     RwUInt32 height = header.height;
-    const bool radarTile = data && data->allocated && data->levels == 1 && data->texture.fmt == GPU_RGB565 &&
+    const bool radarTile = PortRadarUpscaleEnabled() && data && data->allocated && data->levels == 1 && data->texture.fmt == GPU_RGB565 &&
                            header.d3dFormat == D3DFMT_DXT1 && width == PORT_RADAR_TILE_DIM &&
                            height == PORT_RADAR_TILE_DIM && PortIsRadarTileName(header.name);
 

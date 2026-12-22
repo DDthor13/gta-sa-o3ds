@@ -381,6 +381,8 @@ public:
     static void PortEnsureActiveRadarTilesLoaded();
 #ifdef GTASA_3DS_TEST_HARNESS
     static void PortSetMapRoads(bool enabled);
+    static void PortSetMapUpscale(bool enabled);
+    static void PortNoteMapTileSource(const char *stem, int32 image, uint32 posn, uint32 size);
     static void PortGetMapRoadLinks(int32 *count, int32 *dropped);
 #endif
 #endif

@@ -6,6 +6,7 @@
 #include "render_internal_3ds.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 
 #include "diagnostics_3ds.h"
 #include "memory_3ds.h"
@@ -32,7 +33,8 @@ struct TileJob {
 };
 
 TileJob job;
-PortRadarUpscaleWork work;
+// Allocated only while the worker runs.
+PortRadarUpscaleWork *work;
 bool workerTried;
 volatile bool workerQuit;
 Thread workerThread;
@@ -42,6 +44,7 @@ LightLock workerGate;
 PortWorkerStackWatermark workerWatermark;
 
 #ifdef GTASA_3DS_TEST_HARNESS
+bool upscaleEnabled = PORT_RADAR_UPSCALE_DEFAULT;
 unsigned loggedTiles;
 unsigned long long loggedTicks;
 unsigned loggedMaxTicks;
@@ -59,7 +62,7 @@ void Worker(void *)
         }
         u64 start = svcGetSystemTick();
         uint16_t *texels = (uint16_t *)job.output.data;
-        PortRadarUpscaleTile(texels + PORT_RADAR_UPSCALE_TEXELS, texels, &work);
+        PortRadarUpscaleTile(texels + PORT_RADAR_UPSCALE_TEXELS, texels, work);
         job.workerTicks = (unsigned)(svcGetSystemTick() - start);
         __atomic_store_n(&job.state, JOB_DONE, __ATOMIC_RELEASE);
     }
@@ -71,8 +74,14 @@ bool StartWorker()
     if (workerTried)
         return workerThread != NULL;
     workerTried = true;
-    if (PortTestCore0Requested() || !PortMemoryWorkerStackAlloc(WORKER_STACK_BYTES))
+    if (PortTestCore0Requested())
         return false;
+    work = (PortRadarUpscaleWork *)malloc(sizeof(PortRadarUpscaleWork));
+    if (!work || !PortMemoryWorkerStackAlloc(WORKER_STACK_BYTES)) {
+        free(work);
+        work = NULL;
+        return false;
+    }
     workerQuit = false;
     LightEvent_Init(&workerWake, RESET_ONESHOT);
     LightLock_Init(&workerGate);
@@ -84,6 +93,8 @@ bool StartWorker()
     if (!workerThread) {
         PortMemoryWorkerStackCancel(&workerWatermark);
         PortMemoryWorkerStackFree(WORKER_STACK_BYTES);
+        free(work);
+        work = NULL;
         PortDiagEvent("radar tiles", "core 2 refused; tiles stay 128x128");
         return false;
     }
@@ -132,6 +143,24 @@ void ForgetRadarTile(RasterData *data)
 }
 
 }  // namespace Render3ds
+
+bool PortRadarUpscaleEnabled()
+{
+#ifdef GTASA_3DS_TEST_HARNESS
+    return upscaleEnabled;
+#else
+    return PORT_RADAR_UPSCALE_DEFAULT;
+#endif
+}
+
+#ifdef GTASA_3DS_TEST_HARNESS
+void PortRadarSetUpscale(bool enabled)
+{
+    upscaleEnabled = enabled;
+    if (!enabled)
+        PortRadarTilesShutdown();
+}
+#endif
 
 bool PortRadarTilesCommit()
 {
@@ -189,6 +218,8 @@ void PortRadarTilesShutdown()
         workerThread = NULL;
         workerHandle = 0;
         PortMemoryWorkerStackFree(WORKER_STACK_BYTES);
+        free(work);
+        work = NULL;
     }
     workerTried = false;
     if (job.state != JOB_FREE)
