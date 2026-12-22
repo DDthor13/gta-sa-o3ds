@@ -38,6 +38,9 @@
 #include "../Core/localisation.h"
 #include "TaskBasic.h"
 #include "../Ragdoll/IKChain.h"
+#ifdef PLATFORM_3DS
+#include "gyro_3ds.h"
+#endif
 
 // Android's (TaskPlayer.cpp:49-55), unread on PC as on mobile: the file's .data opens with them (8d2f94)
 float CTaskSimplePlayerOnFoot::FIGHTER_HEADING_CHANGE_RATE = -0.05f;
@@ -561,7 +564,15 @@ void CTaskSimplePlayerOnFoot::ProcessPlayerWeapon(CPlayerPed *pPlayerPed)
             }
             else
             {
+#ifdef PLATFORM_3DS
+                // Turning the console releases the lock like the look stick; melee has no free aim to steer.
+                const bool bGyroBreaksLock =
+                    pWeaponInfo->GetWeaponFireType() != FIRETYPE_MELEE && PortGyroBreaksLock();
+#endif
                 if (((CMaths::Abs(pPad->AimWeaponLeftRight(pPlayerPed)) > PLAYER_LOCKON_BREAK_AIM_STICK ||
+#ifdef PLATFORM_3DS
+                      bGyroBreaksLock ||
+#endif
                       CMaths::Abs(pPad->AimWeaponUpDown(pPlayerPed)) > PLAYER_LOCKON_BREAK_AIM_STICK) &&
                      !CGameLogic::IsCoopGameGoingOn()) ||
                     !pPlayerPed->GetWeaponLockOnTarget() || CCamera::m_bUseMouse3rdPerson == true ||

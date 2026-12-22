@@ -2310,6 +2310,10 @@ PortBottomMenuItemId ResolveActiveMenuItem(const char **outFallbackScreen)
         return PORT_MENU_ITEM_CTRL_GYRO_AIM;
     case MENUOPT_SLIDER_GYRO_SENS:
         return PORT_MENU_ITEM_CTRL_GYRO_SENS;
+    case MENUOPT_GYRO_LOCK_BREAK:
+        return PORT_MENU_ITEM_CTRL_GYRO_LOCK_BREAK;
+    case MENUOPT_GYRO_CALIBRATE:
+        return PORT_MENU_ITEM_CTRL_GYRO_CALIBRATE;
     case MENUOPT_3DS_BUTTON_MAP:
         return PORT_MENU_ITEM_CTRL_BUTTON_MAP;
     case MENUOPT_3DS_STICK_PRESET:

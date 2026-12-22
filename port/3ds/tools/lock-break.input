@@ -1,0 +1,36 @@
+# Test input script: releasing a weapon lock-on by turning the console.
+# Use: emulator-run.py --until-control --hold 120 --hold-until "clean exit"
+#      --capture-on 'test input: snap: \S+ ' --input-script FILE
+# locktest arms the player before a pedestrian and holds the aim button two seconds later.
+# gyrorate turns the console; the emulator lies flat, so Y is yaw to the left and X pitches down.
+# Log: "test input: lock" lines show the lock, free aim, and the camera direction in degrees,
+# where step is the largest camera turn in one frame since the line before.
+0      name lockbrk
+10     time 12:00
+20     weather 1
+30     traffic 0
+40     top2d 0
+50     warp 2490 -1668 0 13
+2500   locktest 2         # medium step: 8 degrees
+6000   snap med.lock
+8000   gyrorate 0 12 0    # a slow turn stays below the step
+10000  gyrorate 0 0 0
+11000  gyrorate 0 40 0    # a knock out and back cancels out
+11100  gyrorate 0 -40 0
+11200  gyrorate 0 0 0
+12000  snap med.kept
+14000  gyrorate 0 60 0    # a deliberate turn releases the lock and steers
+14600  gyrorate 0 0 0
+15500  snap med.free
+17500  locktest 0         # the same turn with the setting off
+21000  gyrorate 0 60 0
+21600  gyrorate 0 0 0
+22500  snap off.kept
+24500  locktest 3         # large step: 15 degrees
+28000  gyrorate 0 28 0    # enough for the medium step, not for this one
+29500  gyrorate 0 0 0
+31000  gyrorate -90 0 0   # upwards
+31300  gyrorate 0 0 0
+32000  snap big.free
+34000  locktest clear
+34500  quit

@@ -816,16 +816,10 @@ void MessageLoop()
     // Keep gyroscope hardware powered only during active unpaused gameplay.
     const bool gyroGameplay = inGameplay && !CTimer::m_UserPause && !CTimer::m_CodePause;
     PortGyroSyncActive(gyroGameplay);
-    static u64 lastGyroMs = 0;
-    const u64 nowGyroMs = osGetTime();
-    float dtSec = 0.0f;
-    if (lastGyroMs != 0 && nowGyroMs > lastGyroMs) {
-        dtSec = (float)(nowGyroMs - lastGyroMs) * 0.001f;
-        if (dtSec > 0.05f)
-            dtSec = 0.05f;
-    }
-    lastGyroMs = nowGyroMs;
-    PortGyroSample(dtSec);
+    PortGyroSample();
+    // A settings write takes several frames, which only a menu can hide.
+    if (inMenu)
+        PortFrontendStoreGyroBias();
 
     static touchPosition lastTouch = {0, 0};
     static bool touchActive = false;
@@ -1290,6 +1284,7 @@ int main(int argc, char **argv)
         FrontEndMenuManager.m_WantsToRestartGame = false;
     }
 
+    PortFrontendStoreGyroBias();
     // Disable gyroscope sensor and stop any running updater worker before tearing down.
     PortGyroShutdown();
     PortUpdateShutdown();

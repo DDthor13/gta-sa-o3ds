@@ -69,6 +69,7 @@
 #include "FrontEnd/Frontend.h"
 #include "FrontEnd/hud.h"
 #include "ModelInfo/VehicleModelInfo.h"
+#include "Peds/CivilianPed.h"
 #include "Peds/PedIntelligence.h"
 #include "Peds/PlayerPed.h"
 #include "Peds/copped.h"
@@ -79,6 +80,7 @@
 #include "Renderer/weather.h"
 #include "RwStuff/handy.h"
 #include "RwStuff/setup.h"
+#include "Task/TaskBasic.h"
 #include "Task/TaskCarAccessories.h"
 #include "Text/messages.h"
 #include "Vehicles/Automobile.h"
@@ -261,6 +263,20 @@ enum
 };
 FxSystem_c *testFireSmoke[TEST_FIRE_SMOKE_COUNT];
 Int32 testFireIds[TEST_FIRE_COUNT] = {-1, -1, -1, -1};
+// Weapon lock-on fixture: a pedestrian to lock on, saved gyro settings, and the watched camera.
+CPed *testLockPed;
+bool testLockWatch;
+bool testLockHeld;
+int testLockFrames;
+int testLockSavedMode, testLockSavedBreak;
+uint32 testLockStart, testLockLineTime;
+float testLockYaw, testLockPitch, testLockStep;
+const float LOCK_TEST_DISTANCE = 7.0f;
+const int LOCK_TEST_AMMO = 200;
+const uint32 LOCK_AIM_DELAY_MS = 2000;
+// Each frame after a change is logged, then one line in every half second.
+const int LOCK_LOG_FRAMES = 10;
+const uint32 LOCK_LOG_MS = 500;
 bool testFireCorridorActive;
 bool testFireCjBurn;
 // Minimum player health held by the scripted health command, 0 when released.
@@ -595,6 +611,23 @@ void TestInputStripReset()
     testRoadBlockWatch = false;
 }
 
+// Remove the lock-on fixture and give the player's gyro settings back.
+void TestInputLockClear()
+{
+    PortGyroInjectRate(0, 0, 0);
+    if (testLockPed) {
+        CPed *target = testLockPed;
+        target->CleanUpOldReference((CEntity **)&testLockPed);
+        testLockPed = NULL;
+        CTheScripts::RemoveThisPed(target);
+    }
+    if (testLockWatch) {
+        PortGyroSetMode(testLockSavedMode);
+        PortGyroSetLockBreak(testLockSavedBreak);
+    }
+    testLockWatch = false;
+}
+
 void TestInputLoad()
 {
     TestInputLocalLightClear();
@@ -623,6 +656,8 @@ void TestInputLoad()
     testFireCorridorActive = false;
     testFireCjBurn = false;
     testHealthHold = 0;
+    testLockPed = NULL;
+    testLockWatch = false;
     char text[8192];
     int length = PortReadTestInputScript(text, sizeof(text));
     if (length < 0)
@@ -868,6 +903,8 @@ void TestInputApply(Port3dsInputState *input)
         *input = testInput.steps[step].input;
     if (testAimOn)
         TestInputAimApply(input);
+    if (testLockWatch && CTimer::GetTimeInMilliseconds() - testLockStart >= LOCK_AIM_DELAY_MS)
+        input->buttons |= PORT3DS_BUTTON_R;
     bool steering = step >= 0 && testInput.steps[step].steer && body;
     float aside = Port3dsInputScriptAside(&testSteer, steering, position.x, position.y, elapsed);
     if (!steering)
@@ -2552,6 +2589,84 @@ void TestInputPlace(CPlayerPed *ped, const Port3dsScriptStep &step)
     PortDiagEvent("test input: place", detail);
 }
 
+// Arm the player, stand a pedestrian ahead, and switch gyro aiming on for this run only.
+void TestInputLockTest(CPlayerPed *ped, int level)
+{
+    char detail[96];
+    TestInputLockClear();
+    if (level < 0) {
+        PortDiagEvent("test input: locktest", "clear");
+        return;
+    }
+    const int gun = CWeaponInfo::GetWeaponInfo(WEAPONTYPE_PISTOL, WEAPONSKILL_STD)->GetModelId();
+    CStreaming::RequestModel(MODEL_MALE01, STRFLAG_DONTDELETE);
+    CStreaming::RequestModel(gun, STRFLAG_DONTDELETE);
+    CStreaming::LoadAllRequestedModels(false);
+    if (!ped || !CStreaming::HasModelLoaded(MODEL_MALE01) || !CStreaming::HasModelLoaded(gun) ||
+        CPools::GetPedPool().GetNoOfFreeSpaces() <= 0) {
+        PortDiagEvent("test input: locktest failed", "no player, model or free slot");
+        return;
+    }
+    ped->GetPlayerData()->m_nChosenWeapon = ped->GiveWeapon(WEAPONTYPE_PISTOL, LOCK_TEST_AMMO, true);
+
+    CVector place = ped->GetPosition() + ped->GetMatrix().GetForward() * LOCK_TEST_DISTANCE;
+    place.z = CWorld::FindGroundZFor3DCoord(place.x, place.y, place.z + 2.0f, NULL, NULL) + 1.0f;
+    CPed *target = new CCivilianPed(PEDTYPE_CIVMALE, MODEL_MALE01);
+    target->SetCharCreatedBy(MISSION_CHAR);
+    // The player's decision maker leaves an aimed gun unanswered.
+    target->GetPedIntelligence()->SetPedDecisionMakerType(CDecisionMakerTypes::PLAYER_DECISION_MAKER);
+    target->GetPedIntelligence()->AddTaskDefault(new CTaskSimpleStandStill(0, true, false, 8.0f), false);
+    target->SetPosition(place);
+    target->SetHeading(ped->GetHeading() + PI);
+    CWorld::Add(target);
+    CPopulation::ms_nTotalMissionPeds++;
+    testLockPed = target;
+    REGREF(target, (CEntity **)&testLockPed);
+
+    testLockSavedMode = PortGyroGetMode();
+    testLockSavedBreak = PortGyroGetLockBreak();
+    PortGyroSetMode(PORT_GYRO_AIMING);
+    PortGyroSetLockBreak(level);
+    testLockWatch = true;
+    testLockHeld = false;
+    testLockFrames = LOCK_LOG_FRAMES;
+    testLockStart = testLockLineTime = CTimer::GetTimeInMilliseconds();
+    testLockStep = 0.0f;
+    snprintf(detail, sizeof(detail), "level=%d at %.1f,%.1f,%.1f", level, place.x, place.y, place.z);
+    PortDiagEvent("test input: locktest", detail);
+}
+
+// Log the lock-on state with the camera direction and its largest turn in one frame, in degrees.
+void TestInputLockLog(CPlayerPed *ped)
+{
+    const CVector &front = TheCamera.Cams[TheCamera.ActiveCam].Front;
+    const float yaw = atan2f(-front.x, front.y) * 180.0f / PI;
+    const float pitch = asinf(MAX(-1.0f, MIN(1.0f, front.z))) * 180.0f / PI;
+    float turn = fabsf(yaw - testLockYaw);
+    if (turn > 180.0f)
+        turn = 360.0f - turn;
+    testLockYaw = yaw;
+    testLockStep = MAX(testLockStep, MAX(turn, fabsf(pitch - testLockPitch)));
+    testLockPitch = pitch;
+
+    const uint32 now = CTimer::GetTimeInMilliseconds();
+    const bool locked = ped->GetWeaponLockOnTarget() != NULL;
+    testLockFrames++;
+    if (locked != testLockHeld)
+        testLockFrames = 0;
+    testLockHeld = locked;
+    if (testLockFrames >= LOCK_LOG_FRAMES && now - testLockLineTime < LOCK_LOG_MS)
+        return;
+    char detail[128];
+    snprintf(detail, sizeof(detail), "locked=%d target=%d free=%d frame=%d dt=%u yaw=%.2f pitch=%.2f step=%.2f",
+             locked ? 1 : 0, locked && ped->GetWeaponLockOnTarget() == testLockPed ? 1 : 0,
+             ped->GetPlayerData()->m_bFreeAiming ? 1 : 0, testLockFrames, (unsigned)(now - testLockLineTime), yaw,
+             pitch, testLockStep);
+    PortDiagEvent("test input: lock", detail);
+    testLockLineTime = now;
+    testLockStep = 0.0f;
+}
+
 // Run pending script commands and release holds once streaming finishes.
 void TestInputCommandUpdate()
 {
@@ -3012,6 +3127,14 @@ void TestInputCommandUpdate()
         case PORT3DS_SCRIPT_PLACE:
             TestInputPlace(ped, step);
             break;
+        case PORT3DS_SCRIPT_GYRO_RATE:
+            PortGyroInjectRate(step.args[0], step.args[1], step.args[2]);
+            snprintf(detail, sizeof(detail), "%d %d %d", step.args[0], step.args[1], step.args[2]);
+            PortDiagEvent("test input: gyrorate", detail);
+            break;
+        case PORT3DS_SCRIPT_LOCK_TEST:
+            TestInputLockTest(ped, step.args[0]);
+            break;
         case PORT3DS_SCRIPT_OPAQUE_SORT: {
             bool enabled = step.args[0] != 0;
             snprintf(detail, sizeof(detail), "opaque_sort %d", enabled ? 1 : 0);
@@ -3034,6 +3157,7 @@ void TestInputCommandUpdate()
             testHealthHold = 0;
             TestInputCarFiresClear();
             PortFxFillSetFlameShare(-1);
+            TestInputLockClear();
             TestInputEnexReset();
             testIm2DLines = false;
             TestInputPostFxReset();
@@ -3072,6 +3196,8 @@ void TestInputCommandUpdate()
     if (testDriveStep >= 0)
         TestInputDriveUpdate();
     TestInputCarFiresHold();
+    if (testLockWatch && ped)
+        TestInputLockLog(ped);
     if (!testInputHold) {
         testSweepSnapHold = false;
         return;

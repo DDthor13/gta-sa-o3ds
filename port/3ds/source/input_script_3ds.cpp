@@ -65,6 +65,8 @@ const long MISSION_MAX = 199;
 const long HEALTH_MAX = 100;
 // Flames and smoke together stay below 88 percent of the fill budget.
 const long FLAME_SHARE_MAX = 88;
+// Largest scripted rotation rate in degrees per second.
+const long GYRO_RATE_MAX = 1000;
 // Internal parser tag normalizing sweepz into PORT3DS_SCRIPT_SWEEP with guided height.
 const int PARSE_SWEEP_Z = -1;
 
@@ -123,6 +125,7 @@ const CommandName commandNames[] = {
     {"mission", PORT3DS_SCRIPT_MISSION}, {"health", PORT3DS_SCRIPT_HEALTH},
     {"molotov", PORT3DS_SCRIPT_MOLOTOV}, {"place", PORT3DS_SCRIPT_PLACE},
     {"flameshare", PORT3DS_SCRIPT_FLAME_SHARE}, {"carfires", PORT3DS_SCRIPT_CAR_FIRES},
+    {"gyrorate", PORT3DS_SCRIPT_GYRO_RATE}, {"locktest", PORT3DS_SCRIPT_LOCK_TEST},
 };
 
 struct ButtonName
@@ -699,6 +702,21 @@ bool ParseCommand(int command, char **fields, int count, Port3dsScriptStep *step
             !ParseNumber(fields[1], -MAP_MAX, MAP_MAX, &value[1]) ||
             !ParseNumber(fields[2], -HEADING_MAX, HEADING_MAX, &value[2]) ||
             !ParseNumber(fields[3], -HEIGHT_MAX, INTERIOR_HEIGHT_MAX, &value[3]))
+            return false;
+        break;
+    case PORT3DS_SCRIPT_GYRO_RATE:
+        if (count != 3)
+            return false;
+        for (int i = 0; i < 3; i++)
+            if (!ParseNumber(fields[i], -GYRO_RATE_MAX, GYRO_RATE_MAX, &value[i]))
+                return false;
+        break;
+    case PORT3DS_SCRIPT_LOCK_TEST:
+        if (count != 1)
+            return false;
+        if (strcasecmp(fields[0], "clear") == 0)
+            value[0] = -1;
+        else if (!ParseNumber(fields[0], PORT_GYRO_LOCK_BREAK_OFF, PORT_GYRO_LOCK_BREAK_LARGE, &value[0]))
             return false;
         break;
     }

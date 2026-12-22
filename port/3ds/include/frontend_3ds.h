@@ -100,6 +100,8 @@ bool PortFrontendHandleOption(CMenuManager *menu, uint8 action, int8 leftRight);
 void PortFrontendResetDisplayHudDefaults();
 void PortFrontendResetGraphicsDefaults();
 void PortFrontendResetControlsDefaults();
+// Write the learned gyroscope bias to sa.ini when it is due; a write blocks for the SD card.
+void PortFrontendStoreGyroBias();
 bool PortFrontendDrawHelperText(CMenuManager *menu, char *passedHelper);
 // Print the build version in the bottom-left corner of the main menu.
 void PortFrontendDrawVersionLabel(CMenuManager *menu);

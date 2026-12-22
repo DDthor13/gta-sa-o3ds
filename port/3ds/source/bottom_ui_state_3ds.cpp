@@ -1591,6 +1591,16 @@ void PortBottomDescribeMenuOption(PortBottomMenuItemId itemId, bool inMainMenu, 
         outDesc->optionTitle = "GYRO SENSITIVITY";
         outDesc->body = "Adjusts gyroscope aiming responsiveness from 1 to 10, automatically scaled with sniper and camera zoom. Default: 5.";
         break;
+    case PORT_MENU_ITEM_CTRL_GYRO_LOCK_BREAK:
+        outDesc->screenTitle = "JOYPAD SETTINGS";
+        outDesc->optionTitle = "GYRO BREAKS LOCK";
+        outDesc->body = "With Gyro Aim on, turning the console releases a locked target into free aim, like the camera stick. Sets how large the turn must be. Off keeps the lock. Default: Medium.";
+        break;
+    case PORT_MENU_ITEM_CTRL_GYRO_CALIBRATE:
+        outDesc->screenTitle = "JOYPAD SETTINGS";
+        outDesc->optionTitle = "CALIBRATE GYRO";
+        outDesc->body = "Stops aim drift. Lay the console on a table, press A, and do not touch it for three seconds. Repeat if it reports movement.";
+        break;
     case PORT_MENU_ITEM_CTRL_BUTTON_MAP:
         outDesc->screenTitle = "CONTROLLER SETUP";
         outDesc->optionTitle = "BUTTON MAPPING";

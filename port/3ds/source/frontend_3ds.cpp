@@ -78,6 +78,7 @@ int32 gChosenCStickDeadzone = -1;
 int8 gChosenStickCurve = -1;
 int8 gChosenGyroAimMode = -1;
 int32 gChosenGyroSensitivity = -1;
+int8 gChosenGyroLockBreak = -1;
 
 Port3dsControlMap gControlMap;
 bool gControlMapLoaded = false;
@@ -265,6 +266,8 @@ static const PortScreenOverride kScreenOverrides[] = {
           {MENUOPT_STICK_CURVE, "3DS_SCV", TI_OPTION, SCR_CONTROLLER_JOYPADSETTINGS, 0, 57, 186, {MENU_ALIGN_LEFT, 0}},
           {MENUOPT_GYRO_AIM, "3DS_GYR", TI_OPTION, SCR_CONTROLLER_JOYPADSETTINGS, 0, 57, 216, {MENU_ALIGN_LEFT, 0}},
           {MENUOPT_SLIDER_GYRO_SENS, "3DS_GYS", TI_OPTION, SCR_CONTROLLER_JOYPADSETTINGS, 0, 57, 246, {MENU_ALIGN_LEFT, 0}},
+          {MENUOPT_GYRO_LOCK_BREAK, "3DS_GYL", TI_OPTION, SCR_CONTROLLER_JOYPADSETTINGS, 0, 57, 276, {MENU_ALIGN_LEFT, 0}},
+          {MENUOPT_GYRO_CALIBRATE, "3DS_GYC", TI_OPTION, SCR_CONTROLLER_JOYPADSETTINGS, 0, 57, 306, {MENU_ALIGN_LEFT, 0}},
           {MENUOPT_BACK, "FEDS_TB", TI_ENTER, SCR_CONTROLLER_CONFIG_PC, 0, 320, 360, {MENU_ALIGN_CENTRE, 0}},
       }}},
     {SCR_3DS_STICK_MAP,
@@ -846,6 +849,50 @@ void SetGyroSensitivity(int32 level)
     PortGyroSetSensitivity(clamped);
 }
 
+int32 GetGyroLockBreak()
+{
+    if (gChosenGyroLockBreak < 0)
+    {
+        int32 value = PORT_GYRO_LOCK_BREAK_DEFAULT;
+        if (ReadRegistryNumber("GyroLockBreak", &value))
+            value = PortGyroSanitizeLockBreak(value);
+        else
+            value = PORT_GYRO_LOCK_BREAK_DEFAULT;
+        gChosenGyroLockBreak = (int8)value;
+        PortGyroSetLockBreak(gChosenGyroLockBreak);
+    }
+    return gChosenGyroLockBreak;
+}
+
+void SetGyroLockBreak(int32 level)
+{
+    int32 clamped = PortGyroSanitizeLockBreak(level);
+    gChosenGyroLockBreak = (int8)clamped;
+    char value[16];
+    sprintf(value, "%d", (int)clamped);
+    WriteRegistryString("GyroLockBreak", value);
+    PortGyroSetLockBreak(clamped);
+}
+
+// The bias belongs to the console, so restoring the default controls keeps it.
+static void LoadGyroBias()
+{
+    char text[48];
+    float bias[3];
+    if (ReadRegistryValue("GyroBias", text, NULL, sizeof(text)) == 0 && PortGyroParseBias(text, bias))
+        PortGyroSetStoredBias(bias);
+}
+
+void PortFrontendStoreGyroBias()
+{
+    float bias[3];
+    if (!PortGyroTakeBiasToStore(bias))
+        return;
+    char text[48];
+    PortGyroFormatBias(bias, text, sizeof(text));
+    WriteRegistryString("GyroBias", text);
+}
+
 const Port3dsControlMap &PortControlMap()
 {
     if (!gControlMapLoaded)
@@ -951,6 +998,7 @@ void PortFrontendResetControlsDefaults()
     SetStickCurve(PORT_3DS_STICK_CURVE_DEFAULT);
     SetGyroAimMode(PORT_GYRO_OFF);
     SetGyroSensitivity(PORT_GYRO_SENS_DEFAULT);
+    SetGyroLockBreak(PORT_GYRO_LOCK_BREAK_DEFAULT);
     PortSetControlMap(Port3dsDefaultControlMap());
 }
 
@@ -1068,6 +1116,8 @@ void PortFrontendOnLoadSettings(CMenuManager *menu)
     GetStickCurve();
     PortGyroSetMode(GetGyroAimMode());
     PortGyroSetSensitivity(GetGyroSensitivity());
+    PortGyroSetLockBreak(GetGyroLockBreak());
+    LoadGyroBias();
     ImportLegacyInversions(menu);
 }
 
@@ -1140,6 +1190,15 @@ bool PortFrontendHandleOption(CMenuManager *menu, uint8 action, int8 leftRight)
         if (leftRight == 0)
             return false;
         SetGyroSensitivity(GetGyroSensitivity() + leftRight);
+        return true;
+    case MENUOPT_GYRO_LOCK_BREAK:
+        SetGyroLockBreak((GetGyroLockBreak() + (leftRight < 0 ? PORT_GYRO_LOCK_BREAK_LARGE : 1)) %
+                         (PORT_GYRO_LOCK_BREAK_LARGE + 1));
+        return true;
+    case MENUOPT_GYRO_CALIBRATE:
+        if (leftRight != 0)
+            return false;
+        PortGyroCalibrateStart();
         return true;
     case MENUOPT_3DS_BUTTON_MAP:
         if (leftRight != 0)
@@ -1374,6 +1433,9 @@ bool PortFrontendDrawHelperText(CMenuManager *menu, char *passedHelper)
                 break;
             case MENUOPT_3DS_TOP_2D:
                 hint = "A/L/R: CYCLE 2D MODE   B: BACK";
+                break;
+            case MENUOPT_GYRO_CALIBRATE:
+                hint = "A: CALIBRATE AT REST   B: BACK";
                 break;
             case MENUOPT_3DS_STICK_PRESET:
             case MENUOPT_3DS_AXIS_MOVE_X:
@@ -1750,6 +1812,8 @@ bool PortFrontendGetEntryLabel(const CMenuManager *menu, Int32 optionIndex, char
         {"3DS_SCV", "STICK CURVE"},
         {"3DS_GYR", "GYRO AIM"},
         {"3DS_GYS", "GYRO SENSITIVITY"},
+        {"3DS_GYL", "GYRO BREAKS LOCK"},
+        {"3DS_GYC", "CALIBRATE GYRO"},
         {"3DS_BTM", "BUTTON MAPPING"},
         {"3DS_STM", "STICK MAPPING"},
         {"3DS_SPR", "STICK LAYOUT"},
@@ -1883,6 +1947,18 @@ char *PortFrontendGetOptionValue(uint8 action, char *printBuf)
         char text[16];
         sprintf(text, "%d/10", (int)GetGyroSensitivity());
         AsciiToGxtChar(text, printBuf);
+        return printBuf;
+    }
+    case MENUOPT_GYRO_LOCK_BREAK:
+    {
+        static const char *const kLockBreakLabels[4] = {"OFF", "SMALL", "MEDIUM", "LARGE"};
+        AsciiToGxtChar(kLockBreakLabels[GetGyroLockBreak()], printBuf);
+        return printBuf;
+    }
+    case MENUOPT_GYRO_CALIBRATE:
+    {
+        static const char *const kCalibrationLabels[5] = {"START", "KEEP STILL", "DONE", "MOVED", "NO SENSOR"};
+        AsciiToGxtChar(kCalibrationLabels[PortGyroCalibrationResult()], printBuf);
         return printBuf;
     }
     default:
