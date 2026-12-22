@@ -22,6 +22,11 @@ const size_t MP3_IO_BUFFER_BYTES = 16 * 1024;
 const size_t MP3_PROBE_BYTES = 4096;
 const size_t MP3_MID_PROBE_BYTES = 2048;
 const drmp3_uint32 MP3_SEEK_POINT_COUNT = 128;
+// A Layer III file above this size lasts longer than the 7 s minimum.
+const drmp3_uint64 MP3_OPEN_SCAN_BYTES = 280000;
+const unsigned MP3_LENGTH_PROBES = 8;
+// File bytes walked per refill; the refill itself plays 20 KB at 320 kbps.
+const drmp3_uint64 MP3_REFILL_SCAN_BYTES = 32 * 1024;
 const unsigned long STEREO_FRAME_BYTES = 4;
 
 #ifdef GTASA_3DS_HOST_TEST
@@ -89,6 +94,11 @@ bool ParseMp3Header(const unsigned char h[4], Mp3FrameHeader *out)
     return true;
 }
 
+drmp3_uint64 ReadBe32(const unsigned char *p)
+{
+    return ((drmp3_uint64)p[0] << 24) | ((drmp3_uint64)p[1] << 16) | ((drmp3_uint64)p[2] << 8) | (drmp3_uint64)p[3];
+}
+
 bool HeadersCompatible(const unsigned char a[4], const unsigned char b[4])
 {
     return ((a[1] ^ b[1]) & 0xFEu) == 0u && ((a[2] ^ b[2]) & 0x0Cu) == 0u;
@@ -117,6 +127,19 @@ bool FindSyncedFrame(const unsigned char *buf, size_t len, size_t start, const u
     return false;
 }
 
+// Progress of the header walk that measures VBR files and places seek points
+struct Mp3FrameScan {
+    drmp3_uint64 filePos;
+    drmp3_uint64 mp3Frames;
+    drmp3_uint64 pcmFrames;
+    drmp3_uint64 recentPos[2];
+    drmp3_uint64 stride;
+    unsigned recentCount;
+    unsigned char refHeader[4];
+    bool haveRef;
+    bool done;
+};
+
 }  // namespace
 
 #ifdef GTASA_3DS_HOST_TEST
@@ -135,8 +158,8 @@ struct tPortAudioFile {
     FILE *file;
     long fileSize;
     bool mp3Init;
-    bool seekTableBuilt;
     bool isCbr;
+    bool lengthEstimated;
     drmp3_uint32 seekPointCount;
     drmp3_uint64 totalFrames;
     drmp3_uint64 totalInternalFrames;
@@ -146,6 +169,10 @@ struct tPortAudioFile {
     unsigned cbrSamplesPerFrame;
     unsigned cbrFrameBytes;
     unsigned char cbrHeader[4];
+    drmp3_uint64 vbriFrames;
+    drmp3_uint64 probedPcmFrames;
+    drmp3_uint64 probedBytes;
+    Mp3FrameScan scan;
     long sampleRate;
     long lengthMs;
     drmp3 mp3;
@@ -156,8 +183,8 @@ struct tPortAudioFile {
         : file(NULL),
           fileSize(0),
           mp3Init(false),
-          seekTableBuilt(false),
           isCbr(false),
+          lengthEstimated(false),
           seekPointCount(0),
           totalFrames(0),
           totalInternalFrames(0),
@@ -166,10 +193,15 @@ struct tPortAudioFile {
           cbrBitrateBps(0),
           cbrSamplesPerFrame(0),
           cbrFrameBytes(0),
+          vbriFrames(0),
+          probedPcmFrames(0),
+          probedBytes(0),
           sampleRate(0),
           lengthMs(-1)
     {
         memset(cbrHeader, 0, sizeof(cbrHeader));
+        memset(&scan, 0, sizeof(scan));
+        scan.stride = 1;
     }
 
     ~tPortAudioFile()
@@ -236,7 +268,7 @@ struct tPortAudioFile {
         return DRMP3_TRUE;
     }
 
-    // Probe leading and midpoint headers to detect CBR without scanning the whole file.
+    // Probe leading and midpoint headers for CBR or a VBRI length without scanning the whole file.
     void ProbeCbr()
     {
         audioStartOffset = mp3.streamStartOffset;
@@ -259,8 +291,15 @@ struct tPortAudioFile {
         size_t firstPos = 0;
         if (FindSyncedFrame(probe, probeLen, 0, NULL, &firstHdr, &firstPos) &&
             firstHdr.sampleRate == (unsigned)sampleRate) {
-            const bool hasVbri = (firstPos + 40u <= probeLen && firstHdr.frameBytes >= 40u &&
+            const bool hasVbri = (firstPos + 54u <= probeLen && firstHdr.frameBytes >= 54u &&
                                   memcmp(probe + firstPos + 36u, "VBRI", 4) == 0);
+            if (hasVbri) {
+                const drmp3_uint64 bytes = ReadBe32(probe + firstPos + 46u);
+                const drmp3_uint64 frames = ReadBe32(probe + firstPos + 50u);
+                // Reject the header of a file cut short and impossible average frame sizes.
+                if (bytes <= audioEndOffset - audioStartOffset && bytes >= frames * 24u && bytes <= frames * 1441u)
+                    vbriFrames = (frames + 1u) * firstHdr.samplesPerFrame;
+            }
             if (!mp3.isVBR && !hasVbri) {
                 bool allSameBitrate = true;
                 unsigned checkedFrames = 0;
@@ -311,34 +350,59 @@ struct tPortAudioFile {
             fseek(file, savedPos, SEEK_SET);
     }
 
-    // Walk MPEG frame headers once to compute VBR duration and evenly spaced seek points.
-    drmp3_uint64 BuildSeekTableSinglePass()
+    void SetLength(drmp3_uint64 frames)
     {
-        seekTableBuilt = true;
-        seekPointCount = 0;
-        if (audioEndOffset <= audioStartOffset)
-            return 0;
+        totalFrames = frames;
+        lengthMs = (long)((frames * 1000ull) / (drmp3_uint64)sampleRate);
+    }
+
+    // Measure PCM frames per byte in windows spread evenly over the file.
+    bool ProbeLength()
+    {
+        const drmp3_uint64 audioBytes = audioEndOffset - audioStartOffset;
+        long savedPos = ftell(file);
+        unsigned char ref[4] = {0, 0, 0, 0};
+        for (unsigned i = 0; i < MP3_LENGTH_PROBES; i++) {
+            unsigned char probe[MP3_PROBE_BYTES];
+            const drmp3_uint64 offset =
+                audioStartOffset + (audioBytes - sizeof(probe)) * (2u * i + 1u) / (2u * MP3_LENGTH_PROBES);
+            if (fseek(file, (long)offset, SEEK_SET) != 0)
+                break;
+            const size_t len = ReadRaw(probe, sizeof(probe));
+            Mp3FrameHeader h;
+            size_t pos = 0;
+            if (!FindSyncedFrame(probe, len, 0, probedBytes > 0 ? ref : NULL, &h, &pos))
+                continue;
+            memcpy(ref, h.raw, 4);
+            while (pos + 4u <= len && ParseMp3Header(probe + pos, &h) && HeadersCompatible(ref, h.raw)) {
+                probedPcmFrames += h.samplesPerFrame;
+                probedBytes += h.frameBytes;
+                pos += h.frameBytes;
+            }
+        }
+        if (savedPos >= 0)
+            fseek(file, savedPos, SEEK_SET);
+        return probedBytes > 0;
+    }
+
+    // Walk about maxBytes of frame headers for the VBR duration and evenly spaced seek points.
+    void ScanFrames(drmp3_uint64 maxBytes)
+    {
+        if (scan.done)
+            return;
 
         long savedPos = ftell(file);
-        if (fseek(file, (long)audioStartOffset, SEEK_SET) != 0)
-            return 0;
+        const drmp3_uint64 startPos = scan.filePos;
+        if (audioEndOffset <= startPos || fseek(file, (long)startPos, SEEK_SET) != 0)
+            scan.done = true;
 
         unsigned char buf[MP3_PROBE_BYTES];
         drmp3_uint64 scanEnd = audioEndOffset;
-        drmp3_uint64 bufFilePos = audioStartOffset;
+        drmp3_uint64 bufFilePos = startPos;
         size_t bufLen = 0;
         size_t pos = 0;
-        bool haveRef = false;
-        unsigned char refHeader[4];
-        memset(refHeader, 0, sizeof(refHeader));
 
-        drmp3_uint64 mp3Frames = 0;
-        drmp3_uint64 pcmFrames = 0;
-        drmp3_uint64 recentPos[2] = {0, 0};
-        unsigned recentCount = 0;
-        drmp3_uint64 stride = 1;
-
-        for (;;) {
+        while (!scan.done && bufFilePos + pos - startPos < maxBytes) {
             if (bufLen - pos < 2048u && bufFilePos + bufLen < scanEnd) {
                 const size_t keep = bufLen - pos;
                 if (keep > 0 && pos > 0)
@@ -357,63 +421,75 @@ struct tPortAudioFile {
                 }
             }
 
-            if (pos + 4u > bufLen)
+            if (pos + 4u > bufLen) {
+                scan.done = true;
                 break;
+            }
 
-            if (!haveRef) {
+            if (!scan.haveRef) {
                 Mp3FrameHeader firstHdr;
                 size_t foundPos = 0;
                 if (!FindSyncedFrame(buf, bufLen, pos, NULL, &firstHdr, &foundPos)) {
-                    if (bufFilePos + bufLen >= scanEnd)
+                    if (bufFilePos + bufLen >= scanEnd) {
+                        scan.done = true;
                         break;
+                    }
                     pos = bufLen > 3u ? (bufLen - 3u) : bufLen;
                     continue;
                 }
-                haveRef = true;
-                memcpy(refHeader, firstHdr.raw, 4);
+                scan.haveRef = true;
+                memcpy(scan.refHeader, firstHdr.raw, 4);
                 pos = foundPos;
             }
 
             Mp3FrameHeader h;
-            if (!ParseMp3Header(buf + pos, &h) || !HeadersCompatible(refHeader, h.raw) || pos + h.frameBytes > bufLen) {
+            if (!ParseMp3Header(buf + pos, &h) || !HeadersCompatible(scan.refHeader, h.raw) ||
+                pos + h.frameBytes > bufLen) {
                 pos++;
                 continue;
             }
 
             const drmp3_uint64 frameBytePos = bufFilePos + pos;
-            if (recentCount == 2u && ((mp3Frames - 2u) % stride) == 0u) {
+            if (scan.recentCount == 2u && ((scan.mp3Frames - 2u) % scan.stride) == 0u) {
                 if (seekPointCount == MP3_SEEK_POINT_COUNT) {
                     for (drmp3_uint32 i = 0; i < MP3_SEEK_POINT_COUNT / 2u; i++)
                         seekPoints[i] = seekPoints[i * 2u];
                     seekPointCount = MP3_SEEK_POINT_COUNT / 2u;
-                    stride *= 2u;
+                    scan.stride *= 2u;
                 }
-                if (((mp3Frames - 2u) % stride) == 0u) {
-                    seekPoints[seekPointCount].seekPosInBytes = recentPos[0];
-                    seekPoints[seekPointCount].pcmFrameIndex = pcmFrames;
+                if (((scan.mp3Frames - 2u) % scan.stride) == 0u) {
+                    seekPoints[seekPointCount].seekPosInBytes = scan.recentPos[0];
+                    seekPoints[seekPointCount].pcmFrameIndex = scan.pcmFrames;
                     seekPoints[seekPointCount].mp3FramesToDiscard = 2u;
                     seekPoints[seekPointCount].pcmFramesToDiscard = 0u;
                     seekPointCount++;
                 }
             }
 
-            if (recentCount < 2u) {
-                recentPos[recentCount++] = frameBytePos;
+            if (scan.recentCount < 2u) {
+                scan.recentPos[scan.recentCount++] = frameBytePos;
             } else {
-                recentPos[0] = recentPos[1];
-                recentPos[1] = frameBytePos;
+                scan.recentPos[0] = scan.recentPos[1];
+                scan.recentPos[1] = frameBytePos;
             }
 
-            pcmFrames += h.samplesPerFrame;
-            mp3Frames++;
+            scan.pcmFrames += h.samplesPerFrame;
+            scan.mp3Frames++;
             pos += h.frameBytes;
         }
+        scan.filePos = bufFilePos + pos;
 
         if (savedPos >= 0)
             fseek(file, savedPos, SEEK_SET);
-        if (seekPointCount > 0)
-            drmp3_bind_seek_table(&mp3, seekPointCount, seekPoints);
-        return pcmFrames;
+        if (scan.done) {
+            if (seekPointCount > 0)
+                drmp3_bind_seek_table(&mp3, seekPointCount, seekPoints);
+            if (lengthEstimated)
+                SetLength(scan.pcmFrames);
+            lengthEstimated = false;
+        } else if (lengthEstimated && audioEndOffset > scan.filePos) {
+            SetLength(scan.pcmFrames + (audioEndOffset - scan.filePos) * probedPcmFrames / probedBytes);
+        }
     }
 
     // Jump directly to the CBR target byte offset and warm up two leading frames.
@@ -537,24 +613,27 @@ struct tPortAudioFile {
         sampleRate = (long)mp3.sampleRate;
 
         ProbeCbr();
+        scan.filePos = audioStartOffset;
 
         if (mp3.totalPCMFrameCount != DRMP3_UINT64_MAX) {
             totalInternalFrames = mp3.totalPCMFrameCount;
-            totalFrames = drmp3_get_pcm_frame_count(&mp3);
+            SetLength(drmp3_get_pcm_frame_count(&mp3));
         } else if (isCbr && cbrBitrateBps > 0 && audioEndOffset > audioStartOffset) {
             const drmp3_uint64 audioBytes = audioEndOffset - audioStartOffset;
-            totalFrames = (audioBytes * 8ull * (drmp3_uint64)sampleRate) / cbrBitrateBps;
+            SetLength((audioBytes * 8ull * (drmp3_uint64)sampleRate) / cbrBitrateBps);
             totalInternalFrames = totalFrames;
+        } else if (vbriFrames > 0) {
+            SetLength(vbriFrames);
+        } else if (audioEndOffset > audioStartOffset + MP3_OPEN_SCAN_BYTES && ProbeLength()) {
+            // Opening the next track must not hold up the playing one, so refills complete the scan.
+            lengthEstimated = true;
+            SetLength((audioEndOffset - audioStartOffset) * probedPcmFrames / probedBytes);
         } else {
-            // VBR without Xing header: compute duration and seek points in one pass.
-            totalInternalFrames = BuildSeekTableSinglePass();
-            totalFrames = totalInternalFrames;
-            if (totalFrames == 0)
-                totalFrames = drmp3_get_pcm_frame_count(&mp3);
+            ScanFrames(DRMP3_UINT64_MAX);
+            SetLength(scan.pcmFrames > 0 ? scan.pcmFrames : drmp3_get_pcm_frame_count(&mp3));
         }
         if (totalFrames == 0)
             return false;
-        lengthMs = (long)((totalFrames * 1000ull) / (drmp3_uint64)sampleRate);
         return lengthMs >= MIN_STREAM_LENGTH_MS;
     }
 
@@ -574,6 +653,8 @@ struct tPortAudioFile {
                 out[(i - 1) * 2 + 1] = sample;
             }
         }
+        if (lengthEstimated)
+            ScanFrames(MP3_REFILL_SCAN_BYTES);
         return (long)(framesRead * STEREO_FRAME_BYTES);
     }
 
@@ -583,7 +664,7 @@ struct tPortAudioFile {
             return -1;
         drmp3_uint64 cursor =
             mp3.currentPCMFrame > mp3.delayInPCMFrames ? (mp3.currentPCMFrame - mp3.delayInPCMFrames) : 0;
-        if (cursor > totalFrames)
+        if (cursor > totalFrames && !lengthEstimated)
             cursor = totalFrames;
         return (long)((cursor * 1000ull) / (drmp3_uint64)sampleRate);
     }
@@ -598,12 +679,17 @@ struct tPortAudioFile {
             return;
         }
         drmp3_uint64 target = ((drmp3_uint64)ms * (drmp3_uint64)sampleRate) / 1000ull;
+        if (lengthEstimated) {
+            ScanFrames(DRMP3_UINT64_MAX);
+            // A start picked from the estimate can lie past the real end.
+            if (target > totalFrames && totalFrames > 0)
+                target %= totalFrames;
+        }
         if (target > totalFrames)
             target = totalFrames;
         if (isCbr && SeekCbrFast(target))
             return;
-        if (!seekTableBuilt)
-            BuildSeekTableSinglePass();
+        ScanFrames(DRMP3_UINT64_MAX);
         drmp3_seek_to_pcm_frame(&mp3, target);
     }
 };
@@ -657,7 +743,6 @@ bool CAudioFileQT::Initialise()
     }
     m_nSampleRate = m_pFile->sampleRate;
     m_fSamplesPerMs = (float)m_nSampleRate / 1000.0f;
-    m_nLengthMs = m_pFile->lengthMs;
     m_bInitialised = true;
     return true;
 }
@@ -682,7 +767,7 @@ void CAudioFileQT::SetCursor(unsigned long ms)
 
 long CAudioFileQT::GetStreamLengthMs()
 {
-    return m_bInitialised ? m_nLengthMs : -1;
+    return m_bInitialised ? m_pFile->lengthMs : -1;
 }
 
 long CAudioFileQT::GetStreamPlayTimeMs()
