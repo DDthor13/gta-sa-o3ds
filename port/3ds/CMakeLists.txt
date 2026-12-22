@@ -8,6 +8,7 @@ if(GTASA_3DS_DIAGNOSTICS_SCREEN OR GTASA_3DS_COUNTERS)
   set(GTASA_3DS_TEST_HARNESS_DEFAULT ON)
 endif()
 option(GTASA_3DS_TEST_HARNESS "Enable scripted test harness, A/B switches, and benchmarks" ${GTASA_3DS_TEST_HARNESS_DEFAULT})
+option(GTASA_3DS_LOCAL_3DSX "Also write a 3DSX without the test harness, for local emulator runs only" OFF)
 # Requires GTASA_3DS_COUNTERS to be enabled.
 option(GTASA_3DS_UPDATE_STAGES "Time the game update per subsystem in test builds" ON)
 # Requires GTASA_3DS_UPDATE_STAGES to be enabled.
@@ -595,8 +596,8 @@ if(GTASA_SMDHTOOL_EXECUTABLE)
   endif()
   add_dependencies(gtasa-3ds-link gtasa_3ds_smdh)
 endif()
-if(GTASA_3DS_TEST_HARNESS)
-  # Emit a 3DSX package only in test-harness builds for local emulator automation.
+if(GTASA_3DS_TEST_HARNESS OR GTASA_3DS_LOCAL_3DSX)
+  # The 3DSX serves local emulator runs; published packages contain only the CIA.
   if(GTASA_SMDHTOOL_EXECUTABLE)
     add_custom_command(TARGET gtasa-3ds-link POST_BUILD
       COMMAND $ENV{DEVKITPRO}/tools/bin/3dsxtool $<TARGET_FILE:gtasa-3ds-link> ${CMAKE_CURRENT_BINARY_DIR}/gtasa-3ds-link.3dsx

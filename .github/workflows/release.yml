@@ -1,4 +1,7 @@
-# Build and publish optimized New Nintendo 3DS production packages on version tags.
+# Build and publish optimized New Nintendo 3DS production packages:
+# - a manual run on a branch builds its head commit as a draft release, the candidate
+# - pushing the version tag on that commit publishes the tested draft without a rebuild
+# - a tag without a draft falls back to building and publishing an untested package
 name: release
 
 on:
@@ -6,17 +9,13 @@ on:
     tags:
       - 'v*'
   workflow_dispatch:
-    inputs:
-      version:
-        description: 'Dry-run SemVer tag (vX.Y.Z or vX.Y.Z-suffix); creates a draft release without tagging'
-        required: true
-        default: v0.0.0-dryrun
 
 permissions:
   contents: read
 
+# One group for all refs, so a tag waits for a candidate still being built.
 concurrency:
-  group: release-${{ github.ref }}
+  group: release
   cancel-in-progress: false
 
 defaults:
@@ -30,46 +29,86 @@ jobs:
     timeout-minutes: 5
     outputs:
       version: ${{ steps.version.outputs.version }}
+      commit: ${{ steps.version.outputs.commit }}
       draft: ${{ steps.version.outputs.draft }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+
+      - name: Validate release version
+        id: version
+        env:
+          TAG: ${{ github.event_name == 'push' && github.ref_name || '' }}
+        run: |
+          python3 port/3ds/tools/release-package.py version --tag "$TAG" > "$RUNNER_TEMP/version.txt"
+          cat "$RUNNER_TEMP/version.txt" >> "$GITHUB_OUTPUT"
+          cat "$RUNNER_TEMP/version.txt" >> "$GITHUB_STEP_SUMMARY"
+
+  candidate:
+    name: find release candidate
+    needs: [version]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    # Only a token that may write contents sees draft releases.
+    permissions:
+      contents: write
+    outputs:
+      found: ${{ steps.candidate.outputs.found }}
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      COMMIT: ${{ needs.version.outputs.commit }}
+      DRAFT: ${{ needs.version.outputs.draft }}
+      REPO: ${{ github.repository }}
+      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 1
           persist-credentials: false
 
-      - name: Validate release version
-        id: version
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          REF_TYPE: ${{ github.ref_type }}
-          REF_NAME: ${{ github.ref_name }}
-          INPUT_VERSION: ${{ inputs.version }}
+      - name: Look for a draft of this version and commit
+        id: candidate
         run: |
-          if [ "$EVENT_NAME" = "push" ] && [ "$REF_TYPE" = "tag" ]; then
-            version="$REF_NAME"
-            draft=false
-          else
-            version="${INPUT_VERSION:-v0.0.0-dryrun}"
-            draft=true
+          gh api --paginate "repos/${REPO}/releases?per_page=100" --jq '.[] | tojson' > "$RUNNER_TEMP/releases.jsonl"
+          flags=()
+          if [ "$DRAFT" = "true" ]; then
+            flags+=(--new)
           fi
-          if ! [[ "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
-            echo "::error::Invalid version '$version' (expected vX.Y.Z or vX.Y.Z-suffix)"
-            exit 1
+          python3 port/3ds/tools/release-package.py candidate --releases "$RUNNER_TEMP/releases.jsonl" \
+            --version "$VERSION" --commit "$COMMIT" "${flags[@]}" > "$RUNNER_TEMP/candidate.txt"
+          cat "$RUNNER_TEMP/candidate.txt" >> "$GITHUB_OUTPUT"
+          if [ "$DRAFT" = "false" ] && grep -qx 'found=false' "$RUNNER_TEMP/candidate.txt"; then
+            echo "::warning::No candidate draft of $VERSION exists; this run builds and publishes an untested package"
           fi
-          if [ "$EVENT_NAME" = "push" ]; then
-            file_version=$(tr -d '[:space:]' < port/3ds/VERSION)
-            if [ "$version" != "v$file_version" ]; then
-              echo "::error::Tag '$version' does not match port/3ds/VERSION ('v$file_version')"
-              exit 1
-            fi
-          fi
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "draft=$draft" >> "$GITHUB_OUTPUT"
-          echo "Building $version of $GITHUB_SHA (draft: $draft)" >> "$GITHUB_STEP_SUMMARY"
+
+  tests:
+    name: host and tool tests
+    needs: [candidate]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Run host tests
+        run: |
+          cmake -S port/3ds/tests -B build/tests
+          cmake --build build/tests -j "$(nproc)"
+          ctest --test-dir build/tests --output-on-failure
+
+      - name: Run tool tests
+        run: |
+          python3 -m unittest discover -s port/3ds/tests -p 'test_*.py'
 
   build:
     name: build (New Nintendo 3DS)
-    needs: [version]
+    needs: [version, candidate, tests]
+    if: needs.candidate.outputs.found != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
@@ -227,6 +266,7 @@ jobs:
             -DGTASA_3DS_DIAGNOSTICS_SCREEN=OFF \
             -DGTASA_3DS_COUNTERS=OFF \
             -DGTASA_3DS_TEST_HARNESS=OFF \
+            -DGTASA_3DS_RUN_REPORTS=OFF \
             -DGTASA_3DS_TEST_GRANT_MIB=0 \
             -DGTASA_3DS_RENDER_DEBUG=0
 
@@ -237,8 +277,11 @@ jobs:
       - name: Stage package
         run: |
           mkdir -p dist
-          cp build/3ds-release/gtasa-3ds-link.cia "dist/gtasa-3ds-${VERSION}.cia"
-          test -s "dist/gtasa-3ds-${VERSION}.cia"
+          # The ELF and the link map resolve crash dumps of this exact build.
+          for kind in cia elf map; do
+            cp "build/3ds-release/gtasa-3ds-link.${kind}" "dist/gtasa-3ds-${VERSION}.${kind}"
+            test -s "dist/gtasa-3ds-${VERSION}.${kind}"
+          done
           ls -lh dist
 
       - uses: actions/upload-artifact@v7
@@ -249,14 +292,22 @@ jobs:
           retention-days: 7
 
   release:
-    needs: [version, build]
+    name: create or publish release
+    needs: [version, candidate, tests, build]
+    # A found candidate skips the build job, which would skip this one too.
+    if: >-
+      !cancelled() && needs.tests.result == 'success' &&
+      (needs.build.result == 'success' || needs.candidate.outputs.found == 'true')
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
       contents: write
     env:
       VERSION: ${{ needs.version.outputs.version }}
+      COMMIT: ${{ needs.version.outputs.commit }}
       DRAFT: ${{ needs.version.outputs.draft }}
+      FOUND: ${{ needs.candidate.outputs.found }}
+      REPO: ${{ github.repository }}
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v7
@@ -265,12 +316,28 @@ jobs:
           fetch-tags: true
           persist-credentials: false
 
+      - name: Download the candidate draft
+        id: candidate
+        if: needs.candidate.outputs.found == 'true'
+        run: |
+          gh api --paginate "repos/${REPO}/releases?per_page=100" --jq '.[] | tojson' > "$RUNNER_TEMP/releases.jsonl"
+          python3 port/3ds/tools/release-package.py candidate --releases "$RUNNER_TEMP/releases.jsonl" \
+            --version "$VERSION" --commit "$COMMIT" --assets "$RUNNER_TEMP/assets.txt" > "$RUNNER_TEMP/candidate.txt"
+          grep -qx 'found=true' "$RUNNER_TEMP/candidate.txt"
+          cat "$RUNNER_TEMP/candidate.txt" >> "$GITHUB_OUTPUT"
+          mkdir -p dist
+          while read -r id name; do
+            gh api -H 'Accept: application/octet-stream' "repos/${REPO}/releases/assets/${id}" > "dist/${name}" < /dev/null
+          done < "$RUNNER_TEMP/assets.txt"
+
       - uses: actions/download-artifact@v8
+        if: needs.candidate.outputs.found != 'true'
         with:
           name: dist
           path: dist
 
       - name: Generate FBI Remote Install QR code
+        if: needs.candidate.outputs.found != 'true'
         env:
           DEBIAN_FRONTEND: noninteractive
         run: |
@@ -288,30 +355,24 @@ jobs:
           qrencode -s 8 -m 4 -l M -o "$qr_file" "$cia_url"
           test -s "$qr_file"
 
-      - name: Generate and verify SHA256SUMS
+      - name: Generate SHA256SUMS
+        if: needs.candidate.outputs.found != 'true'
         run: |
-          assets=(
-            "gtasa-3ds-${VERSION}.cia"
-            "gtasa-3ds-${VERSION}-cia-qr.png"
-          )
-          for asset in "${assets[@]}"; do
-            test -s "dist/${asset}"
-          done
-          (
-            cd dist
-            sha256sum "${assets[@]}" > SHA256SUMS
-            sha256sum -c SHA256SUMS
-          )
+          cd dist
+          sha256sum "gtasa-3ds-${VERSION}.cia" "gtasa-3ds-${VERSION}-cia-qr.png" \
+            "gtasa-3ds-${VERSION}.elf" "gtasa-3ds-${VERSION}.map" > SHA256SUMS
+
+      - name: Verify package checksums, version and commit
+        run: |
+          python3 port/3ds/tools/release-package.py verify --dir dist --version "$VERSION" --commit "$COMMIT"
           cat dist/SHA256SUMS
           {
             echo '| Asset | Bytes |'
             echo '| --- | --- |'
-            (cd dist && stat -c '| `%n` | %s |' "${assets[@]}" SHA256SUMS)
+            (cd dist && stat -c '| `%n` | %s |' *)
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Generate release notes
-        env:
-          REPO: ${{ github.repository }}
         run: |
           python3 - <<'PY'
           import os
@@ -374,6 +435,7 @@ jobs:
               "| --- | --- |",
               f"| `{cia_name}` | New Nintendo 3DS CIA package (Title ID `000400000F8A5A00`, product code `CTR-P-SA3D`; grants `124 MiB` `SystemModeExt`, `804 MHz` L2 cache, and Core 2 access). |",
               f"| `{qr_name}` | FBI Remote Install QR code pointing to `{cia_name}`. |",
+              f"| `gtasa-3ds-{version}.elf`, `gtasa-3ds-{version}.map` | Debug symbols and link map for resolving crash dumps; not needed to play. |",
               "| `SHA256SUMS` | SHA-256 checksums for manual verification and the in-menu updater. |",
               "",
           ]
@@ -487,25 +549,30 @@ jobs:
           cat "$RUNNER_TEMP/notes.md" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Publish GitHub Release
+        env:
+          RELEASE_ID: ${{ steps.candidate.outputs.release_id }}
         run: |
-          flags=()
-          if [ "$DRAFT" = "true" ]; then
-            flags+=(--draft --target "${{ github.sha }}")
-          else
-            flags+=(--verify-tag)
-          fi
+          prerelease=false
           case "$VERSION" in
-            *-*) flags+=(--prerelease) ;;
+            *-*) prerelease=true ;;
           esac
-          gh release create "$VERSION" \
-            "dist/gtasa-3ds-${VERSION}.cia" \
-            "dist/gtasa-3ds-${VERSION}-cia-qr.png" \
-            "dist/SHA256SUMS" \
-            --repo "${{ github.repository }}" \
-            --title "$VERSION" \
-            --notes-file "$RUNNER_TEMP/notes.md" \
-            "${flags[@]}"
+          if [ "$FOUND" = "true" ]; then
+            gh api --silent -X PATCH "repos/${REPO}/releases/${RELEASE_ID}" \
+              -F draft=false -F "prerelease=${prerelease}" -F "body=@${RUNNER_TEMP}/notes.md"
+          else
+            flags=("--prerelease=${prerelease}")
+            if [ "$DRAFT" = "true" ]; then
+              flags+=(--draft --target "$COMMIT")
+            else
+              flags+=(--verify-tag)
+            fi
+            gh release create "$VERSION" dist/* \
+              --repo "$REPO" \
+              --title "$VERSION" \
+              --notes-file "$RUNNER_TEMP/notes.md" \
+              "${flags[@]}"
+          fi
           gh release view "$VERSION" \
-            --repo "${{ github.repository }}" \
+            --repo "$REPO" \
             --json url,isDraft,isPrerelease,assets \
             -q '"\(.url) draft=\(.isDraft) prerelease=\(.isPrerelease)\n" + ([.assets[] | "\(.name) \(.size)"] | join("\n"))'
