@@ -216,6 +216,13 @@ enum Port3dsScriptCommand
     // - it turns cutscenes 1 on; cutscenes 0 while it plays skips the rest of it
     // - a name the cutscene archive does not hold is refused with a log line
     PORT3DS_SCRIPT_CUTSCENE,
+    // hud 0|1: hide the top screen HUD and help texts for a shot, or put them back:
+    // - 0 holds the game's script switches for player info, radar, names and markers off
+    // - the crosshair, mission timers and frame rate counter are left out as well
+    // - a help text on screen or coming up meanwhile is dropped
+    // - mission text lines, subtitles and titles are not hidden
+    // - 1 puts the switches back as they stood; the bottom screen is never changed
+    PORT3DS_SCRIPT_HUD,
 };
 
 // Camera command lengths are stored in hundredths of a metre.
@@ -289,6 +296,7 @@ struct Port3dsScriptStep
     // camorbit: RADIUS, HEIGHT, PERIOD, MS, START
     // camoff: ease
     // cutscene: AREA
+    // hud: shown
     int args[5];
     char label[PORT3DS_SCRIPT_LABEL];
 };

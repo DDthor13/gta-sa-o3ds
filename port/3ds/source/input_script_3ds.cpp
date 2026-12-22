@@ -138,6 +138,7 @@ const CommandName commandNames[] = {
     {"campath", PORT3DS_SCRIPT_CAM_PATH}, {"camtrack", PORT3DS_SCRIPT_CAM_TRACK},
     {"camorbit", PORT3DS_SCRIPT_CAM_ORBIT}, {"camoff", PORT3DS_SCRIPT_CAM_OFF},
     {"cutscene", PORT3DS_SCRIPT_CUTSCENE},
+    {"hud", PORT3DS_SCRIPT_HUD},
 };
 
 struct ButtonName
@@ -850,6 +851,10 @@ bool ParseCommand(int command, char **fields, int count, Port3dsScriptStep *step
     case PORT3DS_SCRIPT_CUTSCENE:
         if (count < 1 || count > 2 || !ParseCutsceneName(fields[0], step->label) ||
             (count == 2 && !ParseNumber(fields[1], 0, PORT3DS_CUTSCENE_AREA_MAX, &value[0])))
+            return false;
+        break;
+    case PORT3DS_SCRIPT_HUD:
+        if (count != 1 || !ParseNumber(fields[0], 0, 1, &value[0]))
             return false;
         break;
     }

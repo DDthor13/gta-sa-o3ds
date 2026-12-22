@@ -124,6 +124,10 @@ const int TEST_CUT_LOAD_FRAMES = 1800;
 const float TEST_CUT_FADE = 1.0f;
 static_assert(PORT3DS_CUTSCENE_NAME == CUTSCENE_NAME_LENGTH, "a cutscene step holds any cutscene name");
 static_assert(PORT3DS_CUTSCENE_AREA_MAX == MAX_VISIBLE_AREAS - 1, "a cutscene step names any interior area");
+// Set while a script hides the top screen HUD and help texts.
+bool testHudHidden;
+// The game's script switches as they stood before, put back afterwards.
+bool testHudInfo, testHudRadarOff, testHudAreaOff, testHudVehicleOff, testHudMarkers;
 // Slot index of the saved game a script starts from, or -1 for a new game.
 int testLoadSlot = -1;
 bool testLoadAsked;
@@ -3001,6 +3005,47 @@ void TestCutsceneUpdate()
     }
 }
 
+// Hold the game's HUD switches off and drop a help text that is up.
+void TestHudHold()
+{
+    CTheScripts::bDisplayHud = false;
+    CHud::bScriptDontDisplayRadar = true;
+    CHud::bScriptDontDisplayAreaName = true;
+    CHud::bScriptDontDisplayVehicleName = true;
+    CHud::m_Wants_To_Draw_3dMarkers = false;
+    if (CHud::m_HelpMessage[0]) {
+        CHud::SetHelpMessage(NULL, true, false, false);
+        // The game keeps a help text while a cutscene or a title is up.
+        if (!CHud::m_HelpMessage[0])
+            PortDiagEvent("test input: hud", "help text dropped");
+    }
+}
+
+// Hide the top screen HUD for a shot, or put it back as it was.
+void TestInputHud(bool shown)
+{
+    if (shown == !testHudHidden) {
+        PortDiagEvent("test input: hud", shown ? "already shown" : "already hidden");
+        return;
+    }
+    testHudHidden = !shown;
+    if (shown) {
+        CTheScripts::bDisplayHud = testHudInfo;
+        CHud::bScriptDontDisplayRadar = testHudRadarOff;
+        CHud::bScriptDontDisplayAreaName = testHudAreaOff;
+        CHud::bScriptDontDisplayVehicleName = testHudVehicleOff;
+        CHud::m_Wants_To_Draw_3dMarkers = testHudMarkers;
+    } else {
+        testHudInfo = CTheScripts::bDisplayHud;
+        testHudRadarOff = CHud::bScriptDontDisplayRadar;
+        testHudAreaOff = CHud::bScriptDontDisplayAreaName;
+        testHudVehicleOff = CHud::bScriptDontDisplayVehicleName;
+        testHudMarkers = CHud::m_Wants_To_Draw_3dMarkers;
+        TestHudHold();
+    }
+    PortDiagEvent("test input: hud", shown ? "shown" : "hidden");
+}
+
 // Run pending script commands and release holds once streaming finishes.
 void TestInputCommandUpdate()
 {
@@ -3502,6 +3547,8 @@ void TestInputCommandUpdate()
                 TestInputFireTestClear(ped);
             PortGyroCaptureStop();
             TestInputPhotoRestore();
+            if (testHudHidden)
+                TestInputHud(true);
             testHealthHold = 0;
             TestInputCarFiresClear();
             PortFxFillSetFlameShare(-1);
@@ -3549,6 +3596,9 @@ void TestInputCommandUpdate()
             break;
         case PORT3DS_SCRIPT_CUTSCENE:
             TestInputCutscene(step);
+            break;
+        case PORT3DS_SCRIPT_HUD:
+            TestInputHud(step.args[0] != 0);
             break;
         default:
             break;
@@ -3932,6 +3982,11 @@ int PortTestHarnessTopHudMode(int persisted)
     return testTopHudOverride >= 0 ? testTopHudOverride : persisted;
 }
 
+bool PortTestHudHidden()
+{
+    return testHudHidden;
+}
+
 bool PortTestHarnessNewGameActive()
 {
     return testNewGame;
@@ -4062,9 +4117,12 @@ void PortTestDrawIm2DLines()
 }
 
 // Run the scripted camera after the world has moved and before the camera is processed.
+// A hidden HUD is held here too, after the frame's mission scripts have run.
 void PortTestCameraUpdate()
 {
     TestCameraUpdate();
+    if (testHudHidden)
+        TestHudHold();
 }
 
 #endif

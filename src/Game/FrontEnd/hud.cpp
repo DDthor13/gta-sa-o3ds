@@ -1836,7 +1836,13 @@ void CHud::Draw()
     CSprite2d::ClearHudAnchor();
     if (!TheCamera.m_WideScreenOn)
     {
+#if defined(PLATFORM_3DS) && defined(GTASA_3DS_TEST_HARNESS)
+        // No script switch hides the crosshair, so a scripted shot leaves it out here.
+        if (!PortTestHudHidden())
+            PORT_RENDER(PORT_RENDER_HUD_CROSS, DrawCrossHairs());
+#else
         PORT_RENDER(PORT_RENDER_HUD_CROSS, DrawCrossHairs());
+#endif
 
         CSprite2d::SetHudAnchor(CSprite2d::HUD_ANCHOR_RIGHT, CSprite2d::HUD_ANCHOR_TOP);
 #ifdef PLATFORM_3DS
@@ -1854,7 +1860,13 @@ void CHud::Draw()
             PORT_RENDER(PORT_RENDER_HUD_VEHICLE, DrawVehicleName());
 
         CSprite2d::SetHudAnchor(CSprite2d::HUD_ANCHOR_RIGHT, CSprite2d::HUD_ANCHOR_TOP);
+#if defined(PLATFORM_3DS) && defined(GTASA_3DS_TEST_HARNESS)
+        // The mission timers have no script switch either.
+        if (!PortTestHudHidden())
+            PORT_RENDER(PORT_RENDER_HUD_TIMERS, DrawMissionTimers());
+#else
         PORT_RENDER(PORT_RENDER_HUD_TIMERS, DrawMissionTimers());
+#endif
     }
 
     CSprite2d::SetHudAnchor(CSprite2d::HUD_ANCHOR_LEFT, CSprite2d::HUD_ANCHOR_BOTTOM);
@@ -2131,6 +2143,11 @@ static void DrawFpsCounter()
 {
     if (!GetFpsCounter() || FrontEndMenuManager.m_field5c)
         return;
+#ifdef GTASA_3DS_TEST_HARNESS
+    // A scripted shot without the HUD leaves the frame rate counter out too.
+    if (PortTestHudHidden())
+        return;
+#endif
 
     const CFontDetails saved = CFont::GetDetails();
     char ascii[24];
