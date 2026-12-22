@@ -405,6 +405,8 @@ void TestInputLocalLightCreate(const Port3dsScriptStep &step)
 }
 
 bool testIm2DLines;
+// Gallery saving forced on until the scripted photo is written.
+bool testPhotoForced;
 // Scripted post-effect test state and last captured screen filter colours.
 bool testPostFxActive;
 bool testLastFilterValid;
@@ -461,6 +463,14 @@ void TestInputPostFxApply(int mode)
     default:
         break;
     }
+}
+
+// Put back the player's gallery setting after a forced scripted photo.
+void TestInputPhotoRestore()
+{
+    if (testPhotoForced)
+        FrontEndMenuManager.m_PrefsSavePhotosToGallery = false;
+    testPhotoForced = false;
 }
 
 void TestInputEnexReset()
@@ -1888,6 +1898,8 @@ void TestInputCommandUpdate()
         CPopulation::PedDensityMultiplier = 0.0f;
         CCarCtrl::CarDensityMultiplier = 0.0f;
     }
+    if (testPhotoForced && !CWeapon::ms_bTakePhoto)
+        TestInputPhotoRestore();
     // Maintain scripted wanted stars and keep random heli slots occupied by scripted helis.
     if (testWantedLevel > 0 && ped) {
         CWanted::SetMaximumWantedLevel(WANTED_LEVEL6);
@@ -2224,9 +2236,13 @@ void TestInputCommandUpdate()
             TestInputEndMission();
             break;
         case PORT3DS_SCRIPT_PHOTO:
-            CWeapon::ms_bTakePhoto = true;
             PortDiagEvent("test input: photo",
-                          FrontEndMenuManager.m_PrefsSavePhotosToGallery ? "gallery=on" : "gallery=off");
+                          FrontEndMenuManager.m_PrefsSavePhotosToGallery ? "gallery=on" : "gallery=forced");
+            if (!FrontEndMenuManager.m_PrefsSavePhotosToGallery) {
+                FrontEndMenuManager.m_PrefsSavePhotosToGallery = true;
+                testPhotoForced = true;
+            }
+            CWeapon::ms_bTakePhoto = true;
             break;
         case PORT3DS_SCRIPT_FIRE_TEST:
             if (step.args[0] == PORT3DS_FIRE_TEST_CORRIDOR)
@@ -2253,6 +2269,7 @@ void TestInputCommandUpdate()
             TestInputLocalLightClear();
             if (testFireCorridorActive || testFireCjBurn)
                 TestInputFireTestClear(ped);
+            TestInputPhotoRestore();
             TestInputEnexReset();
             testIm2DLines = false;
             TestInputPostFxReset();

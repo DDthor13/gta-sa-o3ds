@@ -577,6 +577,88 @@ static void CheckFlameTotals()
     CHECK(snapTotals.flameParticles == 0 && snapTotals.flameDrawnParticles == 0);
 }
 
+// Draw one frame of smoke first and flames second, as the game orders them.
+static void DrawSmokeThenFlames(float smokeQuad, int smokeQuads, float flameQuad, int flameQuads, float *smoke,
+                                float *flames, int *flamesDrawn)
+{
+    PortFxFillBeginFrame();
+    *smoke = 0.0f;
+    *flames = 0.0f;
+    *flamesDrawn = 0;
+    for (int i = 0; i < smokeQuads && !PortFxFillExhausted(PORT_FX_FILL_NORMAL); i++)
+        if (PortFxFillTake(smokeQuad, true, PORT_FX_FILL_NORMAL))
+            *smoke += smokeQuad;
+    for (int i = 0; i < flameQuads; i++) {
+        float quad = flameQuad * PortFxFlameFit() * PortFxFlameFit();
+        if (PortFxFillExhausted(PORT_FX_FILL_FLAME) || !PortFxFillTake(quad, false, PORT_FX_FILL_FLAME)) {
+            PortFxFlameLost(PORT_FX_FLAME_BUDGET);
+            continue;
+        }
+        *flames += quad;
+        (*flamesDrawn)++;
+    }
+}
+
+// Verify smoke drawn first cannot take the flame share, inside the same total.
+static void CheckFlameShare()
+{
+    float smoke, flames;
+    int drawn;
+    for (int stereo = 0; stereo < 2; stereo++) {
+        ResetFill();
+        PortFxFillSetCap(25);
+        PortFxFillSetBudget(28);
+        PortFxFillSetStereoActive(stereo != 0);
+        float budget = stereo ? 1.68f : 2.80f;
+
+        // Smoke without flames keeps its whole tier: 50% for large quads, 78% for small.
+        DrawSmokeThenFlames(0.10f, 60, 0.0f, 0, &smoke, &flames, &drawn);
+        CHECK(smoke >= budget * 0.50f && smoke < budget * 0.50f + 0.10f);
+        DrawSmokeThenFlames(0.07f, 60, 0.0f, 0, &smoke, &flames, &drawn);
+        float alone = smoke;
+        CHECK(alone >= budget * 0.78f && alone < budget * 0.78f + 0.07f);
+
+        // Heavy smoke starves the first frame only, later frames draw every flame.
+        for (int frame = 0; frame < 12; frame++)
+            DrawSmokeThenFlames(0.07f, 60, 0.05f, 40, &smoke, &flames, &drawn);
+        CHECK(drawn == 40);
+        CHECK(flames >= budget * 0.42f);
+        CHECK(smoke > budget * 0.30f && smoke < alone);
+        CHECK(smoke + flames <= budget);
+        CHECK(PortFxFlameFit() < 1.0f && PortFxFlameFit() >= 0.5f);
+
+        // A small fire keeps its size and leaves the smoke alone.
+        for (int frame = 0; frame < 80; frame++)
+            DrawSmokeThenFlames(0.07f, 60, 0.02f, 5, &smoke, &flames, &drawn);
+        CHECK(drawn == 5 && PortFxFlameFit() == 1.0f);
+        CHECK(smoke >= budget * 0.70f);
+
+        // Smoke gets its tier back once the flames are gone.
+        for (int frame = 0; frame < 80; frame++)
+            DrawSmokeThenFlames(0.07f, 60, 0.0f, 0, &smoke, &flames, &drawn);
+        CHECK(Near(smoke, alone));
+    }
+    PortFxFillSetStereoActive(false);
+}
+
+// Verify flame loss counters accumulate per reason and reset with their window.
+static void CheckFlameLosses()
+{
+    ResetFill();
+    PortFxFillTotals totals;
+    PortFxFillWindow(NULL, true);
+    PortFxFlameEmitted();
+    PortFxFlameLost(PORT_FX_FLAME_BUDGET, 3);
+    PortFxFlameLost(PORT_FX_FLAME_ALPHA);
+    PortFxFillWindow(&totals);
+    CHECK(totals.flameEmitted == 1 && totals.flameLost[PORT_FX_FLAME_BUDGET] == 3);
+    CHECK(totals.flameLost[PORT_FX_FLAME_ALPHA] == 1 && totals.flameLost[PORT_FX_FLAME_CULLED] == 0);
+    PortFxFillWindow(&totals);
+    CHECK(totals.flameEmitted == 0 && totals.flameLost[PORT_FX_FLAME_BUDGET] == 0);
+    PortFxFillWindow(&totals, true);
+    CHECK(totals.flameEmitted == 1 && totals.flameLost[PORT_FX_FLAME_BUDGET] == 3);
+}
+
 int main()
 {
     CheckQuads();
@@ -595,6 +677,8 @@ int main()
     CheckClippedQuadScreens();
     CheckFlameSoftClamp();
     CheckFlameTotals();
+    CheckFlameShare();
+    CheckFlameLosses();
     if (failures)
         return 1;
     printf("fx fill ok\n");

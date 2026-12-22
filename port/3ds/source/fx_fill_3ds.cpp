@@ -19,6 +19,23 @@ int fxBudget = 28;
 bool fxStereoActive = false;
 // Split large normal quads from small crisp particles at 0.08 screens.
 const float FX_NORMAL_SMALL_THRESHOLD = 0.08f;
+// Part of the normal particles' room that large quads may use.
+const float FX_LARGE_NORMAL_SHARE = 0.64f;
+
+// Share of the frame budget kept free for flames while flames want it.
+const float FX_FLAME_SHARE = 0.50f;
+const float FX_FLAME_CEILING = 0.88f;
+// Flames are fitted to part of the share, since smoke overshoots by a quad.
+const float FX_FLAME_FIT_SHARE = 0.90f;
+// Smallest linear size of flame quads when their demand exceeds the share.
+const float FX_FLAME_MIN_FIT = 0.50f;
+float fxNormalDrawn;
+// Flame demand in screens, predicted from the frames before.
+float fxFlameWanted;
+float fxFlameFit = 1.0f;
+float fxFlameFrameScreens;
+unsigned fxFlameFrameSeen;
+unsigned fxFlameFrameSkipped;
 
 // Normalized [0, 1] screen bounding box of visible heat-haze mask quads.
 unsigned fxHeatHazeCount = 0;
@@ -52,6 +69,53 @@ float EffectiveHeatHazeBudget()
     return fxStereoActive ? 0.30f : 0.45f;
 }
 
+// Screens reserved for flames this frame, zero while none are in view.
+float FlameReserve()
+{
+    float share = EffectiveBudgetScreens() * FX_FLAME_SHARE;
+    return fxFlameWanted < share ? fxFlameWanted : share;
+}
+
+// True when smoke and other normal particles reached the flame reserve.
+bool NormalShareSpent(bool large)
+{
+    float budget = EffectiveBudgetScreens();
+    float limit = budget * FX_FLAME_CEILING - FlameReserve();
+    return budget > 0.0f && fxNormalDrawn >= (large ? limit * FX_LARGE_NORMAL_SHARE : limit);
+}
+
+void ForgetFlameDemand()
+{
+    fxFlameWanted = 0.0f;
+    fxFlameFit = 1.0f;
+    fxFlameFrameScreens = 0.0f;
+    fxFlameFrameSeen = 0;
+    fxFlameFrameSkipped = 0;
+}
+
+// Predict the next frame's flame demand from the frame just drawn.
+// - skipped particles count at the average of the examined ones
+// - demand rises at once and falls slowly to keep flame sizes steady
+void UpdateFlameDemand()
+{
+    float share = EffectiveBudgetScreens() * FX_FLAME_SHARE;
+    float wanted = fxFlameFrameScreens;
+    if (fxFlameFrameSeen)
+        wanted *= 1.0f + (float)fxFlameFrameSkipped / (float)fxFlameFrameSeen;
+    else if (fxFlameFrameSkipped)
+        wanted = share;
+    if (wanted < fxFlameWanted)
+        wanted = fxFlameWanted + (wanted - fxFlameWanted) * 0.125f;
+    fxFlameWanted = wanted > 0.001f ? wanted : 0.0f;
+    float room = share * FX_FLAME_FIT_SHARE;
+    fxFlameFit = room > 0.0f && fxFlameWanted > room ? sqrtf(room / fxFlameWanted) : 1.0f;
+    if (fxFlameFit < FX_FLAME_MIN_FIT)
+        fxFlameFit = FX_FLAME_MIN_FIT;
+    fxFlameFrameScreens = 0.0f;
+    fxFlameFrameSeen = 0;
+    fxFlameFrameSkipped = 0;
+}
+
 // Partition total frame fill budget across normal, flame, player-flame, and heat-haze tiers.
 float EffectiveBudgetCeiling(int priority)
 {
@@ -63,7 +127,7 @@ float EffectiveBudgetCeiling(int priority)
     if (priority >= PORT_FX_FILL_PLAYER_FLAME)
         return budget;
     if (priority == PORT_FX_FILL_FLAME)
-        return budget * 0.88f;
+        return budget * FX_FLAME_CEILING;
     return budget * 0.78f;
 }
 
@@ -78,7 +142,7 @@ float EffectiveTakeCeiling(int priority, float screens)
     if (priority >= PORT_FX_FILL_PLAYER_FLAME)
         return budget;
     if (priority == PORT_FX_FILL_FLAME)
-        return budget * 0.88f;
+        return budget * FX_FLAME_CEILING;
     return screens < FX_NORMAL_SMALL_THRESHOLD ? budget * 0.78f : budget * 0.50f;
 }
 
@@ -435,10 +499,13 @@ void PortFxFillSetCap(int percent)
 void PortFxFillSetBudget(int tenths)
 {
     fxBudget = tenths < 0 ? 0 : tenths;
+    ForgetFlameDemand();
 }
 
 void PortFxFillSetStereoActive(bool active)
 {
+    if (fxStereoActive != active)
+        ForgetFlameDemand();
     fxStereoActive = active;
 }
 
@@ -449,8 +516,15 @@ void PortFxFillBeginFrame()
     // Advance frame counters across both effect-class reporting windows.
     for (int i = 0; i < 2; i++)
         fxClassTotals[i].frames++;
+    UpdateFlameDemand();
     fxFrameDrawn = 0.0f;
+    fxNormalDrawn = 0.0f;
     fxHeatHazeDrawn = 0.0f;
+}
+
+float PortFxFlameFit()
+{
+    return fxFlameFit;
 }
 
 bool PortFxFillExhausted(int priority)
@@ -458,6 +532,8 @@ bool PortFxFillExhausted(int priority)
     float ceiling = EffectiveBudgetCeiling(priority);
     if (priority == PORT_FX_FILL_HEATHAZE)
         return ceiling > 0.0f && fxHeatHazeDrawn >= ceiling;
+    if (priority == PORT_FX_FILL_NORMAL && NormalShareSpent(false))
+        return true;
     return ceiling > 0.0f && fxFrameDrawn >= ceiling;
 }
 
@@ -468,6 +544,8 @@ bool PortFxFillTake(float screens, bool applyCap, int priority, bool flameClampe
     float ceiling = EffectiveTakeCeiling(priority, screens);
     float currentDrawn = (priority == PORT_FX_FILL_HEATHAZE) ? fxHeatHazeDrawn : fxFrameDrawn;
     bool exhausted = ceiling > 0.0f && currentDrawn >= ceiling;
+    if (priority == PORT_FX_FILL_NORMAL && NormalShareSpent(screens >= FX_NORMAL_SMALL_THRESHOLD))
+        exhausted = true;
     bool drawn = !(applyCap && capFraction > 0.0f && screens > capFraction) && !exhausted;
     const bool isFlameTier = (priority == PORT_FX_FILL_FLAME || priority == PORT_FX_FILL_PLAYER_FLAME);
     for (int i = 0; i < 2; i++) {
@@ -497,8 +575,30 @@ bool PortFxFillTake(float screens, bool applyCap, int priority, bool flameClampe
             fxHeatHazeDrawn += screens;
         else
             fxFrameDrawn += screens;
+        if (priority == PORT_FX_FILL_NORMAL)
+            fxNormalDrawn += screens;
+        if (priority == PORT_FX_FILL_FLAME) {
+            fxFlameFrameScreens += screens / (fxFlameFit * fxFlameFit);
+            fxFlameFrameSeen++;
+        }
     }
     return drawn;
+}
+
+void PortFxFlameEmitted()
+{
+    for (int i = 0; i < 2; i++)
+        fxTotals[i].flameEmitted++;
+}
+
+void PortFxFlameLost(PortFxFlameLoss reason, unsigned count)
+{
+    for (int i = 0; i < 2; i++)
+        fxTotals[i].flameLost[reason] += count;
+    if (reason == PORT_FX_FLAME_BUDGET)
+        fxFlameFrameSkipped += count;
+    else if (reason == PORT_FX_FLAME_CULLED || reason == PORT_FX_FLAME_ALPHA || reason == PORT_FX_FLAME_CLIPPED)
+        fxFlameFrameSeen += count;
 }
 
 void PortFxHeatHazeBegin()
