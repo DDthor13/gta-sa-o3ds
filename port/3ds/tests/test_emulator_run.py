@@ -898,19 +898,64 @@ sdmc_directory=/private/assets/
                     mock.patch.object(emulator_run, "is_valid_app", lambda app: True):
                 return emulator_run.parse_args()
 
+        def refused(*extra, linux=False):
+            with mock.patch("sys.stderr") as stderr, self.assertRaises(SystemExit):
+                parse(*extra, linux=linux)
+            return "".join(call.args[0] for call in stderr.write.call_args_list)
+
         self.assertIsNone(parse().present)
         self.assertFalse(parse().sound)
-        self.assertEqual(parse("--present", "auto").present, 0)
-        self.assertEqual(parse("--present", "4", "--sound").present, 4)
-        self.assertTrue(parse("--present", "4", "--sound").sound)
-        self.assertEqual((parse("--present", "4").top_only, parse("--present", "4").behind), (False, False))
-        both = parse("--present", "4", "--top-only", "--behind")
+        self.assertEqual(parse("--present", "auto", "--slot", "1").present, 0)
+        self.assertEqual(parse("--present", "4", "--sound", "--slot", "2").present, 4)
+        self.assertTrue(parse("--present", "4", "--sound", "--slot", "2").sound)
+        plain = parse("--present", "4", "--slot", "1", "--top2d", "0")
+        self.assertEqual((plain.top_only, plain.behind), (False, False))
+        both = parse("--present", "4", "--top-only", "--behind", "--slot", "1")
         self.assertEqual((both.top_only, both.behind), (True, True))
-        refused = ((("--sound",), False), (("--top-only",), False), (("--behind",), False), (("--present", "3"), True),
-                   (("--present",), False))
-        for extra, linux in refused:
-            with mock.patch("sys.stderr"), self.assertRaises(SystemExit):
-                parse(*extra, linux=linux)
+        for extra in (("--sound",), ("--top-only",), ("--behind",)):
+            self.assertIn("needs --present", refused(*extra))
+        refused("--present", "--slot", "1")
+        self.assertIn("--present needs macOS", refused("--present", "3", "--slot", "1", linux=True))
+        # Other slots copy the settings of slot 0's profile while a run is there
+        for extra in (("--present", "3"), ("--present", "3", "--slot", "0")):
+            self.assertIn("--present needs --slot 1 or above", refused(*extra))
+        for mode in ("1", "2"):
+            self.assertIn("--present needs the 400x240 top screen mode",
+                          refused("--present", "3", "--slot", "1", "--top2d", mode))
+
+    def test_top_screen_mode_and_kept_settings_options_are_parsed_and_checked(self):
+        elf = Path(self.temporary.name) / "game.elf"
+        rom = Path(self.temporary.name) / "game.3dsx"
+        given = Path(self.temporary.name) / "given.ini"
+        for path in (elf, rom, given):
+            path.write_text("", encoding="utf-8")
+        base = ["emulator-run.py", "--profile", self.temporary.name, "--elf", str(elf), "--app", self.temporary.name,
+                "--output", str(emulator_run.ROOT / "build" / "3ds" / "emulator" / "unit")]
+
+        def parse(*extra):
+            with mock.patch.object(sys, "argv", base + list(extra) + [str(rom)]), \
+                    mock.patch.object(emulator_run, "is_linux", lambda: False), \
+                    mock.patch.object(emulator_run, "is_valid_app", lambda app: True):
+                return emulator_run.parse_args()
+
+        def refused(*extra):
+            with mock.patch("sys.stderr") as stderr, self.assertRaises(SystemExit):
+                parse(*extra)
+            return "".join(call.args[0] for call in stderr.write.call_args_list)
+
+        self.assertEqual((parse().top2d, parse().keep_settings), (None, False))
+        self.assertEqual([parse("--top2d", mode).top2d for mode in ("0", "1", "2")], [0, 1, 2])
+        for mode in ("3", "-1", "wide"):
+            refused("--top2d", mode)
+        self.assertTrue(parse("--keep-settings", "--slot", "0").keep_settings)
+        # A kept session shows the mode its stored settings hold
+        for mode in ("0", "2"):
+            self.assertIn("so --top2d cannot be given", refused("--keep-settings", "--top2d", mode))
+        self.assertIn("--keep-settings cannot be used with --present",
+                      refused("--keep-settings", "--present", "4", "--slot", "1"))
+        self.assertIn("--keep-settings cannot be used with --sd-file sa.ini=",
+                      refused("--keep-settings", "--sd-file", f"sa.ini={given}"))
+        self.assertTrue(parse("--keep-settings", "--sd-file", "repeatable=").keep_settings)
 
     def test_presentation_takes_the_largest_multiple_that_fits_the_display(self):
         display = {"scale": 2, "width": 1728, "left": 0, "top": 33, "free_width": 1728, "free_height": 1024}
@@ -961,46 +1006,66 @@ sdmc_directory=/private/assets/
         data = bytes(int(part, 16) for part in geometry[len("@ByteArray("):-1].split("\\x")[1:])
         self.assertEqual(struct.unpack(">4i", data[50:66]), (0, 73, 799, 552))
 
-    def test_presented_run_gets_the_game_settings_with_the_400_pixel_mode(self):
+    def test_every_run_gets_its_own_game_settings_with_the_mode_it_asks_for(self):
         profile = Path(self.temporary.name) / "profile"
         user = profile / emulator_run.AZAHAR_DATA / "sdmc" / emulator_run.USER_DIRECTORY
         output = Path(self.temporary.name) / "output"
         user.mkdir(parents=True)
         output.mkdir()
         marker = ("repeatable", None)
-        # No settings file: the game starts in the 400x240 mode by itself
-        self.assertEqual(emulator_run.presented_files(profile, [marker], output), [marker])
-        self.assertFalse((output / "sa.ini").exists())
+        own = ("sa.ini", output / "sa.ini")
+        # No stored settings: a file with the mode alone, and the game's defaults for the rest
+        self.assertEqual(emulator_run.run_files(profile, [marker], output, 0), [marker, own])
+        self.assertEqual((output / "sa.ini").read_bytes(), b"[Port]\nTop2DMode=0\n")
         original = b"[Display]\r\nFrameLimit=30\r\n[Port]\r\nBottomScreen=0\r\n  Top2DMode = 2\r\nTopHud=1\r\n"
         (user / "sa.ini").write_bytes(original)
-        files = emulator_run.presented_files(profile, [marker], output)
-        self.assertEqual(files, [marker, ("sa.ini", output / "sa.ini")])
+        self.assertEqual(emulator_run.run_files(profile, [marker], output, 0), [marker, own])
         self.assertEqual((output / "sa.ini").read_bytes(), original.replace(b"Top2DMode = 2", b"Top2DMode =0"))
+        emulator_run.run_files(profile, [], output, 1)
+        self.assertEqual((output / "sa.ini").read_bytes(), original.replace(b"Top2DMode = 2", b"Top2DMode =1"))
         self.assertEqual((user / "sa.ini").read_bytes(), original)
         # A settings file given for the run is the one that is changed
         given = Path(self.temporary.name) / "given.ini"
         given.write_bytes(b"[Port]\nTop2DMode=1\nOther=7\n")
-        files = emulator_run.presented_files(profile, [("sa.ini", given), marker], output)
-        self.assertEqual(files, [("sa.ini", output / "sa.ini"), marker])
-        self.assertEqual((output / "sa.ini").read_bytes(), b"[Port]\nTop2DMode=0\nOther=7\n")
+        self.assertEqual(emulator_run.run_files(profile, [("sa.ini", given), marker], output, 2), [own, marker])
+        self.assertEqual((output / "sa.ini").read_bytes(), b"[Port]\nTop2DMode=2\nOther=7\n")
         self.assertEqual(given.read_bytes(), b"[Port]\nTop2DMode=1\nOther=7\n")
-        # An empty file given for the run already means the 400x240 mode
-        self.assertEqual(emulator_run.presented_files(profile, [("sa.ini", None)], output), [("sa.ini", None)])
+        # An empty file given for the run still names the mode
+        self.assertEqual(emulator_run.run_files(profile, [("sa.ini", None)], output, 2), [own])
+        self.assertEqual((output / "sa.ini").read_bytes(), b"[Port]\nTop2DMode=2\n")
 
-    def test_presented_run_is_checked_for_a_top_screen_the_window_shows_whole(self):
+    def test_top_screen_mode_is_added_to_settings_that_lack_it(self):
+        mode = emulator_run.with_top_mode
+        self.assertEqual(mode(b"", 2), b"[Port]\nTop2DMode=2\n")
+        self.assertEqual(mode(b"[Display]\nHUD=1\n\n[Port]\nTopHud=1\n", 2),
+                         b"[Display]\nHUD=1\n\n[Port]\nTop2DMode=2\nTopHud=1\n")
+        self.assertEqual(mode(b"[Display]\r\nHUD=1", 1), b"[Display]\r\nHUD=1\r\n[Port]\r\nTop2DMode=1\r\n")
+        self.assertEqual(mode(b"[Port]", 0), b"[Port]\nTop2DMode=0\n")
+        # Every line of the key is set, and another key that ends alike is left
+        self.assertEqual(mode(b"[Port]\nTop2DMode=2\nOldTop2DMode=2\nTop2DMode=1\n", 0),
+                         b"[Port]\nTop2DMode=0\nOldTop2DMode=2\nTop2DMode=0\n")
+
+    def test_run_is_checked_for_the_top_screen_mode_it_asked_for(self):
         narrow = "[1] top2d: mode=400x240 target=240x400 wide=0 wideSupported=1 vramFree=1KiB\n"
         smooth = "[2] test input: top2d 1\n[2] top2d: mode=2xAA target=240x800 wide=0 right=1 vramFree=1KiB\n"
         wide = "[3] top2d: mode=800x240 target=240x800 wide=1 right=0 vramFree=1KiB\n"
-        for text, booted in ((narrow, True), (narrow, False), (narrow + smooth, True), ("[1] no mode yet\n", False)):
-            emulator_run.check_top_mode(text, booted)
-        with self.assertRaisesRegex(emulator_run.RunnerError, "booted with the top screen in the 800x240 mode"):
-            emulator_run.check_top_mode(wide, False)
-        with self.assertRaisesRegex(emulator_run.RunnerError, "booted with the top screen in the 2xAA mode"):
-            emulator_run.check_top_mode(smooth, True)
+        check = emulator_run.check_top_mode
+        # Any run: the mode at boot is the one asked, and a script may change it later
+        for text, booted, asked in ((narrow, True, "400x240"), (narrow, False, "400x240"), (wide, True, "800x240"),
+                                    (narrow + smooth + wide, True, "400x240"), (wide + narrow, True, "800x240"),
+                                    (smooth.splitlines()[1] + "\n", True, "2xAA"), ("[1] no mode\n", True, "400x240")):
+            check(text, booted, asked)
+        with self.assertRaisesRegex(emulator_run.RunnerError, "in the 800x240 mode, and the run asked for 400x240"):
+            check(wide, False, "400x240")
+        with self.assertRaisesRegex(emulator_run.RunnerError, "in the 400x240 mode, and the run asked for 800x240"):
+            check(narrow + wide, True, "800x240")
+        # A presented run: the window must show the top screen whole throughout
+        for text, booted in ((narrow, True), (narrow + smooth, True), ("[1] no mode yet\n", False)):
+            check(text, booted, "400x240", presented=True)
         with self.assertRaisesRegex(emulator_run.RunnerError, "changed the top screen to the 800x240 mode"):
-            emulator_run.check_top_mode(narrow + wide, True)
+            check(narrow + wide, True, "400x240", presented=True)
         with self.assertRaisesRegex(emulator_run.RunnerError, "did not log its top screen mode"):
-            emulator_run.check_top_mode("[1] no mode at all\n", True)
+            check("[1] no mode at all\n", True, "400x240", presented=True)
 
     def test_main_display_reads_scale_and_free_area_from_the_top_left(self):
         answer = "[2,1728,1117,0,60,1728,1024]\n"
@@ -1307,6 +1372,106 @@ sdmc_directory=/private/assets/
         options = SimpleNamespace(mode="jit", marker="test switch: player control")
         self.assertEqual(emulator_run.summarize(options, [result])[0], "fail")
 
+    STORED = b"[Display]\r\nFrameLimit=30\r\n[Port]\r\nBottomScreen=2\r\nTop2DMode=2\r\nTopHud=1\r\n"
+    BOOT = "[1000] top2d: mode={} target=240x400 wide=0 wideSupported=1 vramFree=1KiB"
+
+    def game_settings(self):
+        return Path(self.temporary.name) / "profile" / emulator_run.AZAHAR_DATA / "sdmc" / emulator_run.USER_DIRECTORY / "sa.ini"
+
+    def run_with_stored_settings(self, mode, later=None, extra=None, expect_error=False):
+        # A run of a game that boots in a mode, rewrites its settings, and may run one more step
+        stored = self.game_settings()
+        seen = {}
+
+        def boot(game):
+            seen["played"] = stored.read_bytes()
+            seen["set_aside"] = emulator_run.saved_original(stored).is_file()
+            seen["record"] = emulator_run.read_run_record(Path(self.temporary.name) / "profile")
+            # The game saves by writing a new file over its settings
+            fresh = stored.with_name("sa.ini.tmp")
+            fresh.write_bytes(seen["played"] + b"FpsCounter=1\r\n")
+            os.replace(fresh, stored)
+            game.write(self.BOOT.format(mode))
+            game.write("[5000] test switch: player control")
+
+        steps = [boot] + ([later] if later else [])
+        result, _, _ = self.run_scripted_attempt(steps, hold=2 if later else 0, extra=extra, expect_error=expect_error,
+                                                 stale={"sa.ini": self.STORED.decode()})
+        return result, seen
+
+    def test_run_boots_in_the_400_pixel_mode_and_puts_the_stored_settings_back(self):
+        def wide_step(game):
+            game.write("[6000] test input: top2d 2")
+            game.write("[6000] top2d: mode=800x240 target=240x800 wide=1 right=0 vramFree=1KiB")
+
+        result, seen = self.run_with_stored_settings("400x240", later=wide_step)
+        # The game played with the stored settings in the 400x240 mode
+        self.assertEqual(seen["played"], self.STORED.replace(b"Top2DMode=2", b"Top2DMode=0"))
+        self.assertTrue(seen["set_aside"])
+        self.assertEqual(seen["record"]["files"], ["sa.ini"])
+        # The stored file is byte for byte what it was, whatever the game wrote to its copy
+        self.assertEqual(self.game_settings().read_bytes(), self.STORED)
+        self.assertFalse(emulator_run.saved_original(self.game_settings()).exists())
+        self.assertFalse((Path(self.temporary.name) / "profile" / emulator_run.RUN_RECORD).exists())
+        # A script step may change the mode after the boot
+        self.assertIsNone(result["error"])
+        self.assertEqual(result["top_screen"], {"asked": "400x240", "booted": "400x240"})
+        self.assertEqual((Path(self.temporary.name) / "output" / "jit" / "sa.ini").read_bytes(), seen["played"])
+
+    def test_run_boots_in_the_wide_mode_when_the_option_names_it(self):
+        result, seen = self.run_with_stored_settings("800x240", extra={"top2d": 2})
+        self.assertEqual(seen["played"], self.STORED)
+        self.assertEqual(result["top_screen"], {"asked": "800x240", "booted": "800x240"})
+        self.assertTrue(result["screenshots"])
+        self.assertEqual(self.game_settings().read_bytes(), self.STORED)
+
+    def test_run_boots_in_the_smoothed_mode_when_the_option_names_it(self):
+        result, seen = self.run_with_stored_settings("2xAA", extra={"top2d": 1})
+        self.assertEqual(seen["played"], self.STORED.replace(b"Top2DMode=2", b"Top2DMode=1"))
+        self.assertEqual(result["top_screen"], {"asked": "2xAA", "booted": "2xAA"})
+        self.assertEqual(self.game_settings().read_bytes(), self.STORED)
+
+    def test_run_fails_when_the_game_boots_in_another_mode_than_asked(self):
+        result, _ = self.run_with_stored_settings("800x240", expect_error=True)
+        self.assertEqual(result["error"],
+                         "the game booted with the top screen in the 800x240 mode, and the run asked for 400x240")
+        self.assertEqual(result["top_screen"], {"asked": "400x240", "booted": "800x240"})
+        self.capture.assert_not_called()
+        self.close.assert_called_once()
+        options = SimpleNamespace(mode="jit", marker="test switch: player control")
+        self.assertEqual(emulator_run.summarize(options, [result])[0], "fail")
+        # The stored settings are back after a failed run as well
+        self.assertEqual(self.game_settings().read_bytes(), self.STORED)
+
+    def test_run_that_keeps_settings_plays_with_the_stored_file_and_leaves_what_the_game_wrote(self):
+        result, seen = self.run_with_stored_settings("800x240", extra={"keep_settings": True})
+        # No copy and no mode: the game read the stored file itself
+        self.assertIn(b"Top2DMode=2", seen["played"])
+        self.assertFalse(seen["set_aside"])
+        self.assertEqual(seen["record"]["files"], [])
+        self.assertFalse((Path(self.temporary.name) / "output" / "jit" / "sa.ini").exists())
+        # What the game wrote is the stored file now
+        self.assertEqual(self.game_settings().read_bytes(), seen["played"] + b"FpsCounter=1\r\n")
+        # The mode is reported and not checked
+        self.assertIsNone(result["error"])
+        self.assertEqual(result["top_screen"], {"asked": None, "booted": "800x240"})
+
+    def test_slot_is_seeded_from_the_stored_settings_a_run_set_aside(self):
+        source, target = Path(self.temporary.name) / "main-user", Path(self.temporary.name) / "slot-user"
+        source.mkdir()
+        (source / "sa.ini").write_text("the copy a run in the main profile plays with", encoding="utf-8")
+        emulator_run.saved_original(source / "sa.ini").write_text("stored settings", encoding="utf-8")
+        (source / "gta_sa.set").write_text("current", encoding="utf-8")
+        emulator_run.saved_original(source / "gta_sa.set").write_text("set aside", encoding="utf-8")
+        emulator_run.seed_user_directory(source, target)
+        self.assertEqual(sorted(entry.name for entry in target.iterdir()), ["gta_sa.set", "sa.ini"])
+        self.assertEqual((target / "sa.ini").read_text(encoding="utf-8"), "stored settings")
+        # Only the settings file is taken from what was set aside
+        self.assertEqual((target / "gta_sa.set").read_text(encoding="utf-8"), "current")
+        emulator_run.saved_original(source / "sa.ini").unlink()
+        emulator_run.seed_user_directory(source, target)
+        self.assertEqual((target / "sa.ini").read_text(encoding="utf-8"), "the copy a run in the main profile plays with")
+
     def test_run_without_the_option_stays_in_the_background_and_has_no_timeline(self):
         def marker(game):
             game.write("[5000] test switch: player control")
@@ -1314,6 +1479,8 @@ sdmc_directory=/private/assets/
         with mock.patch.object(emulator_run, "keep_settings") as keep:
             result, _, _ = self.run_scripted_attempt([marker], hold=0)
         keep.assert_not_called()
+        # A game that logs no mode is reported so, and only a presented run fails for it
+        self.assertEqual(result["top_screen"], {"asked": "400x240", "booted": None})
         self.configure.assert_called_once_with(Path(self.temporary.name) / "profile", "jit")
         self.assertEqual(self.launch_keywords, [{}])
         self.assertNotIn("timeline", result)

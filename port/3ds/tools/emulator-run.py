@@ -45,6 +45,19 @@ host file places an empty marker such as flush-explicit. NAME stays inside the
 user directory. A file of that name already there is set aside for the run and
 put back unchanged afterwards, whatever the game wrote to its replacement.
 
+Every run plays with its own copy of the game's sa.ini, placed like an
+--sd-file: the profile's stored file, or the one --sd-file gives, with
+Top2DMode set to the mode --top2d names: 0 is 400x240, the default and the
+console's own, 1 is 2x anti-aliasing and 2 is 800x240. A profile without the
+file gets one that holds only that key. The stored file is put back unchanged,
+so nothing the game writes to its settings reaches a later run. summary.json
+holds the mode asked and the mode the game logged at boot under "top_screen",
+and the run fails when they differ; a script step may change the mode later.
+--keep-settings is for a session whose settings are to stay: the game plays
+with the stored sa.ini itself and what it writes there is kept, no mode is set
+or checked, and the mode logged at boot is only reported. It serves slot 0,
+whose stored file the other slots copy at each start.
+
 --repeatable places the repeatable marker (--sd-file repeatable=): the game
 seeds its random numbers with fixed values, again at the first frame of a new
 game, where the snap counters also restart, so builds whose start-ups differ
@@ -104,12 +117,10 @@ free area, read when the run starts; a given N that does not fit, or whose
 window would be smaller than the 400x480 points Azahar keeps, is refused.
 --behind leaves the window behind the others, for a rehearsal. The run is
 muted unless --sound is given, and the settings the option changes are put back
-after the run.
-
-Azahar shows only the left half of the 800x240 top screen mode. A presented
-run therefore gets the game's sa.ini with Top2DMode=0 for the run, the
-profile's file being put back afterwards, and fails unless the game logs the
-400x240 mode at boot, or when a script step changes it to 800x240.
+after the run. Azahar shows only the left half of the 800x240 top screen mode,
+so a presented run needs --top2d 0 and fails unless the game logs that mode at
+boot, or when a script step changes it to 800x240. It also needs --slot 1 or
+above: a run starting in another slot copies the settings of slot 0's profile.
 
 summary.json holds the rectangles under "presentation" and, under "timeline",
 the wall-clock time of the launch, the marker, each script step and snap, and
@@ -205,7 +216,10 @@ PRESENT_LARGEST = 16
 # Azahar keeps its window at least this large, in points
 PRESENT_SMALLEST = (400, 480)
 SETTINGS_FILE = "sa.ini"
+# The game's names of the top screen modes 0, 1 and 2
+TOP_MODES = ("400x240", "2xAA", "800x240")
 TOP_MODE_KEY = re.compile(rb"^([ \t]*Top2DMode[ \t]*=)[^\r\n]*", re.MULTILINE)
+PORT_SECTION = re.compile(rb"^[ \t]*\[Port\][ \t]*\r?\n", re.MULTILINE)
 TOP_MODE_LINE = re.compile(r"^\[\d+\] top2d: mode=(\S+)", re.MULTILINE)
 STAMPED_LINE = re.compile(r"^\[(\d+)\] (.*)$")
 STEP_LINE = re.compile(r"^test input: step: (\d+) t=(\d+) ")
@@ -557,25 +571,43 @@ def presentation_settings(plan, sound=False):
     return values
 
 
-def presented_files(profile, sd_files, output):
-    # Azahar shows only the left half of the 800x240 top screen mode
-    # - so the run gets the game's settings with the 400x240 mode chosen
+def with_top_mode(data, mode):
+    # The game's settings text with the top screen mode set
+    # - the game looks for this key in the Port section
+    value = b"%d" % mode
+    changed, count = TOP_MODE_KEY.subn(rb"\g<1>" + value, data)
+    if count:
+        return changed
+    ending = b"\r\n" if b"\r\n" in data else b"\n"
+    if data and not data.endswith(b"\n"):
+        data += ending
+    line = b"Top2DMode=" + value + ending
+    section = PORT_SECTION.search(data)
+    if section:
+        return data[:section.end()] + line + data[section.end():]
+    return data + b"[Port]" + ending + line
+
+
+def run_files(profile, sd_files, output, top_mode):
+    # The run's own copy of the game's settings joins the files placed for it
+    # - so the mode a run shows never depends on what an earlier run stored
     files = dict(sd_files)
     source = files[SETTINGS_FILE] if SETTINGS_FILE in files else sd_file_target(profile, SETTINGS_FILE)
-    if source is not None and source.is_file():
-        files[SETTINGS_FILE] = output / SETTINGS_FILE
-        files[SETTINGS_FILE].write_bytes(TOP_MODE_KEY.sub(rb"\g<1>0", source.read_bytes()))
+    data = source.read_bytes() if source is not None and source.is_file() else b""
+    files[SETTINGS_FILE] = output / SETTINGS_FILE
+    files[SETTINGS_FILE].write_bytes(with_top_mode(data, top_mode))
     return list(files.items())
 
 
-def check_top_mode(text, booted):
-    # Fail a presented run whose top screen the window cannot show whole
+def check_top_mode(text, booted, asked, presented=False):
+    # Fail a run that booted in another top screen mode than it asked for
+    # - a presented run also needs its top screen whole in the window throughout
     modes = TOP_MODE_LINE.findall(text)
-    if modes and modes[0] != "400x240":
-        raise RunnerError(f"the game booted with the top screen in the {modes[0]} mode, and a presented run needs 400x240")
-    if "800x240" in modes:
+    if modes and modes[0] != asked:
+        raise RunnerError(f"the game booted with the top screen in the {modes[0]} mode, and the run asked for {asked}")
+    if presented and "800x240" in modes:
         raise RunnerError("the game changed the top screen to the 800x240 mode, of which Azahar shows the left half")
-    if booted and not modes:
+    if presented and booted and not modes:
         raise RunnerError("the game did not log its top screen mode, so the presented picture is not known to be whole")
 
 
@@ -1324,6 +1356,10 @@ def run_attempt(options, profile, app, mode):
         "measure_log_bytes": None,
     }
     pid = None
+    # A run that keeps the stored settings asks for no top screen mode
+    top_mode = None if getattr(options, "keep_settings", False) else getattr(options, "top2d", None) or 0
+    asked = None if top_mode is None else TOP_MODES[top_mode]
+    result["top_screen"] = {"asked": asked, "booted": None}
     presentation = getattr(options, "presentation", None)
     launched = ended = None
     try:
@@ -1341,11 +1377,12 @@ def run_attempt(options, profile, app, mode):
         if factor_3d is not None or render_3d is not None:
             settings.update(factor_3d=factor_3d, render_3d=render_3d)
         sd_files = getattr(options, "sd_files", ())
+        if top_mode is not None:
+            sd_files = run_files(profile, sd_files, output, top_mode)
         shown = {}
         if presentation:
             settings["presented"] = presentation_settings(presentation, getattr(options, "sound", False))
             keep_settings(profile, settings["presented"])
-            sd_files = presented_files(profile, sd_files, output)
             shown = {} if getattr(options, "behind", False) else {"shown": True}
         configure_profile(profile, mode, **settings)
         switch = NewGameSwitch(profile, options.new_game, getattr(options, "input_script", None),
@@ -1361,8 +1398,8 @@ def run_attempt(options, profile, app, mode):
                 deadline = time.monotonic() + options.timeout
                 while time.monotonic() < deadline:
                     native.poll()
-                    if presentation:
-                        check_top_mode(native.text(), False)
+                    if asked:
+                        check_top_mode(native.text(), False, asked, bool(presentation))
                     emulator_text = emulator_log.read_text(encoding="utf-8", errors="replace")
                     cpu_jit = CPU_JIT.search(emulator_text)
                     expected_jit = "true" if mode == "jit" else "false"
@@ -1394,8 +1431,8 @@ def run_attempt(options, profile, app, mode):
                     stop = re.compile(options.hold_until) if getattr(options, "hold_until", None) else None
                     hold_run(pid, emulator_log, options.hold, native, captures, log_captures, stop)
                     emulator_text = emulator_log.read_text(encoding="utf-8", errors="replace")
-                if presentation and result["marker_seen"]:
-                    check_top_mode(native.text(), True)
+                if asked and result["marker_seen"]:
+                    check_top_mode(native.text(), True, asked, bool(presentation))
                 if result["marker_seen"] and not find_fault(emulator_text):
                     left = game_left(native)
                     if left is not None:
@@ -1423,6 +1460,7 @@ def run_attempt(options, profile, app, mode):
             result["error"] = f"the game rejected the input script ({rejected})"
         (output / "native.log").write_bytes(bytes(native.stream))
         result["native_log_gaps"] = native.gaps
+        result["top_screen"]["booted"] = next(iter(TOP_MODE_LINE.findall(native.text())), None)
         if presentation:
             result["presentation"] = {name: presentation[name]
                                       for name in ("multiple", "top", "bottom", "content", "pixels_per_point")}
@@ -1667,7 +1705,9 @@ def seed_user_directory(source, target):
             entry.unlink()
     for name, entry in wanted.items():
         temporary = target / f"{name}.seed-tmp"
-        shutil.copyfile(entry, temporary)
+        # A run in the main profile sets its stored settings aside: seed from those
+        stored = saved_original(entry) if name == SETTINGS_FILE else entry
+        shutil.copyfile(stored if stored.is_file() else entry, temporary)
         os.replace(temporary, target / name)
 
 
@@ -1774,6 +1814,12 @@ def parse_args():
                         help="optional Azahar Layout/factor_3d slider value (0..100)")
     parser.add_argument("--render-3d", type=int, metavar="0..5",
                         help="optional Azahar Layout/render_3d stereoscopic mode (0..5)")
+    parser.add_argument("--top2d", type=int, choices=range(len(TOP_MODES)), metavar="0..2",
+                        help="boot the game in this top screen mode: 0 400x240 (the default), 1 2x anti-aliasing, "
+                             "2 800x240")
+    parser.add_argument("--keep-settings", action="store_true",
+                        help="play with the profile's stored sa.ini and keep what the game writes to it; no top "
+                             "screen mode is set or checked")
     parser.add_argument("--present", type=parse_multiple, metavar="N|auto",
                         help="show the run for a screen recording: window in front, both screens at N times their "
                              "pixels without smoothing, muted, and a timeline of wall-clock times in summary.json")
@@ -1786,6 +1832,16 @@ def parse_args():
     for name in ("top_only", "behind", "sound"):
         if getattr(options, name) and options.present is None:
             parser.error(f"--{name.replace('_', '-')} needs --present")
+    if options.keep_settings and options.top2d is not None:
+        parser.error("--keep-settings leaves the top screen mode to the stored settings, so --top2d cannot be given")
+    if options.keep_settings and options.present is not None:
+        parser.error("--keep-settings cannot be used with --present, which needs the 400x240 mode set for the run")
+    if options.keep_settings and SETTINGS_FILE in [name for name, _ in options.sd_files]:
+        parser.error(f"--keep-settings cannot be used with --sd-file {SETTINGS_FILE}=, whose file is put back after the run")
+    if options.present is not None and options.top2d:
+        parser.error("--present needs the 400x240 top screen mode, --top2d 0")
+    if options.present is not None and not options.slot:
+        parser.error("--present needs --slot 1 or above: a run starting in another slot copies slot 0's settings")
     # Expand --repeatable flag into empty repeatable SD marker entry
     if options.repeatable and "repeatable" not in [name for name, _ in options.sd_files]:
         options.sd_files.append(("repeatable", None))
