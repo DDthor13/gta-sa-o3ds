@@ -38,7 +38,8 @@ two files that diff.
 --sd-file NAME=HOSTFILE (repeatable) places HOSTFILE as NAME under
 sdmc/3ds/gtasa/user/ of the run's profile for this run only; NAME= with no
 host file places an empty marker such as flush-explicit. NAME stays inside the
-user directory.
+user directory. A file of that name already there is set aside for the run and
+put back unchanged afterwards, whatever the game wrote to its replacement.
 
 --repeatable places the repeatable marker (--sd-file repeatable=): the game
 seeds its random numbers with fixed values, again at the first frame of a new
@@ -129,6 +130,8 @@ TICKET_PATTERN = re.compile(r"^([01])-(\d{20})-(\d+)-(any|\d+)$")
 TICKET_TRIES = 8
 SHIM_SOURCE = Path(__file__).resolve().with_name("rpc-port-shim.c")
 RUN_RECORD = "emulator-run.json"
+# Suffix of an original profile file set aside while a run's copy replaces it.
+SAVED_SUFFIX = ".before-run"
 COPIED_DIRECTORIES = ("config", "sysdata", "nand", "shaders")
 COPY_LIMIT = 64 * 1024 * 1024
 SEED_FILES = ("sa.ini", "gta_sa.set", "GTASAsf*.b")
@@ -491,8 +494,14 @@ def write_run_record(profile, **fields):
     (profile / RUN_RECORD).write_text(json.dumps(record) + "\n", encoding="utf-8")
 
 
+def saved_original(target):
+    # where a file that existed before the run waits while the run's copy takes its place
+    return target.with_name(target.name + SAVED_SUFFIX)
+
+
 def remove_run_files(profile):
     # the files and the Azahar process a run recorded; returns the file names removed
+    # a file the run replaced is put back from its saved original
     removed = []
     files = read_run_record(profile).get("files")
     for name in files if isinstance(files, list) else []:
@@ -503,6 +512,9 @@ def remove_run_files(profile):
         if target.is_file() or target.is_symlink():
             target.unlink()
             removed.append(name)
+        saved = saved_original(target)
+        if saved.is_file() or saved.is_symlink():
+            saved.rename(target)
     (profile / RUN_RECORD).unlink(missing_ok=True)
     return removed
 
@@ -530,6 +542,10 @@ class NewGameSwitch:
                 self.created.append(directory)
                 directory = directory.parent
             target.parent.mkdir(parents=True, exist_ok=True)
+            # Keep the first original: a copy left by a killed run is not one
+            saved = saved_original(target)
+            if (target.is_file() or target.is_symlink()) and not (saved.is_file() or saved.is_symlink()):
+                target.rename(saved)
             if source is None:
                 target.write_bytes(b"")
             else:

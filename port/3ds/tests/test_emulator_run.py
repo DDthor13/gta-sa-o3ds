@@ -865,6 +865,48 @@ sdmc_directory=/private/assets/
             pass
         self.assertTrue((user / "flush-explicit").exists())
 
+    def test_sd_file_puts_back_a_file_it_replaced(self):
+        profile = Path(self.temporary.name) / "profile"
+        host = Path(self.temporary.name) / "host.ini"
+        host.write_text("run settings", encoding="utf-8")
+        user = profile / emulator_run.AZAHAR_DATA / "sdmc" / emulator_run.USER_DIRECTORY
+        user.mkdir(parents=True)
+        (user / "sa.ini").write_text("own settings", encoding="utf-8")
+        files = [("sa.ini", host), ("fresh.txt", host)]
+        with emulator_run.NewGameSwitch(profile, True, sd_files=files):
+            self.assertEqual((user / "sa.ini").read_text(encoding="utf-8"), "run settings")
+            # the game may rewrite its settings during the run
+            (user / "sa.ini").write_text("changed by the game", encoding="utf-8")
+        self.assertEqual((user / "sa.ini").read_text(encoding="utf-8"), "own settings")
+        self.assertFalse((user / "fresh.txt").exists())
+        self.assertEqual(sorted(entry.name for entry in user.iterdir()), ["sa.ini"])
+        with self.assertRaises(RuntimeError):
+            with emulator_run.NewGameSwitch(profile, True, sd_files=files):
+                raise RuntimeError("run failed")
+        self.assertEqual((user / "sa.ini").read_text(encoding="utf-8"), "own settings")
+        self.assertEqual(sorted(entry.name for entry in user.iterdir()), ["sa.ini"])
+
+    def test_recovery_puts_back_a_file_a_killed_run_replaced(self):
+        profile = Path(self.temporary.name) / "profile"
+        host = Path(self.temporary.name) / "host.ini"
+        host.write_text("run settings", encoding="utf-8")
+        user = profile / emulator_run.AZAHAR_DATA / "sdmc" / emulator_run.USER_DIRECTORY
+        user.mkdir(parents=True)
+        (user / "sa.ini").write_text("own settings", encoding="utf-8")
+        switch = emulator_run.NewGameSwitch(profile, True, sd_files=[("sa.ini", host)])
+        switch.__enter__()
+        # the runner died here: no __exit__
+        self.assertEqual((user / "sa.ini").read_text(encoding="utf-8"), "run settings")
+        # a second run over the leftovers keeps the first original, not the killed run's copy
+        with emulator_run.NewGameSwitch(profile, True, sd_files=[("sa.ini", host)]):
+            self.assertEqual((user / "sa.ini").read_text(encoding="utf-8"), "run settings")
+        self.assertEqual((user / "sa.ini").read_text(encoding="utf-8"), "own settings")
+        switch = emulator_run.NewGameSwitch(profile, True, sd_files=[("sa.ini", host)])
+        switch.__enter__()
+        self.assertEqual(emulator_run.remove_run_files(profile), ["sa.ini"])
+        self.assertEqual((user / "sa.ini").read_text(encoding="utf-8"), "own settings")
+        self.assertFalse(emulator_run.saved_original(user / "sa.ini").exists())
+
     def killed_run(self, pid=777, home=None):
         profile = Path(self.temporary.name) / "slot"
         user = profile / emulator_run.AZAHAR_DATA / "sdmc" / emulator_run.USER_DIRECTORY
