@@ -163,13 +163,15 @@ target_include_directories(audio_stream_3ds_test PRIVATE ../include ../../linux/
                            ../../../src/RenderWare/include)
 add_test(NAME audio_stream_3ds COMMAND audio_stream_3ds_test)
 
-# Test NDSP output starvation, stream starvation, and silent fallback
+# Test NDSP output starvation, silent fallback, and replacing every channel at once
 find_package(Threads REQUIRED)
 add_executable(audio_stats_3ds_test
   audio_stats_3ds.cpp
   ../source/audio_3ds.cpp
   ../source/audio_reverb_3ds.cpp
   ../source/audio_stats_3ds.cpp
+  ../../../src/Game/Audio/AESmoothFadeThread.cpp
+  ../../../src/Game/Audio/AEStaticChannel_PC.cpp
   ../../../src/Game/Audio/AEStreamingChannel.cpp
   ../../../src/Game/Audio/AEAudioChannel.cpp
   ../../../src/Game/Audio/AEStreamingDecoder.cpp)
