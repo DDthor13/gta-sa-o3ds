@@ -1356,6 +1356,71 @@ static void CheckStripCommands()
         CHECK(Port3dsParseInputScript(bad[i], &script) == 1);
 }
 
+// Verify mission variable, wait and plane aiming command syntax, and the flight stick.
+static void CheckAirCommands()
+{
+    CHECK(Port3dsParseInputScript("0 mvar g1408 21\n10 MVAR L34\n20 await l1023 -5\n30 await g65532 1000000\n"
+                                  "40 aimjet 150\n50 AIMJET 0\n",
+                                  &script) == 0);
+    CHECK(script.count == 6);
+    CHECK(script.steps[0].command == PORT3DS_SCRIPT_MISSION_VAR && script.steps[0].args[0] == 0 &&
+          script.steps[0].args[1] == 1408 && script.steps[0].args[2] == 21 && script.steps[0].args[3] == 1);
+    CHECK(script.steps[1].command == PORT3DS_SCRIPT_MISSION_VAR && script.steps[1].args[0] == 1 &&
+          script.steps[1].args[1] == 34 && script.steps[1].args[3] == 0);
+    CHECK(script.steps[2].command == PORT3DS_SCRIPT_AWAIT && script.steps[2].args[0] == 1 &&
+          script.steps[2].args[1] == 1023 && script.steps[2].args[2] == -5 && !script.steps[2].steer);
+    CHECK(script.steps[3].args[1] == 65532 && script.steps[3].args[2] == 1000000);
+    CHECK(script.steps[4].command == PORT3DS_SCRIPT_AIM_JET && script.steps[4].args[0] == 150);
+    CHECK(script.steps[5].command == PORT3DS_SCRIPT_AIM_JET && script.steps[5].args[0] == 0);
+    static const char *const bad[] = {"0 mvar",         "0 mvar 34",        "0 mvar l",       "0 mvar l1024",
+                                      "0 mvar g1410",   "0 mvar g65536",    "0 mvar l-1",     "0 mvar l34 x",
+                                      "0 mvar l34 1 2", "0 mvar l34 1000001", "0 await l34",  "0 await x34 1",
+                                      "0 await l34 1 2", "0 aimjet",        "0 aimjet 501",   "0 aimjet -1",
+                                      "0 aimjet 10 1"};
+    for (unsigned i = 0; i < sizeof(bad) / sizeof(bad[0]); i++)
+        CHECK(Port3dsParseInputScript(bad[i], &script) == 1);
+
+    // A wait holds the pad input of the step before it, and nothing after a command
+    CHECK(Port3dsParseInputScript("0 A 10 20\n10 await l1 2\n20 await l1 3\n30 -\n", &script) == 0);
+    CHECK(Port3dsInputScriptHeld(script, 1).buttons == PORT3DS_BUTTON_A &&
+          Port3dsInputScriptHeld(script, 1).circleX == 10 && Port3dsInputScriptHeld(script, 1).circleY == 20);
+    CHECK(Port3dsInputScriptHeld(script, 0).buttons == PORT3DS_BUTTON_A);
+    CHECK(Port3dsInputScriptHeld(script, 2).buttons == 0 && Port3dsInputScriptHeld(script, 3).buttons == 0);
+
+    Port3dsFlightAim aim;
+    memset(&aim, 0, sizeof(aim));
+    Port3dsInputState input;
+    memset(&input, 0, sizeof(input));
+    input.buttons = PORT3DS_BUTTON_A;
+    Port3dsFlightSteer(aim, &input);
+    CHECK(input.circleX == 0 && input.circleY == 0 && input.buttons == PORT3DS_BUTTON_A);
+    // A point to the right rolls right first, and one above pulls the nose up
+    aim.bearing = 90.0f;
+    Port3dsFlightSteer(aim, &input);
+    CHECK(input.circleX == 156 && input.circleY == 0);
+    aim.bearing = 0.0f;
+    aim.elevation = 40.0f;
+    Port3dsFlightSteer(aim, &input);
+    CHECK(input.circleX == 0 && input.circleY == -156);
+    // At the steepest bank the roll stops and the pull turns the plane
+    aim.elevation = 0.0f;
+    aim.bearing = -90.0f;
+    aim.bank = -PORT3DS_FLIGHT_BANK_MAX;
+    Port3dsFlightSteer(aim, &input);
+    CHECK(input.circleX == 0 && input.circleY == -156);
+    // A nose above the target rolls past the steepest bank to come down
+    aim.elevation = -40.0f;
+    Port3dsFlightSteer(aim, &input);
+    CHECK(input.circleX < 0);
+    // Turning already, the stick eases against the rates
+    aim.elevation = 0.0f;
+    aim.bearing = aim.bank = 0.0f;
+    aim.rollRate = 30.0f;
+    aim.pitchRate = -10.0f;
+    Port3dsFlightSteer(aim, &input);
+    CHECK(input.circleX < -40 && input.circleX > -80 && input.circleY < -40 && input.circleY > -80);
+}
+
 // Verify throttle, braking, reversing and passed-target detection for driven steps.
 static void CheckDrive()
 {
@@ -1568,15 +1633,6 @@ static void CheckMission()
     CHECK(Port3dsParseInputScript("0 missionkey QS\n", &script) == 1);
     CHECK(Port3dsParseInputScript("0 missionkey +\n", &script) == 1);
     CHECK(Port3dsParseInputScript("0 missionkey Q 1\n", &script) == 1);
-
-    CHECK(Port3dsParseInputScript("0 missionvar 155 1\n10 missionvar 1023 -7\n", &script) == 0);
-    CHECK(script.steps[0].command == PORT3DS_SCRIPT_MISSION_VAR && script.steps[0].args[0] == 155 &&
-          script.steps[0].args[1] == 1);
-    CHECK(script.steps[1].args[0] == 1023 && script.steps[1].args[1] == -7);
-    CHECK(Port3dsParseInputScript("0 missionvar 155\n", &script) == 1);
-    CHECK(Port3dsParseInputScript("0 missionvar -1 0\n", &script) == 1);
-    CHECK(Port3dsParseInputScript("0 missionvar 1024 0\n", &script) == 1);
-    CHECK(Port3dsParseInputScript("0 missionvar 155 one\n", &script) == 1);
 
     CHECK(Port3dsParseInputScript("0 molotov 2346 -1189 29\n", &script) == 0);
     CHECK(script.steps[0].command == PORT3DS_SCRIPT_MOLOTOV && script.steps[0].args[0] == 2346 &&
@@ -2213,6 +2269,7 @@ int main()
     CheckGyroLog();
     CheckGyroRateAndLockTest();
     CheckStripCommands();
+    CheckAirCommands();
     CheckDrive();
     CheckChase();
     CheckAim();

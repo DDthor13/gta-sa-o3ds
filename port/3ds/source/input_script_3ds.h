@@ -281,8 +281,18 @@ enum Port3dsScriptCommand
     // - many missions keep their stage skip on Q, races move the player to the next checkpoint on S
     // - S in other missions passes the mission
     PORT3DS_SCRIPT_MISSION_KEY,
-    // missionvar INDEX VALUE: set local variable INDEX of the running mission to a whole number.
+    // mvar NAME [VALUE]: watch a main.scm integer variable, setting it first when a value is given:
+    // - NAME is gN for the global at byte offset N, or lN for local N of the running mission
+    // - the value is logged at once and at every later change, for eight variables at most
     PORT3DS_SCRIPT_MISSION_VAR,
+    // await NAME VALUE: wait until a variable named as for mvar is VALUE or more:
+    // - then the clock moves to the next step's time, which is the time limit
+    // - pad input of the step just before it stays held meanwhile
+    PORT3DS_SCRIPT_AWAIT,
+    // aimjet RANGE: steer the player's plane at the nearest hostile plane by Circle Pad:
+    // - the lock button is held, and a missile is fired at a locked plane ahead within RANGE metres
+    // - throttle and nozzles stay with the step's own input, and 0 ends it
+    PORT3DS_SCRIPT_AIM_JET,
 };
 
 // Cue types of the beat window that name a stick direction:
@@ -308,12 +318,6 @@ enum
 {
     PORT3DS_RHYTHM_LATE_MS = 60,
     PORT3DS_RHYTHM_HOLD_MS = 200,
-};
-
-// Local variables that a mission script has.
-enum
-{
-    PORT3DS_MISSION_LOCALS = 1024,
 };
 
 // Camera command lengths are stored in hundredths of a metre.
@@ -395,7 +399,8 @@ struct Port3dsScriptStep
     // rhythm: on, MISS
     // chase: RIGHT, FRONT, SPEED, started, target as label
     // missionkey: key code
-    // missionvar: INDEX, VALUE
+    // mvar and await: local, index or byte offset, VALUE, value given
+    // aimjet: RANGE
     int args[6];
     char label[PORT3DS_SCRIPT_LABEL];
 };
@@ -416,6 +421,8 @@ const char *Port3dsScriptVertexPathName(int part);
 const char *Port3dsScriptVfxName(int effect);
 // Advance script step on time expiry or target arrival, returning at most current + 1.
 int Port3dsInputScriptStep(const Port3dsInputScript &script, int current, unsigned elapsed, bool arrived = false);
+// Return the pad input a step holds, which for a wait is the input of the step before it.
+Port3dsInputState Port3dsInputScriptHeld(const Port3dsInputScript &script, int step);
 // Return true when position is within PORT3DS_SCRIPT_ARRIVED metres of the steering target.
 bool Port3dsInputScriptArrived(const Port3dsScriptStep &step, float x, float y);
 // Compute circle-pad steering inputs toward target; aside adds a left-positive bearing offset in degrees.
@@ -587,6 +594,19 @@ float Port3dsAimCapTrim(float trim, float rate, float room);
 void Port3dsAimStick(float yawRate, float elevationRate, const Port3dsStickConfig &config, int *stickX, int *stickY);
 // Return true when both angle errors place the shot on the target body.
 bool Port3dsAimAligned(float yawError, float elevationError, float distance);
+
+// Direction to a point as seen by a plane, and the plane's own attitude, all in degrees:
+// - bearing and bank are positive to the right, elevation and the rates' signs follow them
+// - elevation is the climb to the point less the climb of the nose
+struct Port3dsFlightAim
+{
+    float bearing, elevation, bank;
+    float rollRate, pitchRate;
+};
+// Steepest bank in degrees that scripted flight turns with.
+const float PORT3DS_FLIGHT_BANK_MAX = 65.0f;
+// Bank toward a point and pull the nose onto it by Circle Pad.
+void Port3dsFlightSteer(const Port3dsFlightAim &aim, Port3dsInputState *input);
 
 // Offset in metres of a camtrack camera from a subject with this heading in degrees.
 void Port3dsCameraTrackOffset(const Port3dsScriptStep &step, float heading, float *x, float *y, float *z);
