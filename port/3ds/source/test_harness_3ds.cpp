@@ -271,6 +271,8 @@ struct TestRoadBlock
     float x1, y1, x2, y2;
     int slot;
     bool armed;
+    // Created on this pass; it comes back only after the player has left its range.
+    bool used;
 };
 TestRoadBlock testRoadBlocks[TEST_ROADBLOCK_MAX];
 int testRoadBlockCount;
@@ -280,6 +282,19 @@ int testRoadBlocksScript, testRoadBlocksDynamic, testRoadBlocksSwat, testRoadBlo
 bool testRoadBlockWatch;
 const float ROADBLOCK_REGISTER_RANGE = 140.0f;
 const float ROADBLOCK_MATCH_RANGE = 25.0f;
+// Vehicles left unresolved by the frame's collision passes, counted per kind of pair:
+// - a crew flag marks a roadblock vehicle whose officers are not placed yet
+enum { TEST_STUCK_PAIRS = 16, TEST_STUCK_LINES = 4 };
+struct TestStuckPair
+{
+    int model, other;
+    bool crewDue, otherCrewDue;
+    int frames;
+    float x, y, distance;
+};
+TestStuckPair testStuckPairs[TEST_STUCK_PAIRS];
+int testStuckPairCount;
+int testStuckFrames, testStuckBodies;
 // Active fire-visibility fixture smoke emitters, script fires, and player-burn state.
 enum
 {
@@ -641,6 +656,7 @@ void TestInputStripReset()
     testRoadBlockCount = testRoadBlockCarCount = 0;
     testRoadBlocksScript = testRoadBlocksDynamic = testRoadBlocksSwat = testRoadBlockSwatPeds = 0;
     testRoadBlockWatch = false;
+    testStuckPairCount = testStuckFrames = testStuckBodies = 0;
 }
 
 // Remove the lock-on fixture and give the player's gyro settings back.
@@ -2106,13 +2122,22 @@ void TestInputRoadBlockWatch()
         TestRoadBlock &block = testRoadBlocks[i];
         if (block.slot >= 0) {
             bool armed = CRoadBlocks::aScriptRoadBlocks[block.slot].bSafeToCreate;
-            if (block.armed && !armed)
+            if (block.armed && !armed) {
+                // The game would create it again on each crossing of its range, into its own vans.
                 triggered = i;
+                CRoadBlocks::aScriptRoadBlocks[block.slot].bActive = false;
+                block.slot = -1;
+                block.used = true;
+            }
             block.armed = armed;
             continue;
         }
         CVector2D centre((block.x1 + block.x2) * 0.5f, (block.y1 + block.y2) * 0.5f);
-        if ((centre - CVector2D(player)).Magnitude() > ROADBLOCK_REGISTER_RANGE)
+        if ((centre - CVector2D(player)).Magnitude() > ROADBLOCK_REGISTER_RANGE) {
+            block.used = false;
+            continue;
+        }
+        if (block.used)
             continue;
         bool ground1 = false, ground2 = false;
         CVector point1(block.x1, block.y1, 0.0f), point2(block.x2, block.y2, 0.0f);
@@ -2187,6 +2212,74 @@ void TestInputRoadBlockWatch()
     PortDiagEvent("test input: roadblock", detail);
 }
 
+// Count every vehicle still stuck after the last frame with the vehicle nearest to it.
+void TestInputStuckWatch()
+{
+    CVehiclePool &pool = CPools::GetVehiclePool();
+    testStuckFrames++;
+    for (int i = 0; i < pool.GetSize(); i++) {
+        CVehicle *vehicle = pool.GetSlot(i);
+        if (!vehicle || !vehicle->GetIsStuck())
+            continue;
+        testStuckBodies++;
+        CVehicle *nearest = NULL;
+        float distance = vehicle->GetColModel().GetBoundRadius();
+        for (int k = 0; k < pool.GetSize(); k++) {
+            CVehicle *other = pool.GetSlot(k);
+            if (!other || other == vehicle)
+                continue;
+            float gap = (other->GetPosition() - vehicle->GetPosition()).Magnitude();
+            if (gap < distance + (nearest ? 0.0f : other->GetColModel().GetBoundRadius())) {
+                nearest = other;
+                distance = gap;
+            }
+        }
+        TestStuckPair pair;
+        memset(&pair, 0, sizeof(pair));
+        pair.model = vehicle->GetModelIndex();
+        pair.other = nearest ? nearest->GetModelIndex() : -1;
+        pair.crewDue = vehicle->m_nVehicleFlags.bCreateRoadBlockPeds;
+        pair.otherCrewDue = nearest && nearest->m_nVehicleFlags.bCreateRoadBlockPeds;
+        int slot = 0;
+        while (slot < testStuckPairCount &&
+               (testStuckPairs[slot].model != pair.model || testStuckPairs[slot].other != pair.other ||
+                testStuckPairs[slot].crewDue != pair.crewDue || testStuckPairs[slot].otherCrewDue != pair.otherCrewDue))
+            slot++;
+        if (slot == TEST_STUCK_PAIRS)
+            continue;
+        if (slot == testStuckPairCount)
+            testStuckPairs[testStuckPairCount++] = pair;
+        testStuckPairs[slot].frames++;
+        testStuckPairs[slot].x = vehicle->GetPosition().x;
+        testStuckPairs[slot].y = vehicle->GetPosition().y;
+        testStuckPairs[slot].distance = nearest ? distance : 0.0f;
+    }
+}
+
+// Log the most frequent stuck pairs since the last call and start over.
+void TestInputStuckReport(const char *label)
+{
+    char detail[160];
+    snprintf(detail, sizeof(detail), "%s frames=%d bodies=%d kinds=%d", label, testStuckFrames, testStuckBodies,
+             testStuckPairCount);
+    PortDiagEvent("test input: stuck", detail);
+    for (int line = 0; line < TEST_STUCK_LINES; line++) {
+        int top = -1;
+        for (int i = 0; i < testStuckPairCount; i++)
+            if (testStuckPairs[i].frames && (top < 0 || testStuckPairs[i].frames > testStuckPairs[top].frames))
+                top = i;
+        if (top < 0)
+            break;
+        const TestStuckPair &pair = testStuckPairs[top];
+        snprintf(detail, sizeof(detail), "%s model=%d%s with=%d%s frames=%d last=%.1f,%.1f dist=%.1f", label,
+                 pair.model, pair.crewDue ? " crew due" : "", pair.other, pair.otherCrewDue ? " crew due" : "",
+                 pair.frames, pair.x, pair.y, pair.distance);
+        PortDiagEvent("test input: stuck pair", detail);
+        testStuckPairs[top].frames = 0;
+    }
+    testStuckPairCount = testStuckFrames = testStuckBodies = 0;
+}
+
 // Begin a drive step from the vehicle's present place.
 void TestInputDriveStart(int index)
 {
@@ -2236,8 +2329,10 @@ void TestInputDriveUpdate()
                  testDriveLastX, testDriveLastY, testDriveStalls);
         PortDiagEvent("test input: leg", detail);
     }
-    if (step.label[0])
+    if (step.label[0]) {
         TestInputSnapReport(step);
+        TestInputStuckReport(step.label);
+    }
 }
 
 // Return how far a point lies beyond the lanes of the nearest road, negative inside them.
@@ -3258,6 +3353,7 @@ void TestInputCommandUpdate()
             testRoadBlocks[testRoadBlockCount].y1 = (float)step.args[1];
             testRoadBlocks[testRoadBlockCount].x2 = (float)step.args[2];
             testRoadBlocks[testRoadBlockCount].y2 = (float)step.args[3];
+            testRoadBlocks[testRoadBlockCount].used = false;
             testRoadBlocks[testRoadBlockCount++].slot = -1;
             break;
         case PORT3DS_SCRIPT_TALLY:
@@ -3364,6 +3460,7 @@ void TestInputCommandUpdate()
     if (testRoadBlockWatch && ped) {
         TestInputAimWatch();
         TestInputRoadBlockWatch();
+        TestInputStuckWatch();
     }
     if (testDriveStep >= 0) {
         TestInputDriveUpdate();
