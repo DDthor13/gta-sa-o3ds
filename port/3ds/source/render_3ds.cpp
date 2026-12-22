@@ -1808,10 +1808,14 @@ void DrawIm2D(RenderContext &c, RwPrimitiveType type, const RwIm2DVertex *vertic
     C3D_ImmDrawEnd();
 }
 
+#ifdef GTASA_3DS_RUN_REPORTS
 void CountType(unsigned long *types, RwPrimitiveType type)
 {
     types[type >= rwPRIMTYPELINELIST && type <= rwPRIMTYPEPOINTLIST ? type : 0]++;
 }
+#else
+void CountType(unsigned long *, RwPrimitiveType) {}
+#endif
 
 // Skip and count a camera-texture draw lacking a copy
 bool SkipCameraTexture(RenderContext &c, RwRaster *raster)
@@ -3841,11 +3845,12 @@ bool SameLights(const PortWorldLights &a, const PortWorldLights &b, int count)
 
 void ReportScene(RenderContext &c)
 {
+    c.sceneTotals.rejected += c.frameStats.rejected;
+#ifdef GTASA_3DS_RUN_REPORTS
     c.sceneTotals.draws += c.frameStats.draws;
     c.sceneTotals.vertices += c.frameStats.vertices;
     c.sceneTotals.indices += c.frameStats.indices;
     c.sceneTotals.whiteDraws += c.frameStats.whiteDraws;
-    c.sceneTotals.rejected += c.frameStats.rejected;
     rejectedTotal += c.frameStats.rejected;
     c.sceneTotals.offscreen += c.frameStats.offscreen;
     c.sceneTotals.cameraTextureDraws += c.frameStats.cameraTextureDraws;
@@ -3855,12 +3860,14 @@ void ReportScene(RenderContext &c)
     c.sceneTotals.locals += c.frameStats.locals;
     c.sceneTotals.localsDropped += c.frameStats.localsDropped;
     c.sceneTotals.directionalsDropped += c.frameStats.directionalsDropped;
+#endif
     if (!c.frameStats.draws && !c.frameStats.rejected)
         return;
     // Every frame: the capture shows the last
     // - mode 9 keeps game speed: patches carry k
     if (RENDER_DEBUG && (RENDER_DEBUG != 9 || !(presentedFrames % DEBUG_REPORT_FRAMES)))
         ReportDebug(c);
+#ifdef GTASA_3DS_RUN_REPORTS
     if (!sceneFrames)
         sceneStartTick = svcGetSystemTick();
     u64 ticks = svcGetSystemTick() - sceneStartTick;
@@ -3896,6 +3903,7 @@ void ReportScene(RenderContext &c)
     PortDiagReport("renderer", detail);
     memset(&c.sceneTotals, 0, sizeof(c.sceneTotals));
     sceneFrames = 0;
+#endif
 }
 
 // Keep extra GX queue entries free when front-buffer copy and bloom remain

@@ -157,6 +157,7 @@ void Report(const char *event, const char *source, const char *entry, const char
     PortDiagEvent(event, detail);
 }
 
+#ifdef GTASA_3DS_RUN_REPORTS
 void LogTotals(const char *stage, bool periodic)
 {
     char detail[240];
@@ -171,15 +172,22 @@ void LogTotals(const char *stage, bool periodic)
     else
         PortDiagEvent("texcache", detail);
 }
+#else
+void LogTotals(const char *, bool) {}
+#endif
 
 void Progress(bool force)
 {
+#ifdef GTASA_3DS_RUN_REPORTS
     u64 now = osGetTime();
     if (!force && lastProgress && now - lastProgress < PROGRESS_INTERVAL_MS)
         return;
     lastProgress = now;
     LogTotals("", true);
     PortMemoryReport("texcache");
+#else
+    (void)force;
+#endif
 }
 
 bool ReadAt(FILE *file, uint64_t offset, void *data, size_t bytes)

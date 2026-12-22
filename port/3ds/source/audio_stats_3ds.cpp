@@ -175,9 +175,11 @@ extern "C" void PortAudioStatsFormat(char *buffer, size_t bufferSize)
 
 extern "C" void PortAudioStatsReport()
 {
+#ifdef GTASA_3DS_RUN_REPORTS
     if (!__atomic_load_n(&configStats.active, __ATOMIC_ACQUIRE))
         return;
     char detail[256];
     PortAudioStatsFormat(detail, sizeof(detail));
     PortDiagReport("audio stats", detail);
+#endif
 }

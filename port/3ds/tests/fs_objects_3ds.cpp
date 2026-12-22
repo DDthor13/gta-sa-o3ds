@@ -219,9 +219,9 @@ static void CheckRefused()
     now = SYSCLOCK_ARM11 * 3245ULL / 100;
     PortFsRefused(PORT_FS_FILE, OUT_OF_RESOURCE, main.path);
     CHECK(lines.size() == 2);
-    CHECK(Has(0, "N fs objects: refused file result=0xd860466c level=27 summary=3 module=17 description=620 "
+    CHECK(Has(0, "E fs objects: refused file result=0xd860466c level=27 summary=3 module=17 description=620 "
                  "name=main.scm thread=main prio=0x30 up=32.4s files=1/4 dirs=0/2 untracked=0"));
-    CHECK(Has(1, "N fs objects: held 1/1: gta3.img"));
+    CHECK(Has(1, "E fs objects: held 1/1: gta3.img"));
     // Another thread, a directory
     current = (Thread)&lines;
     lines.clear();

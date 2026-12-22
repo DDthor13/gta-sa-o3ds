@@ -23,7 +23,8 @@ const float kMaxPeriodSec = 0.05f;
 const float kMaxRateDps = 300.0f;
 // Slower motion than this shrinks in proportion to its rate; faster motion passes whole.
 const float kTightenDps = 2.5f;
-const float kDegToRad = 3.14159265f / 180.0f;
+const float kPi = 3.14159265f;
+const float kDegToRad = kPi / 180.0f;
 const float kMinFovDeg = 5.0f;
 const float kMaxFovDeg = 120.0f;
 const float kReferenceFovDeg = 70.0f;
@@ -68,15 +69,20 @@ const float kBiasStoreDps = 0.3f;
 const int kBiasStoreBlocks = 8;
 const float kBiasStoreWaitSec = 300.0f;
 
-// Accelerometer raw counts (~512 = 1 g) accepted for updating the world-up direction.
-const float kAccelMinMag = 256.0f;
-const float kAccelMaxMag = 922.0f;
-const float kGravityEmaAlpha = 0.15f;
+// The top screen in the axes of the base, with the hinge open 150 degrees.
+// - x points to the player's left, y out of the bottom screen, z towards the hinge
+// - facing is where the player looks through the screen; upright is its vertical edge
+// - no sensor reads the hinge
+const float kScreenUpright[3] = {0.0f, 0.5f, 0.8660254f};
+const float kScreenFacing[3] = {0.0f, -0.8660254f, 0.5f};
 
-// Fallback world-up vector in 3DS hardware axes (~60 degrees upright handheld tilt).
-const float kDefaultUpX = 0.0f;
-const float kDefaultUpY = 0.5f;
-const float kDefaultUpZ = 0.8660254f;
+// The centre pose moves without moving the aim, since only changes from it are passed on.
+// - past 60 degrees up or down, where a sideways turn would count more than double
+// - in an aim longer than ten seconds, once the console has rested for a second
+const float kAnchorMaxPitchRad = 60.0f * kDegToRad;
+const float kAnchorHoldSec = 10.0f;
+const int kAnchorRestBlocks = 2;
+const float kAnchorRestDps = 2.0f;
 
 PortGyroConfig g_config = {PORT_GYRO_OFF, PORT_GYRO_SENS_DEFAULT, PORT_GYRO_DEFAULT_COEFF};
 PortGyroState g_state;
@@ -113,47 +119,47 @@ float ClampFovDeg(float fovDeg)
     return fovDeg;
 }
 
-void ResetGravityReference(PortGyroState *state)
+// Makes the present pose the centre one.
+void SetAnchor(PortGyroAnchor *anchor)
 {
-    state->upValid = false;
-    state->upX = kDefaultUpX;
-    state->upY = kDefaultUpY;
-    state->upZ = kDefaultUpZ;
+    memset(anchor, 0, sizeof(*anchor));
+    anchor->turn[3] = 1.0f;
 }
 
-void UpdateGravityReference(PortGyroState *state, int hwAccelX, int hwAccelY, int hwAccelZ)
+// Turns the console about its own axes by the given angles, then finds where the screen points.
+void TurnFromAnchor(PortGyroAnchor *anchor, float x, float y, float z)
 {
-    const float ax = (float)hwAccelX;
-    const float ay = (float)hwAccelY;
-    const float az = (float)hwAccelZ;
-    const float magSq = ax * ax + ay * ay + az * az;
-    if (!(magSq >= kAccelMinMag * kAccelMinMag && magSq <= kAccelMaxMag * kAccelMaxMag))
+    const float angle = sqrtf(x * x + y * y + z * z);
+    if (angle == 0.0f)
         return;
+    const float scale = sinf(0.5f * angle) / angle;
+    const float w = cosf(0.5f * angle);
+    x *= scale;
+    y *= scale;
+    z *= scale;
+    float *q = anchor->turn;
+    const float turned[4] = {
+        q[3] * x + q[0] * w + q[1] * z - q[2] * y,
+        q[3] * y - q[0] * z + q[1] * w + q[2] * x,
+        q[3] * z + q[0] * y - q[1] * x + q[2] * w,
+        q[3] * w - q[0] * x - q[1] * y - q[2] * z,
+    };
+    const float inverse =
+        1.0f / sqrtf(turned[0] * turned[0] + turned[1] * turned[1] + turned[2] * turned[2] + turned[3] * turned[3]);
+    for (int i = 0; i < 4; i++)
+        q[i] = turned[i] * inverse;
 
-    const float invMag = 1.0f / sqrtf(magSq);
-    // 3DS accelerometer reports downward gravity, so negating yields world-up.
-    const float sampleUpX = -ax * invMag;
-    const float sampleUpY = -ay * invMag;
-    const float sampleUpZ = -az * invMag;
-
-    if (!state->upValid) {
-        state->upX = sampleUpX;
-        state->upY = sampleUpY;
-        state->upZ = sampleUpZ;
-        state->upValid = true;
-        return;
-    }
-
-    const float blendX = state->upX + kGravityEmaAlpha * (sampleUpX - state->upX);
-    const float blendY = state->upY + kGravityEmaAlpha * (sampleUpY - state->upY);
-    const float blendZ = state->upZ + kGravityEmaAlpha * (sampleUpZ - state->upZ);
-    const float normSq = blendX * blendX + blendY * blendY + blendZ * blendZ;
-    if (normSq > 1e-6f) {
-        const float invNorm = 1.0f / sqrtf(normSq);
-        state->upX = blendX * invNorm;
-        state->upY = blendY * invNorm;
-        state->upZ = blendZ * invNorm;
-    }
+    const float *f = kScreenFacing;
+    const float tx = 2.0f * (q[1] * f[2] - q[2] * f[1]);
+    const float ty = 2.0f * (q[2] * f[0] - q[0] * f[2]);
+    const float tz = 2.0f * (q[0] * f[1] - q[1] * f[0]);
+    const float left = f[0] + q[3] * tx + q[1] * tz - q[2] * ty;
+    const float py = f[1] + q[3] * ty + q[2] * tx - q[0] * tz;
+    const float pz = f[2] + q[3] * tz + q[0] * ty - q[1] * tx;
+    const float ahead = py * f[1] + pz * f[2];
+    const float lift = py * kScreenUpright[1] + pz * kScreenUpright[2];
+    anchor->yawRad = atan2f(left, ahead);
+    anchor->pitchRad = asinf(ClampFloat(lift, -1.0f, 1.0f));
 }
 
 void ClearPending()
@@ -235,7 +241,8 @@ void CalibrateFromBlock(PortGyroState *state, const float mean[3], const float a
 }
 
 // Judges a finished block by its spread, then adjusts the bias or counts it as contrary.
-void FinishStillBlock(PortGyroState *state, float coeff)
+// - while the motion steers an aim, the block only tells whether the console rests
+void FinishStillBlock(PortGyroState *state, float coeff, bool learning)
 {
     PortGyroStillness *still = &state->still;
     const float invSamples = 1.0f / (float)still->samples;
@@ -258,13 +265,18 @@ void FinishStillBlock(PortGyroState *state, float coeff)
         return;
     }
 
+    const float bias[3] = {state->biasX, state->biasY, state->biasZ};
+    const bool resting = still->spreadDps <= kStillSpreadDps && LargestDifference(mean, bias) <= kAnchorRestDps;
+    state->anchor.restBlocks = resting ? state->anchor.restBlocks + 1 : 0;
+    if (!learning)
+        return;
+
     const float zero[3] = {0.0f, 0.0f, 0.0f};
     if (still->spreadDps > kStillSpreadDps || LargestDifference(mean, zero) > kBiasMaxDps) {
         still->runBlocks = 0;
         return;
     }
 
-    const float bias[3] = {state->biasX, state->biasY, state->biasZ};
     if (state->biasBlocks > 0 && LargestDifference(mean, bias) <= kBiasTrackDps) {
         // Average the first blocks evenly, then follow slow temperature drift.
         float gain = 1.0f / (float)(state->biasBlocks + 1);
@@ -302,7 +314,7 @@ void FinishStillBlock(PortGyroState *state, float coeff)
 }
 
 // Adds one raw rate sample to the running block and finishes the block when it is full.
-void AddStillSample(PortGyroState *state, const short rate[3], float periodSec, float coeff)
+void AddStillSample(PortGyroState *state, const short rate[3], float periodSec, float coeff, bool learning)
 {
     PortGyroStillness *still = &state->still;
     PortGyroCalibration *calibration = &state->calibration;
@@ -328,7 +340,7 @@ void AddStillSample(PortGyroState *state, const short rate[3], float periodSec, 
     still->samples++;
     still->seconds += periodSec;
     if (still->seconds >= kStillBlockSec)
-        FinishStillBlock(state, coeff);
+        FinishStillBlock(state, coeff, learning);
 }
 
 void LoadRingHeader(PortGyroRingHeader *header)
@@ -471,7 +483,6 @@ void EnableHardware()
     ResetStillness(&g_state.still);
     if (g_state.biasSource == PORT_GYRO_BIAS_NONE)
         SeedBias();
-    ResetGravityReference(&g_state);
     ClearPending();
 }
 
@@ -500,7 +511,6 @@ void DisableHardware()
     g_state.hardwareEnabled = false;
     g_state.accelEnabled = false;
     g_state.settleFrames = 0;
-    ResetGravityReference(&g_state);
     ClearPending();
     ClearLockTurn(&g_state);
 }
@@ -653,15 +663,16 @@ void CaptureFrame(const PortGyroSamples &samples, int hwAccelX, int hwAccelY, in
     const int *newest = g_capture.newest;
     char detail[340];
     snprintf(detail, sizeof(detail),
-             "t=%u dt=%u n=%d p=%.0f g=%d,%d,%d m=%.1f,%.1f,%.1f a=%d,%d,%d dps=%.2f,%.2f,%.2f up=%.2f,%.2f,%.2f "
+             "t=%u dt=%u n=%d p=%.0f g=%d,%d,%d m=%.1f,%.1f,%.1f a=%d,%d,%d dps=%.2f,%.2f,%.2f at=%.2f,%.2f "
              "b=%.2f,%.2f,%.2f src=%s blocks=%d run=%d std=%.2f frozen=%d out=%.3f,%.3f",
              (unsigned)(now - g_capture.startMs), sinceLine, g_capture.lineSamples, samples.periodSec * 1000000.0f,
              newest[0], newest[1], newest[2], (float)g_capture.lineSum[0] * scale,
              (float)g_capture.lineSum[1] * scale, (float)g_capture.lineSum[2] * scale, hwAccelX, hwAccelY, hwAccelZ,
-             (float)newest[0] / coeff, (float)newest[1] / coeff, (float)newest[2] / coeff, g_state.upX, g_state.upY,
-             g_state.upZ, g_state.biasX, g_state.biasY, g_state.biasZ, kBiasSourceNames[g_state.biasSource],
-             g_state.biasBlocks, g_state.still.runBlocks, g_state.still.spreadDps, g_capture.lineFrozen ? 1 : 0,
-             g_capture.lineYawRad / kDegToRad, g_capture.linePitchRad / kDegToRad);
+             (float)newest[0] / coeff, (float)newest[1] / coeff, (float)newest[2] / coeff,
+             g_state.anchor.yawRad / kDegToRad, g_state.anchor.pitchRad / kDegToRad, g_state.biasX, g_state.biasY,
+             g_state.biasZ, kBiasSourceNames[g_state.biasSource], g_state.biasBlocks, g_state.still.runBlocks,
+             g_state.still.spreadDps, g_capture.lineFrozen ? 1 : 0, g_capture.lineYawRad / kDegToRad,
+             g_capture.linePitchRad / kDegToRad);
     CaptureLog("gyro cap", detail);
     g_capture.lines++;
     g_capture.lineMs = now;
@@ -740,6 +751,7 @@ void PortGyroStateReset(PortGyroState *state)
     state->accelEnabled = false;
     state->suspended = false;
     state->consumed = false;
+    state->reader = PORT_GYRO_READER_NONE;
     state->settleFrames = 0;
     state->biasSource = PORT_GYRO_BIAS_NONE;
     state->biasBlocks = 0;
@@ -748,7 +760,7 @@ void PortGyroStateReset(PortGyroState *state)
     state->biasZ = 0.0f;
     memset(&state->still, 0, sizeof(state->still));
     memset(&state->calibration, 0, sizeof(state->calibration));
-    ResetGravityReference(state);
+    SetAnchor(&state->anchor);
     state->pendingYawRad = 0.0f;
     state->pendingPitchRad = 0.0f;
     ClearLockTurn(state);
@@ -803,27 +815,32 @@ bool PortGyroStep(PortGyroState *state, const PortGyroConfig &cfg, const PortGyr
     if (PortGyroSanitizeMode(cfg.mode) == PORT_GYRO_OFF || !state->hardwareEnabled || state->suspended)
         return false;
 
-    UpdateGravityReference(state, hwAccelX, hwAccelY, hwAccelZ);
-
     if (state->settleFrames > 0) {
         state->settleFrames--;
+        state->reader = PORT_GYRO_READER_NONE;
+        SetAnchor(&state->anchor);
         return false;
     }
 
     // Learning stops while the motion steers an aim, which a steady pan would spoil.
     const bool learning = !state->consumed;
     state->consumed = false;
+    if (learning == (state->reader == PORT_GYRO_READER_AIM))
+        ResetStillness(&state->still);
     if (learning) {
         state->still.accelSum[0] += hwAccelX;
         state->still.accelSum[1] += hwAccelY;
         state->still.accelSum[2] += hwAccelZ;
         state->still.accelSamples++;
-    } else {
-        ResetStillness(&state->still);
     }
 
     // Motion from before the lock-on must not count towards its release.
     const bool locked = state->lockHeld;
+    const int reader = !learning ? PORT_GYRO_READER_AIM : locked ? PORT_GYRO_READER_LOCK : PORT_GYRO_READER_NONE;
+    // Aiming begins with the first frame whose motion is used; until then the centre moves along.
+    if (reader == PORT_GYRO_READER_NONE || (state->reader != PORT_GYRO_READER_NONE && reader != state->reader))
+        SetAnchor(&state->anchor);
+    state->reader = reader;
     if (!locked)
         ClearLockTurn(state);
     state->lockHeld = false;
@@ -831,20 +848,33 @@ bool PortGyroStep(PortGyroState *state, const PortGyroConfig &cfg, const PortGyr
 
     const float coeff = PortGyroSanitizeCoeff(cfg.rawToDpsCoeff);
     const float dpsPerCount = 1.0f / coeff;
+    const float sampleRad = samples.periodSec * kDegToRad;
+    PortGyroAnchor *anchor = &state->anchor;
     float yawSum = 0.0f;
     float pitchSum = 0.0f;
     for (int i = 0; i < samples.count; i++) {
         const short *rate = samples.rate[i];
-        if (learning)
-            AddStillSample(state, rate, samples.periodSec, coeff);
+        AddStillSample(state, rate, samples.periodSec, coeff, learning);
+        anchor->seconds += samples.periodSec;
+        if (anchor->seconds >= kAnchorHoldSec && anchor->restBlocks >= kAnchorRestBlocks)
+            SetAnchor(anchor);
 
         const float wx = (float)rate[0] * dpsPerCount - state->biasX;
         const float wy = (float)rate[1] * dpsPerCount - state->biasY;
         const float wz = (float)rate[2] * dpsPerCount - state->biasZ;
 
-        // Project angular rate onto world-up for holding-angle-independent yaw; -hwGyroX pitches up.
-        float yawDps = wx * state->upX + wy * state->upY + wz * state->upZ;
-        float pitchDps = -wx;
+        const float lastYawRad = anchor->yawRad;
+        const float lastPitchRad = anchor->pitchRad;
+        TurnFromAnchor(anchor, wx * sampleRad, wy * sampleRad, wz * sampleRad);
+        float yawRad = anchor->yawRad - lastYawRad;
+        if (yawRad > kPi)
+            yawRad -= 2.0f * kPi;
+        else if (yawRad < -kPi)
+            yawRad += 2.0f * kPi;
+        float yawDps = yawRad / sampleRad;
+        float pitchDps = (anchor->pitchRad - lastPitchRad) / sampleRad;
+        if (fabsf(anchor->pitchRad) > kAnchorMaxPitchRad)
+            SetAnchor(anchor);
 
         // Both axes shrink together, so a slow diagonal keeps its direction.
         const float lengthSq = yawDps * yawDps + pitchDps * pitchDps;

@@ -1,48 +1,48 @@
 # Test input script: guided motion sensor capture, played by hand on the console.
-# Use: console-deploy.py --script FILE; the script name on the diagnostics view is the cue.
-# Tap DIAG on the bottom screen first, then follow each cue until the next one appears.
+# Use: console-deploy.py --script FILE; the top screen shows each cue large.
+# The number beside it counts the seconds down to the next cue; nothing needs a tap.
 # Buttons do not reach the game while the script runs, so any of them may be pressed.
 # Log: "gyro cap" lines, segmented by the "test input: step" lines.
 # Each gyrolog step power-cycles the sensors: once at rest, once in the hands.
 # The learned bias carries over, so the second capture starts from the first one's.
-0      name tapdiag     # tap DIAG, then lay the console flat on a table
+0      cue lay lay it flat on a table        # screens up
 5      traffic 0
-8000   name table       # flat, screens up, untouched
+8000   cue table do not touch it             # flat, screens up, untouched
 9000   gyrolog 60
-17000  name pickup      # take it up in the usual playing pose
-21000  name hold        # hold still as when aiming
+17000  cue pickup take it in both hands      # take it up in the usual playing pose
+21000  cue hold keep still, as aiming        # hold still as when aiming
 22000  gyrolog 118
-30000  name slow-l      # turn the console left about 30 degrees over 2 s
-33000  name slow-r      # and back right
-36000  name slow-l
-39000  name slow-r
-42000  name still
-45000  name fast-l      # one quick left turn of about 45 degrees
-47000  name fast-r      # one quick turn back
-49000  name fast-l
-51000  name fast-r
-53000  name still
-56000  name slow-u      # tilt to aim up: top edge towards the body, about 30 degrees
-59000  name slow-d      # and back down
-62000  name fast-u
-64000  name fast-d
-66000  name still
-69000  name roll-l      # turn like a steering wheel, left about 45 degrees
-72000  name roll-r      # and back right
-75000  name still
-78000  name lean        # turn like a steering wheel right about 30 degrees and stay there
-81000  name slow-u      # tilt up as before, still leaning
-84000  name slow-d
-87000  name level       # back to the usual pose
-90000  name creep-l     # very slow left turn, about 15 degrees over 6 s
-96000  name creep-r     # and as slowly back
-102000 name still
-105000 name press       # hold still and tap A, B, R and ZR about twice a second
-112000 name still
-114000 name lie         # lie back or recline, screens facing down at the face
-119000 name slow-l
-122000 name slow-r
-125000 name flat        # lay the console flat on the table again
-129000 name table       # untouched
-138000 name done
+30000  cue slow-l turn left 30 deg slowly    # turn the console left about 30 degrees over 2 s
+33000  cue slow-r turn slowly back right     # and back right
+36000  cue slow-l turn left 30 deg slowly
+39000  cue slow-r turn slowly back right
+42000  cue still keep still
+45000  cue fast-l quick left turn, 45 deg    # one quick left turn of about 45 degrees
+47000  cue fast-r quick turn back right      # one quick turn back
+49000  cue fast-l quick left turn, 45 deg
+51000  cue fast-r quick turn back right
+53000  cue still keep still
+56000  cue slow-u top edge to you, slowly    # tilt to aim up: top edge towards the body, about 30 degrees
+59000  cue slow-d tilt slowly back down      # and back down
+62000  cue fast-u top edge to you, quick
+64000  cue fast-d quick tilt back down
+66000  cue still keep still
+69000  cue roll-l steering wheel left 45     # turn like a steering wheel, left about 45 degrees
+72000  cue roll-r steering wheel back        # and back right
+75000  cue still keep still
+78000  cue lean wheel right 30, and stay     # turn like a steering wheel right about 30 degrees and stay there
+81000  cue slow-u leaning, top edge to you   # tilt up as before, still leaning
+84000  cue slow-d leaning, back down
+87000  cue level back to the usual pose      # back to the usual pose
+90000  cue creep-l very slow left, 15 deg    # very slow left turn, about 15 degrees over 6 s
+96000  cue creep-r very slow back right      # and as slowly back
+102000 cue still keep still
+105000 cue press still, tap A, B, R, ZR      # hold still and tap A, B, R and ZR about twice a second
+112000 cue still keep still
+114000 cue lie lie back, look up at it       # lie back or recline, screens facing down at the face
+119000 cue slow-l turn left 30 deg slowly
+122000 cue slow-r turn slowly back right
+125000 cue flat flat on a table again        # lay the console flat on the table again
+129000 cue table do not touch it             # untouched
+138000 cue done capture finished
 143000 quit

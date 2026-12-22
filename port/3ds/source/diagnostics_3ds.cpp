@@ -44,6 +44,9 @@ const int LOG_PRIORITY = 0x32;
 // Periodic reports batch into a single append once per interval.
 const unsigned long long REPORT_INTERVAL_MS = 10000;
 const size_t REPORT_BUFFER_BYTES = 16384;
+// Longest waits for the worker at a flush point, shorter while the system waits to suspend.
+const unsigned WORKER_WAIT_MS = 2000;
+const unsigned SUSPEND_WAIT_MS = 500;
 
 #ifdef GTASA_3DS_TEST_HARNESS
 // Kept open across writes and flushed alongside the main log without rotation.
@@ -66,15 +69,15 @@ char recentFailures[RECENT_FAILURE_COUNT][320];
 unsigned int recentFailureNext;
 unsigned int recentFailureSize;
 unsigned int failureDetailCount;
-// Main log descriptor stays open across writes and syncs on critical events.
+// Main log descriptor stays open across writes and belongs to the worker while workerBusy.
 int logFile = -1;
 size_t logSize;
 char reportBuffer[REPORT_BUFFER_BYTES];
 size_t reportUsed;
 unsigned long long reportWritten;
-// Persistent worker synchronization and double-buffered handoff state:
-// - workerBusy: worker owns job buffers and log descriptor until cleared
-// - workerOwnsFd: worker holds logFile until the caller reclaims it
+// Lines refused by a full buffer since the last note about them.
+unsigned droppedLines;
+// Persistent worker state; the worker owns the job buffers and descriptors while workerBusy.
 Thread workerThread;
 #ifdef __3DS__
 Handle workerHandle;
@@ -84,16 +87,14 @@ LightEvent workEvent;
 LightEvent doneEvent;
 volatile bool workerBusy;
 volatile bool workerQuit;
-volatile bool workerOwnsFd;
-volatile int workerLogFile = -1;
-volatile size_t workerLogSize;
-#ifdef GTASA_3DS_TEST_HARNESS
-int workerMeasureFile = -1;
-#endif
-volatile bool jobRotated;
-volatile unsigned rotationUs;
+// Set when no worker could start, so the next attempt waits an interval.
+bool workerRefused;
+unsigned long long workerRefusedAt;
+bool jobRotated;
+unsigned rotationUs;
 char jobBuffer[REPORT_BUFFER_BYTES];
 size_t jobUsed;
+bool jobSync;
 #ifdef GTASA_3DS_TEST_HARNESS
 char jobMeasure[MEASURE_BUFFER_BYTES];
 size_t jobMeasureUsed;
@@ -101,6 +102,8 @@ size_t jobMeasureUsed;
 bool scriptLines;
 #endif
 volatile bool pendingLines;
+// Set by lines the worker has to sync, such as failures.
+bool pendingSync;
 // Reentrancy depth tracking whether the current thread runs inside diagnostic logging.
 __thread int diagnosticDepth;
 
@@ -111,7 +114,6 @@ void EnsureUserDirectory()
     mkdir(PortGameUserDirectory(), 0755);
 }
 
-// Critical writes flush via fsync instead of opening the descriptor with O_SYNC.
 bool OpenLog()
 {
     if (logFile >= 0)
@@ -141,34 +143,36 @@ size_t WriteAll(int file, const char *data, size_t length)
     return done;
 }
 
-// Flushes handed-off measurement and report buffers, then rotates the log if over limit.
+// Moves a log past the size limit aside and starts an empty one.
+void RotateLog()
+{
+    if (logSize <= LOG_SIZE_LIMIT)
+        return;
+    u64 start = svcGetSystemTick();
+    close(logFile);
+    logFile = -1;
+    remove(PREVIOUS_LOG_PATH);
+    if (rename(LOG_PATH, PREVIOUS_LOG_PATH) != 0)
+        remove(LOG_PATH);
+    OpenLog();
+    jobRotated = true;
+    rotationUs = (unsigned)((svcGetSystemTick() - start) / (SYSCLOCK_ARM11 / 1000000));
+}
+
+// Writes the handed-off buffers on the worker, which alone touches the card during play.
 void RunJob()
 {
-    u64 start = svcGetSystemTick();
     diagnosticDepth++;
 #ifdef GTASA_3DS_TEST_HARNESS
-    if (jobMeasureUsed && workerMeasureFile >= 0)
-        WriteAll(workerMeasureFile, jobMeasure, jobMeasureUsed);
+    if (jobMeasureUsed && measureFile >= 0)
+        WriteAll(measureFile, jobMeasure, jobMeasureUsed);
 #endif
-    int file = workerLogFile;
-    size_t size = workerLogSize;
-    if (jobUsed && file >= 0)
-        size += WriteAll(file, jobBuffer, jobUsed);
-    bool rotate = file >= 0 && size > LOG_SIZE_LIMIT;
-    if (rotate) {
-        start = svcGetSystemTick();
-        close(file);
-        remove(PREVIOUS_LOG_PATH);
-        if (rename(LOG_PATH, PREVIOUS_LOG_PATH) != 0)
-            remove(LOG_PATH);
-        file = open(LOG_PATH, LOG_FLAGS, 0644);
-        off_t opened = file >= 0 ? lseek(file, 0, SEEK_END) : 0;
-        size = opened > 0 ? (size_t)opened : 0;
+    if (OpenLog()) {
+        logSize += WriteAll(logFile, jobBuffer, jobUsed);
+        if (jobSync)
+            fsync(logFile);
+        RotateLog();
     }
-    workerLogSize = size;
-    workerLogFile = file;
-    jobRotated = rotate;
-    rotationUs = (unsigned)((svcGetSystemTick() - start) / (SYSCLOCK_ARM11 / 1000000));
     diagnosticDepth--;
 }
 
@@ -198,26 +202,29 @@ void WorkerMain(void *)
     PortMemoryWorkerStackLeave(&workerWatermark);
 }
 
-// Lazily creates the persistent worker thread on core 2 with default-core fallback.
+// Lazily creates the persistent worker thread, retrying a refused start once per interval.
 bool EnsureWorker()
 {
     if (workerThread)
         return true;
+    if (workerRefused && osGetTime() - workerRefusedAt < REPORT_INTERVAL_MS)
+        return false;
+    workerRefused = true;
+    workerRefusedAt = osGetTime();
     if (!PortMemoryWorkerStackAlloc(LOG_STACK_BYTES))
         return false;
     LightEvent_Init(&workEvent, RESET_ONESHOT);
     LightEvent_Init(&doneEvent, RESET_ONESHOT);
     workerQuit = false;
-    // Place the worker alongside the reader on core 1 or core 2.
-    int readerCore = PortThreadCore(PORT_THREAD_READER);
-    int core = (readerCore == 1 || readerCore == 2) ? readerCore : -2;
+    // Join the reader on core 1, and use core 2 before the reader has a core.
+    int core = PortThreadCore(PORT_THREAD_READER) == 1 ? 1 : 2;
     PortMemoryWorkerStackPrepare(&workerWatermark, LOG_STACK_BYTES);
     workerThread = threadCreate(WorkerMain, NULL, LOG_STACK_BYTES, LOG_PRIORITY, core, false);
     if (!workerThread && core == 1) {
         PortMemoryWorkerStackPrepare(&workerWatermark, LOG_STACK_BYTES);
         workerThread = threadCreate(WorkerMain, NULL, LOG_STACK_BYTES, LOG_PRIORITY, 2, false);
     }
-    if (!workerThread && core != -2) {
+    if (!workerThread) {
         PortMemoryWorkerStackPrepare(&workerWatermark, LOG_STACK_BYTES);
         workerThread = threadCreate(WorkerMain, NULL, LOG_STACK_BYTES, LOG_PRIORITY, -2, false);
     }
@@ -229,83 +236,28 @@ bool EnsureWorker()
 #ifdef __3DS__
     workerHandle = threadGetHandle(workerThread);
 #endif
+    workerRefused = false;
     return true;
 }
 
-size_t FormatLine(char *line, size_t size, const char *text);
-
-// Reclaims the log descriptor after a completed job and records rotation timing.
-void ReclaimWorker()
+// Waits a bounded time for the worker's job; true once the caller owns the descriptors.
+bool DrainWorker(unsigned limitMs)
 {
-    if (!workerOwnsFd || workerBusy)
-        return;
-    __sync_synchronize();
-    logFile = workerLogFile;
-    logSize = workerLogSize;
-    workerLogFile = -1;
-    workerLogSize = 0;
-    workerOwnsFd = false;
-    bool rotated = jobRotated;
-    jobRotated = false;
-    if (!rotated)
-        return;
-    char text[64];
-    snprintf(text, sizeof(text), "log rotated: worker=%uus", rotationUs);
-    char line[96];
-    size_t length = FormatLine(line, sizeof(line), text);
-    if (length && reportUsed + length <= sizeof(reportBuffer)) {
-        memcpy(reportBuffer + reportUsed, line, length);
-        reportUsed += length;
-        pendingLines = true;
+    const u64 startedMs = osGetTime();
+    while (workerBusy) {
+        u64 elapsedMs = osGetTime() - startedMs;
+        if (elapsedMs >= limitMs)
+            return false;
+        LightEvent_WaitTimeout(&doneEvent, (s64)((limitMs - elapsedMs) * 1000000ULL));
     }
-}
-
-// Waits for an in-flight worker job via doneEvent and reclaims the descriptor.
-void DrainWorker()
-{
-    while (workerBusy)
-        LightEvent_Wait(&doneEvent);
     __sync_synchronize();
-    ReclaimWorker();
+    return true;
 }
 
-// Hands prepared job buffers and descriptor ownership to the worker or runs inline.
-void DispatchJob()
-{
-    workerLogFile = logFile;
-    workerLogSize = logSize;
-#ifdef GTASA_3DS_TEST_HARNESS
-    workerMeasureFile = measureFile;
-#endif
-    logFile = -1;
-    workerOwnsFd = true;
-    jobRotated = false;
-    if (EnsureWorker()) {
-        __sync_synchronize();
-        workerBusy = true;
-        __sync_synchronize();
-        LightEvent_Signal(&workEvent);
-        return;
-    }
-    RunJob();
-    ReclaimWorker();
-}
-
-// Starts a rotation-only worker job with no buffered lines attached.
-void StartRotation()
-{
-    jobUsed = 0;
-#ifdef GTASA_3DS_TEST_HARNESS
-    jobMeasureUsed = 0;
-#endif
-    DispatchJob();
-}
-
-// Stops and joins the persistent worker thread cleanly during shutdown or exit.
+// Stops and joins an idle worker at exit; a stuck one ends with the process.
 void StopWorker()
 {
-    DrainWorker();
-    if (!workerThread)
+    if (!workerThread || workerBusy)
         return;
     workerQuit = true;
     __sync_synchronize();
@@ -325,18 +277,6 @@ void StopWorker()
     workerQuit = false;
 }
 
-void Append(const char *data, size_t length)
-{
-    while (length) {
-        ssize_t written = write(logFile, data, length);
-        if (written <= 0)
-            return;
-        data += written;
-        length -= (size_t)written;
-        logSize += (size_t)written;
-    }
-}
-
 size_t FormatLine(char *line, size_t size, const char *text)
 {
     int result = snprintf(line, size, "[%llu] %s\n", osGetTime(), text);
@@ -348,6 +288,42 @@ size_t FormatLine(char *line, size_t size, const char *text)
         line[length - 1] = '\n';
     }
     return length;
+}
+
+// Buffers one formatted line, or counts it as dropped when the buffer is full.
+bool AddLine(const char *line, size_t length)
+{
+    if (reportUsed + length > sizeof(reportBuffer)) {
+        droppedLines++;
+        return false;
+    }
+    memcpy(reportBuffer + reportUsed, line, length);
+    reportUsed += length;
+    return true;
+}
+
+// Buffers a line about a finished rotation; the caller owns the worker's results.
+void NoteRotation()
+{
+    if (!jobRotated)
+        return;
+    jobRotated = false;
+    char text[64];
+    snprintf(text, sizeof(text), "log rotated: worker=%uus", rotationUs);
+    char line[96];
+    AddLine(line, FormatLine(line, sizeof(line), text));
+}
+
+// Buffers the count of dropped lines once the buffer has been emptied.
+bool NoteDropped()
+{
+    if (!droppedLines)
+        return false;
+    char text[64];
+    snprintf(text, sizeof(text), "log lines dropped: %u", droppedLines);
+    droppedLines = 0;
+    char line[96];
+    return AddLine(line, FormatLine(line, sizeof(line), text));
 }
 
 #ifdef GTASA_3DS_TEST_HARNESS
@@ -379,12 +355,20 @@ bool IsShutdownEvent(const char *event)
     return strcmp(event, "shutdown") == 0 || strcmp(event, "clean exit") == 0;
 }
 
-// Identifies lifecycle and failure events that flush and fsync synchronously on callers.
-bool IsCriticalEvent(const char *event, const char *detail)
+// Rare events outside play that write and sync on the caller:
+// - start-up lines, because no worker or frame loop runs yet
+// - exit lines, because the process ends right after them
+bool IsLifecycleEvent(const char *event)
 {
-    if (IsShutdownEvent(event) || strcmp(event, "build") == 0 || strcmp(event, "memory grant") == 0 ||
-        strcmp(event, "memory grant halt") == 0 || strcmp(event, "state") == 0 || strcmp(event, "startup") == 0 ||
-        strcmp(event, "startup failed") == 0 || strcmp(event, "texcache unavailable") == 0)
+    return IsShutdownEvent(event) || strcmp(event, "build") == 0 || strcmp(event, "memory grant") == 0 ||
+           strcmp(event, "memory grant halt") == 0 || strcmp(event, "startup") == 0 ||
+           strcmp(event, "startup failed") == 0;
+}
+
+// Queued events the worker takes at once and syncs, instead of at the next frame.
+bool IsUrgentEvent(const char *event, const char *detail)
+{
+    if (strcmp(event, "state") == 0 || strcmp(event, "texcache unavailable") == 0 || strcmp(event, "fs objects") == 0)
         return true;
     return strcmp(event, "screen") == 0 && detail && strcmp(detail, "pages written") == 0;
 }
@@ -392,24 +376,14 @@ bool IsCriticalEvent(const char *event, const char *detail)
 void HandOff();
 
 #ifdef GTASA_3DS_TEST_HARNESS
-// Writes pending measurement bytes to storage and optionally syncs the descriptor.
-void FlushMeasurement(bool sync = false)
+// Writes pending measurement bytes on the caller, which owns the descriptor.
+void FlushMeasurement()
 {
-    if (measureFile < 0)
+    if (measureFile < 0 || !measureUsed)
         return;
-    if (measureUsed) {
-        size_t done = 0;
-        while (done < measureUsed) {
-            ssize_t written = write(measureFile, measureBuffer + done, measureUsed - done);
-            if (written <= 0)
-                break;
-            done += (size_t)written;
-        }
-        measureSize += measureUsed;
-        measureUsed = 0;
-    }
-    if (sync)
-        fsync(measureFile);
+    WriteAll(measureFile, measureBuffer, measureUsed);
+    measureSize += measureUsed;
+    measureUsed = 0;
 }
 
 void AddMeasurement(const char *line, size_t length)
@@ -417,11 +391,13 @@ void AddMeasurement(const char *line, size_t length)
     // Hand buffered measurement lines to an idle worker before flushing synchronously.
     if (measureUsed + length > sizeof(measureBuffer))
         HandOff();
-    // Wait for an active worker before touching the shared measurement descriptor directly.
-    if (measureUsed + length > sizeof(measureBuffer) && workerBusy)
-        DrainWorker();
-    if (measureUsed + length > sizeof(measureBuffer))
+    // A scripted run waits for the card here because a lost sample spoils it.
+    if (measureUsed + length > sizeof(measureBuffer) && DrainWorker(WORKER_WAIT_MS))
         FlushMeasurement();
+    if (measureUsed + length > sizeof(measureBuffer)) {
+        droppedLines++;
+        return;
+    }
     memcpy(measureBuffer + measureUsed, line, length);
     measureUsed += length;
 }
@@ -454,87 +430,74 @@ void QueueMeasurement(const char *text, const char *line, size_t length)
 }
 #endif
 
-// Drains any active worker, then appends buffered reports and the current line synchronously.
-// - sync: fsync descriptors on lifecycle checkpoints, failures, exits, or explicit dumps
-// - allowRotate: start a background rotation job when the write crosses the size limit
-void WriteLog(const char *line, size_t length, bool sync = false, bool allowRotate = true)
+// Writes and syncs all buffered lines on the caller, outside play only.
+// - a worker still busy after the limit keeps the card, and the lines stay buffered
+void FlushLines(unsigned limitMs)
 {
     unsigned long long start = PortCountersNow();
-    DrainWorker();
+    if (DrainWorker(limitMs)) {
+        NoteRotation();
 #ifdef GTASA_3DS_TEST_HARNESS
-    FlushMeasurement(sync);
+        FlushMeasurement();
+        if (measureFile >= 0)
+            fsync(measureFile);
 #endif
-    if (OpenLog()) {
-        // Combine buffered reports and current line into one write when they fit.
-        if (reportUsed && length && reportUsed + length <= sizeof(reportBuffer)) {
-            memcpy(reportBuffer + reportUsed, line, length);
-            reportUsed += length;
-            length = 0;
-        }
-        Append(reportBuffer, reportUsed);
-        Append(line, length);
-        if (sync)
+        // Drop the buffered lines when the log cannot be opened for writing.
+        if (OpenLog()) {
+            logSize += WriteAll(logFile, reportBuffer, reportUsed);
+            reportUsed = 0;
+            if (NoteDropped())
+                logSize += WriteAll(logFile, reportBuffer, reportUsed);
             fsync(logFile);
-    }
-    // Drop queued reports when the log descriptor cannot be opened for writing.
-    reportUsed = 0;
-    pendingLines = false;
-    reportWritten = osGetTime();
-    if (allowRotate && logFile >= 0 && logSize > LOG_SIZE_LIMIT)
-        StartRotation();
-    PortCountersLog(start);
-}
-
-// Hands pending report and measurement buffers to the persistent worker without blocking.
-void QueueReports()
-{
-    unsigned long long start = PortCountersNow();
-    if (workerBusy) {
-        PortCountersLog(start);
-        return;
-    }
-    ReclaimWorker();
-#ifdef GTASA_3DS_TEST_HARNESS
-    if (!reportUsed && !measureUsed) {
-#else
-    if (!reportUsed) {
-#endif
+        }
+        reportUsed = 0;
         pendingLines = false;
-        PortCountersLog(start);
-        return;
+        pendingSync = false;
+        reportWritten = osGetTime();
     }
-    if (!OpenLog()) {
-        WriteLog(NULL, 0);
-        return;
-    }
-    memcpy(jobBuffer, reportBuffer, reportUsed);
-    jobUsed = reportUsed;
-    reportUsed = 0;
-    pendingLines = false;
-#ifdef GTASA_3DS_TEST_HARNESS
-    jobMeasureUsed = 0;
-    if (measureFile >= 0 && measureUsed) {
-        memcpy(jobMeasure, measureBuffer, measureUsed);
-        jobMeasureUsed = measureUsed;
-        measureSize += measureUsed;
-        measureUsed = 0;
-    }
-#endif
-    reportWritten = osGetTime();
-    DispatchJob();
     PortCountersLog(start);
 }
 
-// Hands waiting buffered lines to the worker when idle, or defers until later.
+// Hands buffered lines to an idle worker; never waits and never touches the card.
 void HandOff()
 {
     if (workerBusy)
         return;
-    QueueReports();
+    unsigned long long start = PortCountersNow();
+    __sync_synchronize();
+    NoteRotation();
+    size_t waiting = reportUsed;
+#ifdef GTASA_3DS_TEST_HARNESS
+    waiting += measureUsed;
+#endif
+    if (!waiting)
+        pendingLines = false;
+    if (!waiting || !EnsureWorker()) {
+        PortCountersLog(start);
+        return;
+    }
+    memcpy(jobBuffer, reportBuffer, reportUsed);
+    jobUsed = reportUsed;
+    jobSync = pendingSync;
+#ifdef GTASA_3DS_TEST_HARNESS
+    memcpy(jobMeasure, measureBuffer, measureUsed);
+    jobMeasureUsed = measureUsed;
+    measureSize += measureUsed;
+    measureUsed = 0;
+#endif
+    reportUsed = 0;
+    pendingSync = false;
+    pendingLines = NoteDropped();
+    reportWritten = osGetTime();
+    __sync_synchronize();
+    workerBusy = true;
+    __sync_synchronize();
+    LightEvent_Signal(&workEvent);
+    PortCountersLog(start);
 }
 
-// Buffers a routine event line for per-frame handoff to the background worker.
-void QueueEvent(const char *text)
+// Buffers an event line for the worker; urgent lines leave at once and are synced.
+void QueueEvent(const char *text, bool urgent = false)
 {
     char line[384];
     size_t length = FormatLine(line, sizeof(line), text);
@@ -545,23 +508,30 @@ void QueueEvent(const char *text)
         return;
     if (reportUsed + length > sizeof(reportBuffer))
         HandOff();
-    if (reportUsed + length > sizeof(reportBuffer))
-        WriteLog(NULL, 0);
-    memcpy(reportBuffer + reportUsed, line, length);
-    reportUsed += length;
+    AddLine(line, length);
     pendingLines = true;
+    pendingSync = pendingSync || urgent;
+    // Loading has no frame poll, so its lines leave once per interval.
+    if (urgent || osGetTime() - reportWritten >= REPORT_INTERVAL_MS)
+        HandOff();
 }
 
-// Formats and writes an event line synchronously, optionally syncing and allowing rotation.
-void WriteEvent(const char *text, bool sync = false, bool allowRotate = true)
+// Writes and syncs an event line on the caller, after the lines queued before it.
+void WriteEvent(const char *text)
 {
     char line[384];
     size_t length = FormatLine(line, sizeof(line), text);
 #ifdef GTASA_3DS_TEST_HARNESS
     QueueMeasurement(text, line, length);
 #endif
-    if (length)
-        WriteLog(line, length, sync, allowRotate);
+    if (!length)
+        return;
+    if (reportUsed + length > sizeof(reportBuffer))
+        FlushLines(WORKER_WAIT_MS);
+    AddLine(line, length);
+    pendingLines = true;
+    pendingSync = true;
+    FlushLines(WORKER_WAIT_MS);
 }
 
 void LockDiagnostics()
@@ -585,7 +555,7 @@ bool SuppressFailure(const char *text)
     if (failureDetailCount >= MAX_FAILURE_DETAILS) {
         if (failureDetailCount == MAX_FAILURE_DETAILS) {
             failureDetailCount++;
-            WriteEvent("failure detail limit reached; later unique failures suppressed", true);
+            QueueEvent("failure detail limit reached; later unique failures suppressed", true);
         }
         return true;
     }
@@ -609,8 +579,6 @@ void PortDiagEvent(const char *event, const char *detail)
     else
         snprintf(text, sizeof(text), "%s", event);
 
-    bool stop = IsShutdownEvent(event);
-    bool critical = IsCriticalEvent(event, detail);
     if (strcmp(event, "state") == 0)
         PortDiagScreenState(detail);
     else if (strcmp(event, "startup") == 0 || strcmp(event, "shutdown") == 0)
@@ -621,13 +589,12 @@ void PortDiagEvent(const char *event, const char *detail)
         PortDiagScreenState(event);
 
     LockDiagnostics();
-    // Critical lifecycle events drain and sync immediately; routine events queue off-thread.
-    if (critical) {
-        WriteEvent(text, true, !stop);
-        if (stop)
+    if (IsLifecycleEvent(event)) {
+        WriteEvent(text);
+        if (IsShutdownEvent(event))
             StopWorker();
     } else {
-        QueueEvent(text);
+        QueueEvent(text, IsUrgentEvent(event, detail));
     }
     UnlockDiagnostics();
     errno = savedError;
@@ -641,9 +608,9 @@ void PortDiagFailure(const char *operation, const char *path, int error)
 
     PortDiagScreenFailure(operation, path, error);
     LockDiagnostics();
-    // Wait and sync immediately because a logged failure may precede a crash.
+    // Urgent because a logged failure may precede a crash.
     if (!SuppressFailure(text))
-        WriteEvent(text, true);
+        QueueEvent(text, true);
     UnlockDiagnostics();
     errno = savedError;
 }
@@ -658,7 +625,7 @@ void PortDiagEventNow(const char *event, const char *detail)
     else
         snprintf(text, sizeof(text), "%s", event);
     LockDiagnostics();
-    WriteEvent(text, true);
+    WriteEvent(text);
     UnlockDiagnostics();
     errno = savedError;
 }
@@ -668,6 +635,7 @@ bool PortDiagHeldHere()
     return diagnosticDepth > 0;
 }
 
+#ifdef GTASA_3DS_RUN_REPORTS
 void PortDiagReport(const char *event, const char *detail)
 {
     int savedError = errno;
@@ -681,23 +649,20 @@ void PortDiagReport(const char *event, const char *detail)
     QueueMeasurement(text, line, length);
 #endif
     if (length) {
-        // Flush full buffers through the worker first, waiting synchronously if still full.
         if (reportUsed + length > sizeof(reportBuffer))
-            QueueReports();
-        if (reportUsed + length > sizeof(reportBuffer))
-            WriteLog(NULL, 0);
-        memcpy(reportBuffer + reportUsed, line, length);
-        reportUsed += length;
+            HandOff();
+        AddLine(line, length);
     }
 #ifdef GTASA_3DS_TEST_HARNESS
     // Script snap reports flush at the next frame poll or periodic interval.
     pendingLines = pendingLines || (scriptLines && IsSnap(text));
 #endif
     if (osGetTime() - reportWritten >= REPORT_INTERVAL_MS)
-        QueueReports();
+        HandOff();
     UnlockDiagnostics();
     errno = savedError;
 }
+#endif
 
 #ifdef GTASA_3DS_TEST_HARNESS
 // Opens and resets the scripted measurement log, prepending cached headers and families.
@@ -705,8 +670,13 @@ void PortDiagMeasureBegin(const char *families)
 {
     int savedError = errno;
     LockDiagnostics();
-    // Wait for any active worker that still holds the measurement descriptor.
-    DrainWorker();
+    // Keep the running measurement log when the worker does not release it in time.
+    if (!DrainWorker(WORKER_WAIT_MS)) {
+        QueueEvent("measure log busy", true);
+        UnlockDiagnostics();
+        errno = savedError;
+        return;
+    }
     if (measureFile >= 0)
         close(measureFile);
     measureFile = -1;
@@ -719,7 +689,7 @@ void PortDiagMeasureBegin(const char *families)
     if (measureFile < 0) {
         char text[64];
         snprintf(text, sizeof(text), "measure log failed errno=%d", errno);
-        WriteEvent(text);
+        QueueEvent(text);
     } else {
         // Replay cached start-up header lines before the families line.
         for (size_t i = 0; i < HEADER_LINES; i++)
@@ -765,42 +735,20 @@ void PortDiagSuspend()
 {
     int savedError = errno;
     LockDiagnostics();
-#ifdef __3DS__
-    const u64 startedMs = osGetTime();
-    while (workerBusy) {
-        u64 elapsedMs = osGetTime() - startedMs;
-        if (elapsedMs >= 500u)
-            break;
-        LightEvent_WaitTimeout(&doneEvent, (s64)((500u - elapsedMs) * 1000000ULL));
-    }
-    if (workerBusy) {
-        UnlockDiagnostics();
-        errno = savedError;
-        return;
-    }
-    __sync_synchronize();
-    ReclaimWorker();
-#else
-    DrainWorker();
-#endif
-    // Flush buffered logs to storage while keeping the worker parked during suspend.
-#ifdef GTASA_3DS_TEST_HARNESS
-    if (measureFile >= 0)
-        FlushMeasurement(true);
-#endif
-    if (reportUsed) {
-        if (OpenLog())
-            Append(reportBuffer, reportUsed);
-        reportUsed = 0;
-        reportWritten = osGetTime();
-    }
-    pendingLines = false;
-    if (logFile >= 0)
-        fsync(logFile);
+    FlushLines(SUSPEND_WAIT_MS);
     UnlockDiagnostics();
     errno = savedError;
 }
 
 void PortDiagResume()
 {
+}
+
+void PortDiagFlush()
+{
+    int savedError = errno;
+    LockDiagnostics();
+    FlushLines(WORKER_WAIT_MS);
+    UnlockDiagnostics();
+    errno = savedError;
 }

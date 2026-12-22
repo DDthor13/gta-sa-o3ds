@@ -118,6 +118,20 @@ static inline bool PortConsumeCameraGyro(float fovDeg, float *outBeta, float *ou
     return PortGyroConsumeAimDelta(fovDeg, false, false, outBeta, outAlpha);
 }
 
+// Consume the pending gyroscope delta for a player's turret that follows the chase camera.
+// - unscaled by the field of view, as when the turret itself takes the delta
+static inline bool PortConsumeChaseTurretGyro(const CVehicle *pVehicle, const CPad *pPad, float *outBeta,
+                                              float *outAlpha)
+{
+    const int modelIndex = pVehicle->GetModelIndex();
+    if (modelIndex != MODEL_RHINO && modelIndex != MODEL_FIRETRUK && modelIndex != MODEL_SWATVAN)
+        return false;
+    if (pVehicle->GetStatus() != STATUS_PLAYER || CPad::GetPad(0)->DisablePlayerControls ||
+        pPad->DisablePlayerControls)
+        return false;
+    return PortGyroConsumeTurretDelta(false, false, outBeta, outAlpha);
+}
+
 // Check whether the C-Stick supplied sniper look instead of Circle Pad fallback.
 static inline bool Port3dsSniperRightStickDominates(const CPad *pPad, const CPed *pPed, bool vertical)
 {
@@ -12883,6 +12897,16 @@ void CCam::Process_FollowCar_SA(const CVector &ThisCamsTarget, float TargetOrien
     else
         Beta += CTimer::GetTimeStep() * BetaSpeed;
 
+#ifdef PLATFORM_3DS
+    // Add the turn past the stick's easing and speed cap, so its size stays exact.
+    float gyroBeta = 0.0f;
+    float gyroAlpha = 0.0f;
+    const bool bTurretGyro = Mode == MODE_CAM_ON_A_STRING && DirectionIsLooking == LOOKING_FORWARD &&
+                             PortConsumeChaseTurretGyro(pVehicle, pPad, &gyroBeta, &gyroAlpha);
+    if (bTurretGyro)
+        Beta += gyroBeta;
+#endif
+
     if (TheCamera.m_bJustCameOutOfGarage)
         Beta = CGeneral::GetATanOfXY(Front.x, Front.y) + PI;
 
@@ -12947,6 +12971,14 @@ void CCam::Process_FollowCar_SA(const CVector &ThisCamsTarget, float TargetOrien
         fTargetAlpha += CTimer::GetTimeStep() * AlphaSpeed;
         Alpha += fTargetDiff;
     }
+
+#ifdef PLATFORM_3DS
+    if (bTurretGyro)
+    {
+        fTargetAlpha += gyroAlpha;
+        Alpha += gyroAlpha;
+    }
+#endif
 
     if (Alpha > fAlphaUpLimit)
     {

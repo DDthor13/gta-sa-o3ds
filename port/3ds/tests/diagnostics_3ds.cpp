@@ -6,7 +6,10 @@
 #include "suspend_3ds.h"
 #include "threads_3ds.h"
 
+#include <dlfcn.h>
+#include <fcntl.h>
 #include <setjmp.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -57,6 +60,13 @@ int workSignals;
 int doneSignals;
 int waits;
 bool inWorker;
+// A stuck worker never finishes its job, and waits for it only pass time.
+bool workerStuck;
+// Card calls made by the code under test, split by the thread that made them.
+int callerCalls;
+int workerWrites;
+int workerSyncs;
+int callerSyncs;
 jmp_buf workerYield;
 int lineNumber;
 std::vector<LightLock *> heldLocks;
@@ -122,25 +132,22 @@ void CriticalNumberedEvent()
     char detail[128];
     snprintf(detail, sizeof(detail), "line %05d ..........................................................................",
              lineNumber++);
-    PortDiagEvent("state", detail);
+    PortDiagEvent("startup", detail);
     now++;
 }
 
-// Appends numbered lines until a synchronous write crosses the limit and starts rotation.
+// Hands the worker a job that takes the log past the limit.
 void FillUntilRotation()
 {
     FlushWorker();
     while (ReadFile(LOG_PATH).size() + 2048 <= LOG_SIZE_LIMIT) {
+        for (int i = 0; i < 16; i++)
+            NumberedEvent();
+        FlushWorker();
+    }
+    for (int i = 0; i < 32; i++)
         NumberedEvent();
-        if ((lineNumber % 16) == 0)
-            FlushWorker();
-    }
-    FlushWorker();
-    while (!WorkerPending()) {
-        CriticalNumberedEvent();
-        if ((refuseThreads || refuseStack) && ReadFile(LOG_PATH).empty())
-            break;
-    }
+    PortDiagPoll();
 }
 
 // Every numbered line once, in order.
@@ -163,10 +170,9 @@ void TestRotationOffThread()
 {
     FillUntilRotation();
     std::string first = ReadFile(LOG_PATH);
-    // The append that crossed the limit stays in the rotated file.
-    CHECK(first.size() > LOG_SIZE_LIMIT);
-    CHECK(first.size() < LOG_SIZE_LIMIT + 512);
+    CHECK(first.size() <= LOG_SIZE_LIMIT);
     CHECK(WorkerPending());
+    int calls = callerCalls;
 
     // Rotating: routine events and reports buffer without touching files or waiting.
     NumberedEvent();
@@ -176,9 +182,14 @@ void TestRotationOffThread()
     CHECK(ReadFile(LOG_PATH) == first);
     CHECK(access(PREVIOUS_LOG_PATH, F_OK) != 0);
     CHECK(waits == 0);
+    CHECK(callerCalls == calls);
 
+    // The append that crossed the limit stays in the rotated file.
     RunWorker();
-    CHECK(ReadFile(PREVIOUS_LOG_PATH) == first);
+    std::string rotated = ReadFile(PREVIOUS_LOG_PATH);
+    CHECK(rotated.compare(0, first.size(), first) == 0);
+    CHECK(rotated.size() > LOG_SIZE_LIMIT);
+    CHECK(rotated.size() < LOG_SIZE_LIMIT + 4096);
     CHECK(ReadFile(LOG_PATH).empty());
     CHECK(workerAlive);
 
@@ -213,39 +224,83 @@ void TestExitWaits()
     CHECK(previous.size() > LOG_SIZE_LIMIT);
 }
 
-void TestFailureWaits()
+// Verify a failure reaches the card through the worker alone, in order and synced.
+void TestFailureStaysOffCaller()
 {
-    FillUntilRotation();
-    int waited = waits;
-    PortDiagFailure("open", "sdmc:/missing", 2);
-    CHECK(waits > waited);
-    CHECK(!WorkerPending());
-    CHECK(workerAlive);
-    CHECK(ReadFile(LOG_PATH).find("open failed errno=2 path=sdmc:/missing") != std::string::npos);
-}
-
-void TestNoThread()
-{
-    // Stop the active worker so thread creation is attempted under refusal.
-    PortDiagEvent("clean exit", "before no thread");
-    CHECK(!workerAlive);
-    refuseThreads = true;
-    int allocs = stackAllocs;
-    int frees = stackFrees;
-    int cancels = stackCancels;
-    std::string before = ReadFile(LOG_PATH);
-    FillUntilRotation();
-    // Rotated inline on the calling thread with stack reservation released.
-    CHECK(!WorkerPending());
-    CHECK(!workerAlive);
-    CHECK(stackAllocs - allocs == stackFrees - frees);
-    CHECK(stackCancels > cancels);
-    std::string previous = ReadFile(PREVIOUS_LOG_PATH);
-    CHECK(previous.compare(0, before.size(), before) == 0);
     NumberedEvent();
     FlushWorker();
-    CHECK(ReadFile(LOG_PATH).find("log rotated: worker=") != std::string::npos);
-    refuseThreads = false;
+    std::string before = ReadFile(LOG_PATH);
+    int waited = waits;
+    int calls = callerCalls;
+    int syncs = workerSyncs;
+    NumberedEvent();
+    PortDiagFailure("open", "sdmc:/missing", 2);
+    CHECK(callerCalls == calls);
+    CHECK(waits == waited);
+    CHECK(ReadFile(LOG_PATH) == before);
+    // Handed over at once, without waiting for the frame poll.
+    CHECK(WorkerPending());
+
+    // A second failure during the write neither waits nor touches the card.
+    PortDiagFailure("open", "sdmc:/second", 2);
+    CHECK(callerCalls == calls);
+    CHECK(waits == waited);
+    RunWorker();
+    CHECK(workerSyncs == syncs + 1);
+    std::string text = ReadFile(LOG_PATH);
+    size_t first = text.find("open failed errno=2 path=sdmc:/missing");
+    CHECK(first != std::string::npos);
+    CHECK(text.find("sdmc:/second") == std::string::npos);
+    PortDiagPoll();
+    CHECK(WorkerPending());
+    RunWorker();
+    CHECK(workerSyncs == syncs + 2);
+    CHECK(ReadFile(LOG_PATH).find("open failed errno=2 path=sdmc:/second") > first);
+
+    // A repeated failure adds no line, and a routine event adds no sync.
+    PortDiagFailure("open", "sdmc:/missing", 2);
+    CHECK(!WorkerPending());
+    NumberedEvent();
+    FlushWorker();
+    CHECK(workerSyncs == syncs + 2);
+    CHECK(callerCalls == calls);
+}
+
+// Verify a refused worker leaves lines buffered until a flush point writes them.
+void TestNoThread()
+{
+    for (int refuse = 0; refuse < 2; refuse++) {
+        // Stop the active worker so its creation is attempted under refusal.
+        PortDiagEvent("clean exit", "before no thread");
+        CHECK(!workerAlive);
+        refuseThreads = refuse == 0;
+        refuseStack = refuse == 1;
+        now += 10000;
+        std::string before = ReadFile(LOG_PATH);
+        int calls = callerCalls;
+        int creates = createCalls;
+        char marker[32];
+        snprintf(marker, sizeof(marker), "sdmc:/refused%d", refuse);
+        PortDiagFailure("open", marker, 2);
+        int tried = createCalls - creates;
+        CHECK((tried > 0) == (refuse == 0));
+        // The poll does not retry the refused start in every frame.
+        NumberedEvent();
+        PortDiagPoll();
+        CHECK(createCalls - creates == tried);
+        CHECK(!workerAlive);
+        CHECK(stackAllocs == stackFrees);
+        CHECK(callerCalls == calls);
+        CHECK(ReadFile(LOG_PATH) == before);
+        PortDiagFlush();
+        CHECK(ReadFile(LOG_PATH).find(marker) != std::string::npos);
+        refuseThreads = false;
+        refuseStack = false;
+        now += 10000;
+        PortDiagEvent("renderer", "worker back");
+        CHECK(WorkerPending());
+        RunWorker();
+    }
 }
 
 // Return byte offset of needle in log, or npos if absent.
@@ -318,9 +373,8 @@ void TestPeriodicAppendOffThread()
 }
 
 // Verify lines arriving during a pending append preserve chronological ordering:
-// - a failure waits synchronously and follows queued reports
-// - a routine event buffers without blocking and flushes strictly after the pending report
-// - a critical event waits synchronously and follows pending reports
+// - failures and routine events buffer without blocking and follow the pending report
+// - a lifecycle event waits synchronously and follows pending reports
 void TestLinesWhileAppendPending()
 {
     NumberedEvent();
@@ -331,23 +385,15 @@ void TestLinesWhileAppendPending()
     CHECK(WorkerPending());
     int waited = waits;
     PortDiagFailure("open", "sdmc:/pending", 2);
-    CHECK(waits > waited);
-    CHECK(!WorkerPending());
-    size_t report = Find("report: before failure");
-    size_t failure = Find("open failed errno=2 path=sdmc:/pending");
-    CHECK(report != std::string::npos && failure != std::string::npos && report < failure);
-
-    now += 10000;
-    PortDiagReport("report", "before routine");
-    CHECK(WorkerPending());
-    waited = waits;
     NumberedEvent();
     CHECK(waits == waited);
     CHECK(WorkerPending());
     FlushWorker();
-    report = Find("report: before routine");
+    size_t report = Find("report: before failure");
+    size_t failure = Find("open failed errno=2 path=sdmc:/pending");
     size_t event = FindLastLine();
-    CHECK(report != std::string::npos && event != std::string::npos && report < event);
+    CHECK(report != std::string::npos && failure != std::string::npos && report < failure);
+    CHECK(event != std::string::npos && failure < event);
 
     now += 10000;
     PortDiagReport("report", "before critical");
@@ -362,37 +408,10 @@ void TestLinesWhileAppendPending()
     CheckLinesFrom(first);
 }
 
-// Verify periodic report appends synchronously when worker creation or stack alloc fails.
-void TestPeriodicNoThread()
-{
-    PortDiagEvent("clean exit", "before periodic no thread");
-    CHECK(!workerAlive);
-    NumberedEvent();
-    refuseThreads = true;
-    now += 10000;
-    PortDiagReport("report", "no worker");
-    CHECK(!WorkerPending());
-    CHECK(Find("report: no worker") != std::string::npos);
-    NumberedEvent();
-    FlushWorker();
-    CHECK(Find("report: no worker") < FindLastLine());
-    CHECK(FindLastLine() != std::string::npos);
-    refuseThreads = false;
-
-    // Stack budget refusal also falls back inline without creating a thread.
-    refuseStack = true;
-    int calls = createCalls;
-    now += 10000;
-    PortDiagReport("report", "no stack");
-    CHECK(createCalls == calls);
-    CHECK(!WorkerPending());
-    CHECK(Find("report: no stack") != std::string::npos);
-    refuseStack = false;
-}
-
 // Verify scripted run lines batch onto the persistent worker on poll:
 // - a frame's lines wait for its poll, then leave together on the same worker
-// - failures, explicit screen dumps, and shutdown flush waiting lines synchronously first
+// - failures and explicit screen dumps leave at once behind the waiting lines
+// - shutdown flushes waiting lines synchronously first
 void TestScriptLinesQueued()
 {
     NumberedEvent();
@@ -441,7 +460,7 @@ void TestScriptLinesQueued()
     PortDiagPoll();
     CHECK(workSignals == signals + 2);
 
-    // A failure while lines wait for a busy worker drains in strict order.
+    // A failure while lines wait for a busy worker keeps strict order.
     NumberedEvent();
     PortDiagPoll();
     CHECK(workSignals == signals + 3);
@@ -450,17 +469,18 @@ void TestScriptLinesQueued()
     PortDiagPoll();
     CHECK(workSignals == signals + 3);
     PortDiagFailure("open", "sdmc:/script", 2);
-    CHECK(waits > waited);
-    CHECK(!WorkerPending());
+    CHECK(waits == waited);
+    FlushWorker();
     last = FindLastLine();
     size_t failure = Find("open failed errno=2 path=sdmc:/script");
     CHECK(last != std::string::npos && failure != std::string::npos && last < failure);
     CheckLinesFrom(first);
 
-    // Explicit screen log dump flushes queued lines synchronously at once.
+    // Explicit screen log dump leaves at once behind the queued lines.
     NumberedEvent();
     PortDiagEvent("screen", "pages written");
-    CHECK(!WorkerPending());
+    CHECK(WorkerPending());
+    RunWorker();
     last = FindLastLine();
     size_t pages = Find("screen: pages written");
     CHECK(last != std::string::npos && pages != std::string::npos && last < pages);
@@ -686,8 +706,12 @@ void TestMeasurementCap()
 {
     PortDiagMeasureBegin(FAMILIES);
     PortDiagEvent("test input: script loaded", "9 steps");
-    for (int i = 0; i < 1000; i++)
+    for (int i = 0; i < 1000; i++) {
         Snap(i);
+        // A full measurement log no longer waits for the worker, so step it here.
+        if (i >= 900)
+            FlushWorker();
+    }
     FlushWorker();
     std::string text = ReadFile(MEASURE_PATH);
     CHECK(text.size() <= MEASURE_LIMIT);
@@ -786,7 +810,8 @@ void TestWorkerReusedAcrossPeriodicWindows()
     CHECK(stackAllocs == allocs + 1);
     CHECK(WorkerPending());
     RunWorker();
-    CHECK(Find("report: reuse window 1") != std::string::npos);
+    // The same job may have moved a full log aside.
+    CHECK((ReadFile(PREVIOUS_LOG_PATH) + ReadFile(LOG_PATH)).find("report: reuse window 1") != std::string::npos);
 
     // Subsequent periodic windows reuse the same worker without recreating it.
     now += 10000;
@@ -888,68 +913,78 @@ void TestSuspendDrainsAndFlushes()
     CHECK(stackAllocs == stackFrees);
 }
 
-// Verify routine events stay async outside scripted runs while critical events drain synchronously.
+// Verify only lifecycle events write on the caller, and other events never wait.
 void TestRoutineEventAsyncAndCriticalSync()
 {
     PortDiagScriptLines(false);
     PortDiagEvent("startup", "async check");
     CHECK(Find("startup: async check") != std::string::npos);
     int waited = waits;
+    int calls = callerCalls;
 
     // Routine gameplay events buffer without synchronous writes or blocking waits.
     std::string before = ReadFile(LOG_PATH);
     PortDiagEvent("renderer", "vehicle specular on");
-    PortDiagEvent("renderer", "vehicle env map on");
     PortDiagEvent("stereo", "toggle on");
-    PortDiagEvent("thrown ped", "slot=1");
-    PortDiagEvent("vehicle panel batch", "cars=4");
     CHECK(ReadFile(LOG_PATH) == before);
     CHECK(!WorkerPending());
-    CHECK(waits == waited);
 
     // Per-frame poll hands the batch to the worker without stalling the caller.
     PortDiagPoll();
     CHECK(WorkerPending());
     CHECK(ReadFile(LOG_PATH) == before);
-    CHECK(waits == waited);
-
-    // Another routine event buffers behind the busy worker; failure drains in strict order.
-    PortDiagEvent("renderer", "vehicle specular off");
-    CHECK(waits == waited);
-    PortDiagFailure("read", "sdmc:/async.img", 5);
-    CHECK(waits > waited);
-    CHECK(!WorkerPending());
+    RunWorker();
     size_t p1 = Find("renderer: vehicle specular on");
-    size_t p2 = Find("renderer: vehicle env map on");
-    size_t p3 = Find("stereo: toggle on");
-    size_t p4 = Find("thrown ped: slot=1");
-    size_t p5 = Find("vehicle panel batch: cars=4");
-    size_t p6 = Find("renderer: vehicle specular off");
-    size_t p7 = Find("read failed errno=5 path=sdmc:/async.img");
-    CHECK(p1 != std::string::npos && p1 < p2 && p2 < p3 && p3 < p4 && p4 < p5 && p5 < p6 && p6 < p7);
+    size_t p2 = Find("stereo: toggle on");
+    CHECK(p1 != std::string::npos && p2 != std::string::npos && p1 < p2);
 
-    // Every critical lifecycle tag and PortDiagEventNow flushes buffered lines immediately.
-    struct CriticalCase {
+    // Without a poll, as during loading, waiting lines leave after the interval.
+    PortDiagEvent("renderer", "loading one");
+    CHECK(!WorkerPending());
+    now += 10000;
+    PortDiagEvent("renderer", "loading two");
+    CHECK(WorkerPending());
+    RunWorker();
+
+    struct Case {
         const char *tag;
         const char *detail;
         const char *needle;
     };
-    static const CriticalCase cases[] = {
+    // Urgent events leave at once, are synced by the worker and never wait.
+    static const Case urgent[] = {
+        {"state", "GS_PLAYING_GAME", "state: GS_PLAYING_GAME"},
+        {"screen", "pages written", "screen: pages written"},
+        {"texcache unavailable", "miss", "texcache unavailable: miss"},
+        {"fs objects", "refused", "fs objects: refused"},
+    };
+    for (size_t i = 0; i < sizeof(urgent) / sizeof(urgent[0]); i++) {
+        int syncs = workerSyncs;
+        PortDiagEvent(urgent[i].tag, urgent[i].detail);
+        CHECK(WorkerPending());
+        RunWorker();
+        CHECK(workerSyncs == syncs + 1);
+        CHECK(Find(urgent[i].needle) != std::string::npos);
+    }
+    CHECK(waits == waited);
+    CHECK(callerCalls == calls);
+
+    // Lifecycle tags and PortDiagEventNow write buffered lines and sync on the caller.
+    static const Case cases[] = {
         {"build", "sync build", "build: sync build"},
         {"memory grant", "sync grant", "memory grant: sync grant"},
         {"memory grant halt", "sync halt", "memory grant halt: sync halt"},
-        {"state", "GS_PLAYING_GAME", "state: GS_PLAYING_GAME"},
         {"startup", "sync startup", "startup: sync startup"},
         {"startup failed", "sync failed", "startup failed: sync failed"},
-        {"screen", "pages written", "screen: pages written"},
-        {"texcache unavailable", "sync miss", "texcache unavailable: sync miss"},
     };
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         char marker[64];
         snprintf(marker, sizeof(marker), "before critical %u", (unsigned)i);
         PortDiagEvent("renderer", marker);
         CHECK(Find(marker) == std::string::npos);
+        int syncs = callerSyncs;
         PortDiagEvent(cases[i].tag, cases[i].detail);
+        CHECK(callerSyncs > syncs);
         size_t beforePos = Find(marker);
         size_t critPos = Find(cases[i].needle);
         CHECK(beforePos != std::string::npos && critPos != std::string::npos && beforePos < critPos);
@@ -973,9 +1008,132 @@ void TestRoutineEventAsyncAndCriticalSync()
     CHECK(beforeExit != std::string::npos && finalExit != std::string::npos && beforeExit < finalExit);
 }
 
+// Verify a failure queued behind a busy worker is on the card after each flush point.
+void TestFlushPoints()
+{
+    void (*const points[])() = {PortDiagSuspend, PortDiagFlush};
+    for (int i = 0; i < 3; i++) {
+        PortDiagEvent("state", "busy worker");
+        CHECK(WorkerPending());
+        char path[32];
+        snprintf(path, sizeof(path), "sdmc:/flush%d", i);
+        PortDiagFailure("fatal error", path, 0);
+        CHECK(Find(path) == std::string::npos);
+        int syncs = callerSyncs;
+        if (i < 2)
+            points[i]();
+        else
+            PortDiagEvent("clean exit", "flush");
+        CHECK(callerSyncs > syncs);
+        CHECK(Find(path) != std::string::npos);
+        CHECK(!WorkerPending());
+    }
+    CHECK(!workerAlive);
+}
+
+// Verify every wait for a stuck worker ends, and that its lines survive or are counted.
+void TestStuckWorkerIsBounded()
+{
+    PortDiagEvent("state", "stuck job");
+    CHECK(WorkerPending());
+    workerStuck = true;
+    int calls = callerCalls;
+    std::string before = ReadFile(LOG_PATH);
+
+    u64 started = now;
+    PortDiagSuspend();
+    CHECK(now - started == 500);
+    started = now;
+    PortDiagFlush();
+    CHECK(now - started == 2000);
+    started = now;
+    PortDiagEvent("startup", "while stuck");
+    CHECK(now - started == 2000);
+
+    // A failure takes no time at all, even once the buffer is full.
+    started = now;
+    for (int i = 0; i < 400; i++)
+        PortDiagEvent("test", "a line of some length that fills the report buffer");
+    PortDiagFailure("open", "sdmc:/stuck", 2);
+    CHECK(now == started);
+    CHECK(callerCalls == calls);
+    CHECK(ReadFile(LOG_PATH) == before);
+
+    // A recovered worker leaves the kept lines and the count of dropped ones.
+    workerStuck = false;
+    RunWorker();
+    FlushWorker();
+    FlushWorker();
+    std::string text = ReadFile(PREVIOUS_LOG_PATH) + ReadFile(LOG_PATH);
+    CHECK(text.find("startup: while stuck") != std::string::npos);
+    CHECK(text.find("log lines dropped: ") != std::string::npos);
+    PortDiagEvent("clean exit", "recovered");
+    CHECK(!workerAlive);
+
+    // An exit behind a stuck worker returns without joining it.
+    PortDiagEvent("state", "stuck at exit");
+    workerStuck = true;
+    int joined = joinedThreads;
+    started = now;
+    PortDiagEvent("clean exit", "stuck");
+    CHECK(now - started == 2000);
+    CHECK(joinedThreads == joined);
+    CHECK(workerAlive);
+    workerStuck = false;
+    PortDiagEvent("clean exit", "done");
+    CHECK(!workerAlive);
+}
+
+// Records a card call and reports whether the worker made it.
+bool NoteCardCall()
+{
+    if (inWorker)
+        return true;
+    // The test's own file reads happen without the diagnostics lock.
+    if (!heldLocks.empty())
+        callerCalls++;
+    return false;
+}
+
 }  // namespace
 
 extern "C" {
+
+// Replace the C library's calls in this program to see which thread uses the card.
+ssize_t write(int file, const void *data, size_t length)
+{
+    static ssize_t (*real)(int, const void *, size_t);
+    if (!real)
+        *(void **)&real = dlsym(RTLD_NEXT, "write");
+    if (NoteCardCall())
+        workerWrites++;
+    return real(file, data, length);
+}
+
+int fsync(int file)
+{
+    static int (*real)(int);
+    if (!real)
+        *(void **)&real = dlsym(RTLD_NEXT, "fsync");
+    if (NoteCardCall())
+        workerSyncs++;
+    else
+        callerSyncs++;
+    return real(file);
+}
+
+int open(const char *path, int flags, ...)
+{
+    static int (*real)(const char *, int, ...);
+    if (!real)
+        *(void **)&real = dlsym(RTLD_NEXT, "open");
+    va_list arguments;
+    va_start(arguments, flags);
+    int mode = (flags & O_CREAT) ? va_arg(arguments, int) : 0;
+    va_end(arguments);
+    NoteCardCall();
+    return real(path, flags, mode);
+}
 
 void LightLock_Init(LightLock *) {}
 
@@ -1038,6 +1196,18 @@ void LightEvent_Wait(LightEvent *event)
     RunWorker();
     CHECK(event->signaled);
     event->signaled = 0;
+}
+
+int LightEvent_WaitTimeout(LightEvent *event, s64 timeout_ns)
+{
+    CHECK(!inWorker);
+    CHECK(timeout_ns > 0);
+    if (workerStuck) {
+        now += (u64)timeout_ns / 1000000;
+        return 1;
+    }
+    LightEvent_Wait(event);
+    return 0;
 }
 
 u64 osGetTime()
@@ -1158,11 +1328,10 @@ int main()
 
     TestRotationOffThread();
     TestExitWaits();
-    TestFailureWaits();
+    TestFailureStaysOffCaller();
     TestNoThread();
     TestPeriodicAppendOffThread();
     TestLinesWhileAppendPending();
-    TestPeriodicNoThread();
     TestScriptLinesQueued();
     TestMeasurementNeedsAScript();
     TestMeasurementSurvivesRotation();
@@ -1173,6 +1342,9 @@ int main()
     TestWorkerReusedAcrossPeriodicWindows();
     TestSuspendDrainsAndFlushes();
     TestRoutineEventAsyncAndCriticalSync();
+    TestFlushPoints();
+    TestStuckWorkerIsBounded();
+    CHECK(workerWrites > 0);
 
     CHECK(!workerAlive);
     CHECK(joinedThreads == startedThreads);

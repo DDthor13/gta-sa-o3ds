@@ -309,6 +309,40 @@ static void CheckName()
     CHECK(Port3dsParseInputScript("0 name\n", &script) == 1);
 }
 
+// Verify a cue's word, its text to the end of the line, and the time it counts down to
+static void CheckCue()
+{
+    CHECK(Port3dsParseInputScript("0 cue table lay it flat, on a table   # comment\n"
+                                  "5 traffic 0\n"
+                                  "3000 CUE slow-l\n"
+                                  "4000 cue hold  abcdefghijklmnopqrstuvwx\r\n"
+                                  "5000 cue -\n"
+                                  "6000 cue done\n"
+                                  "7000 name other\n"
+                                  "9000 quit\n", &script) == 0);
+    char text[PORT3DS_SCRIPT_CUE_TEXT + 1];
+    CHECK(script.count == 8 && script.steps[0].command == PORT3DS_SCRIPT_CUE);
+    CHECK(strcmp(script.steps[0].label, "table") == 0);
+    Port3dsScriptCueText(script.steps[0], text);
+    CHECK(strcmp(text, "lay it flat, on a table") == 0);
+    CHECK(script.steps[2].command == PORT3DS_SCRIPT_CUE && strcmp(script.steps[2].label, "slow-l") == 0);
+    Port3dsScriptCueText(script.steps[2], text);
+    CHECK(text[0] == '\0');
+    Port3dsScriptCueText(script.steps[3], text);
+    CHECK(strcmp(text, "abcdefghijklmnopqrstuvwx") == 0);
+    CHECK(script.steps[4].command == PORT3DS_SCRIPT_CUE && strcmp(script.steps[4].label, "-") == 0);
+    CHECK(Port3dsInputScriptCueEnd(script, 0) == 3000);
+    CHECK(Port3dsInputScriptCueEnd(script, 3) == 5000);
+    CHECK(Port3dsInputScriptCueEnd(script, 5) == 9000);
+    CHECK(Port3dsInputScriptCueEnd(script, 7) == 9000);
+    CHECK(Port3dsParseInputScript("0 cue\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 cue - text\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 cue eightlet\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 cue Table\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 cue hold abcdefghijklmnopqrstuvwxy\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 cue hold a~b\n", &script) == 1);
+}
+
 // Verify burning aircraft script command bounds and arguments
 static void CheckBurn()
 {
@@ -1059,6 +1093,9 @@ static void CheckWanted()
     CHECK(script.steps[0].command == PORT3DS_SCRIPT_WANTED && script.steps[0].args[0] == 0);
     CHECK(script.steps[1].command == PORT3DS_SCRIPT_WANTED && script.steps[1].args[0] == 4);
     CHECK(script.steps[2].command == PORT3DS_SCRIPT_WANTED && script.steps[2].args[0] == 6);
+    CHECK(Port3dsParseInputScript("0 wanted clean\n", &script) == 0);
+    CHECK(script.steps[0].args[0] == 0 && script.steps[0].args[1] == 0);
+    CHECK(Port3dsParseInputScript("0 wanted clean 1\n", &script) == 1);
     CHECK(Port3dsParseInputScript("0 wanted\n", &script) == 1);
     CHECK(Port3dsParseInputScript("0 wanted -1\n", &script) == 1);
     CHECK(Port3dsParseInputScript("0 wanted 7\n", &script) == 1);
@@ -1304,6 +1341,17 @@ static void CheckGyroRateAndLockTest()
         CHECK(Port3dsParseInputScript(bad[i], &script) == 1);
 }
 
+// Verify the gyro aiming switch takes zero or one.
+static void CheckGyroAim()
+{
+    CHECK(Port3dsParseInputScript("0 gyroaim 1\n10 GYROAIM 0\n", &script) == 0);
+    CHECK(script.steps[0].command == PORT3DS_SCRIPT_GYRO_AIM && script.steps[0].args[0] == 1);
+    CHECK(script.steps[1].command == PORT3DS_SCRIPT_GYRO_AIM && script.steps[1].args[0] == 0);
+    static const char *const bad[] = {"0 gyroaim", "0 gyroaim 2", "0 gyroaim -1", "0 gyroaim on", "0 gyroaim 1 1"};
+    for (unsigned i = 0; i < sizeof(bad) / sizeof(bad[0]); i++)
+        CHECK(Port3dsParseInputScript(bad[i], &script) == 1);
+}
+
 // Verify the touch command takes a bottom-screen point or a release.
 void CheckTouch()
 {
@@ -1327,7 +1375,7 @@ static void CheckStripCommands()
     CHECK(Port3dsParseInputScript("0 wanted 4 3\n", &script) == 1);
     CHECK(Port3dsParseInputScript("0 wanted 4 7\n", &script) == 1);
     CHECK(Port3dsParseInputScript("0 wanted 4 4 4\n", &script) == 1);
-    CHECK(Port3dsParseInputScript("0 aimheli 1\n10 AIMHELI 0\n20 drive 2048 -1330 12\n30 drive 1 2 40 out.mid\n"
+    CHECK(Port3dsParseInputScript("0 aimheli 1\n10 AIMHELI 0\n20 drive 2048 -1330 12\n30 drive 1 2 60 out.mid\n"
                                   "40 drive 1 2 1 out.end leg\n50 roadblock 2038 1392 2076 -1396\n60 tally\n",
                                   &script) == 0);
     CHECK(script.count == 7);
@@ -1337,7 +1385,7 @@ static void CheckStripCommands()
     CHECK(script.steps[2].command == PORT3DS_SCRIPT_DRIVE && script.steps[2].steer &&
           script.steps[2].targetX == 2048 && script.steps[2].targetY == -1330 && script.steps[2].args[2] == 12 &&
           script.steps[2].args[3] == 0 && script.steps[2].label[0] == '\0');
-    CHECK(script.steps[3].args[2] == 40 && script.steps[3].args[3] == 0 &&
+    CHECK(script.steps[3].args[2] == 60 && script.steps[3].args[3] == 0 &&
           strcmp(script.steps[3].label, "out.mid") == 0);
     CHECK(script.steps[4].args[3] == 1 && strcmp(script.steps[4].label, "out.end") == 0);
     CHECK(script.steps[5].command == PORT3DS_SCRIPT_ROADBLOCK && !script.steps[5].steer &&
@@ -1348,7 +1396,7 @@ static void CheckStripCommands()
     CHECK(script.steps[0].args[1] == 0 && script.steps[1].args[0] == 1 && script.steps[1].args[1] == 20);
     static const char *const bad[] = {"0 aimheli",          "0 aimheli 2",          "0 aimheli 1 21",
                                       "0 aimheli 1 -1",     "0 aimheli 1 5 5",
-                                      "0 drive 1 2",        "0 drive 1 2 0",        "0 drive 1 2 41",
+                                      "0 drive 1 2",        "0 drive 1 2 0",        "0 drive 1 2 61",
                                       "0 drive 4001 2 10",  "0 drive 1 2 10 a/b",   "0 drive 1 2 10 a stop",
                                       "0 drive 1 2 10 a leg b", "0 roadblock 1 2 3", "0 roadblock 1 2 3 4 5",
                                       "0 roadblock 1 2 1 2", "0 roadblock 1 2 3 4001", "0 tally 1"};
@@ -1419,6 +1467,48 @@ static void CheckAirCommands()
     aim.pitchRate = -10.0f;
     Port3dsFlightSteer(aim, &input);
     CHECK(input.circleX < -40 && input.circleX > -80 && input.circleY < -40 && input.circleY > -80);
+}
+
+// Verify airborne start and level flight command syntax, the point flown at, and the throttle.
+static void CheckFlight()
+{
+    CHECK(Port3dsParseInputScript("0 airstart 7500 -2478 200 110 60\n10 fly 1477 1640 80 45\n20 snap a\n30 FLY -\n",
+                                  &script) == 0);
+    CHECK(script.count == 4);
+    CHECK(script.steps[0].command == PORT3DS_SCRIPT_AIR_START && !script.steps[0].steer &&
+          script.steps[0].args[0] == 7500 && script.steps[0].args[1] == -2478 && script.steps[0].args[2] == 200 &&
+          script.steps[0].args[3] == 110 && script.steps[0].args[4] == 60);
+    CHECK(script.steps[1].command == PORT3DS_SCRIPT_FLY && !script.steps[1].steer &&
+          script.steps[1].args[0] == 1477 && script.steps[1].args[1] == 1640 && script.steps[1].args[2] == 80 &&
+          script.steps[1].args[3] == 45 && script.steps[1].args[4] == 1);
+    CHECK(script.steps[3].command == PORT3DS_SCRIPT_FLY && script.steps[3].args[4] == 0);
+    static const char *const bad[] = {"0 airstart 1 2 3 4",      "0 airstart 1 2 3 4 5 6", "0 airstart 10001 2 3 4 5",
+                                      "0 airstart 1 2 -1 4 5",   "0 airstart 1 2 3 361 5", "0 airstart 1 2 3 4 101",
+                                      "0 fly",                   "0 fly 1 2 3",            "0 fly 1 2 3 0",
+                                      "0 fly 1 2 3 101",         "0 fly 1 2 1001 5",       "0 fly 1 2 3 4 5",
+                                      "0 fly - 1"};
+    for (unsigned i = 0; i < sizeof(bad) / sizeof(bad[0]); i++)
+        CHECK(Port3dsParseInputScript(bad[i], &script) == 1);
+
+    Port3dsScriptStep step;
+    memset(&step, 0, sizeof(step));
+    step.args[0] = 1000;
+    float x, y;
+    // Far off the plane flies at the target, near and past it along the same line
+    CHECK(!Port3dsFlightPoint(step, 0.0f, 0.0f, 100.0f, 30.0f, &x, &y) && x == 1000.0f && y == 0.0f);
+    CHECK(!Port3dsFlightPoint(step, 0.0f, 0.0f, 900.0f, 30.0f, &x, &y) && x == 1100.0f && y == 0.0f);
+    CHECK(Port3dsFlightPoint(step, 0.0f, 0.0f, 1050.0f, -30.0f, &x, &y) && x == 1250.0f && y == 0.0f);
+    CHECK(Port3dsFlightPoint(step, 1000.0f, 0.0f, 900.0f, 0.0f, &x, &y));
+
+    Port3dsInputState input;
+    memset(&input, 0, sizeof(input));
+    Port3dsFlightPace(40.0f, 45.0f, &input);
+    CHECK(input.buttons == PORT3DS_BUTTON_A);
+    input.buttons = 0;
+    Port3dsFlightPace(47.0f, 45.0f, &input);
+    CHECK(input.buttons == 0);
+    Port3dsFlightPace(50.0f, 45.0f, &input);
+    CHECK(input.buttons == PORT3DS_BUTTON_X);
 }
 
 // Verify throttle, braking, reversing and passed-target detection for driven steps.
@@ -2225,6 +2315,7 @@ int main()
 {
     CheckCommands();
     CheckName();
+    CheckCue();
     CheckBurn();
     CheckDamage();
     CheckFxCuts();
@@ -2268,8 +2359,10 @@ int main()
     CheckShot();
     CheckGyroLog();
     CheckGyroRateAndLockTest();
+    CheckGyroAim();
     CheckStripCommands();
     CheckAirCommands();
+    CheckFlight();
     CheckDrive();
     CheckChase();
     CheckAim();

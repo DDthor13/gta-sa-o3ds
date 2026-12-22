@@ -12,7 +12,7 @@
 40     top2d 0
 50     warp 2490 -1668 0 13
 2500   locktest 2
-8000   gyrorate 0 60 0     # a deliberate turn to the left releases the lock
+8000   gyrorate 0 30 52    # a deliberate turn to the left releases the lock
 8600   gyrorate 0 0 0
 10000  snap day.dark
 13000  gyrorate -90 0 0    # upwards, onto the sky

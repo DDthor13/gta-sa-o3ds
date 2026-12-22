@@ -3,11 +3,17 @@ project(gtasa-3ds-reusable C CXX ASM)
 
 option(GTASA_3DS_DIAGNOSTICS_SCREEN "Show bottom-screen diagnostics in test builds" ON)
 option(GTASA_3DS_COUNTERS "Report frame cost counters in test builds" ON)
+option(GTASA_3DS_RUN_REPORTS "Write periodic run statistics to the log" ON)
 set(GTASA_3DS_TEST_HARNESS_DEFAULT OFF)
 if(GTASA_3DS_DIAGNOSTICS_SCREEN OR GTASA_3DS_COUNTERS)
   set(GTASA_3DS_TEST_HARNESS_DEFAULT ON)
 endif()
 option(GTASA_3DS_TEST_HARNESS "Enable scripted test harness, A/B switches, and benchmarks" ${GTASA_3DS_TEST_HARNESS_DEFAULT})
+option(GTASA_3DS_LOCAL_3DSX "Also write a 3DSX without the test harness, for local emulator runs only" OFF)
+# The harness, the counters and the screen dump deliver their lines as run reports.
+if(NOT GTASA_3DS_RUN_REPORTS AND (GTASA_3DS_TEST_HARNESS OR GTASA_3DS_COUNTERS OR GTASA_3DS_DIAGNOSTICS_SCREEN))
+  message(FATAL_ERROR "GTASA_3DS_RUN_REPORTS=OFF requires GTASA_3DS_TEST_HARNESS, GTASA_3DS_COUNTERS and GTASA_3DS_DIAGNOSTICS_SCREEN to be OFF")
+endif()
 # Requires GTASA_3DS_COUNTERS to be enabled.
 option(GTASA_3DS_UPDATE_STAGES "Time the game update per subsystem in test builds" ON)
 # Requires GTASA_3DS_UPDATE_STAGES to be enabled.
@@ -79,6 +85,9 @@ add_library(gtasa_3ds_flags INTERFACE)
 target_compile_definitions(gtasa_3ds_flags INTERFACE PLATFORM_LINUX PLATFORM_3DS NOASM __3DS__)
 if(GTASA_3DS_DIAGNOSTICS_SCREEN)
   target_compile_definitions(gtasa_3ds_flags INTERFACE GTASA_3DS_DIAGNOSTICS_SCREEN=1)
+endif()
+if(GTASA_3DS_RUN_REPORTS)
+  target_compile_definitions(gtasa_3ds_flags INTERFACE GTASA_3DS_RUN_REPORTS=1)
 endif()
 if(GTASA_3DS_TEST_HARNESS)
   target_compile_definitions(gtasa_3ds_flags INTERFACE GTASA_3DS_TEST_HARNESS=1)
@@ -595,8 +604,8 @@ if(GTASA_SMDHTOOL_EXECUTABLE)
   endif()
   add_dependencies(gtasa-3ds-link gtasa_3ds_smdh)
 endif()
-if(GTASA_3DS_TEST_HARNESS)
-  # Emit a 3DSX package only in test-harness builds for local emulator automation.
+if(GTASA_3DS_TEST_HARNESS OR GTASA_3DS_LOCAL_3DSX)
+  # The 3DSX serves local emulator runs; published packages contain only the CIA.
   if(GTASA_SMDHTOOL_EXECUTABLE)
     add_custom_command(TARGET gtasa-3ds-link POST_BUILD
       COMMAND $ENV{DEVKITPRO}/tools/bin/3dsxtool $<TARGET_FILE:gtasa-3ds-link> ${CMAKE_CURRENT_BINARY_DIR}/gtasa-3ds-link.3dsx

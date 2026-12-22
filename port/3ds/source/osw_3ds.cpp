@@ -656,6 +656,7 @@ void psFatalErrorMessage(const RwChar *message)
     handlingFatal = true;
 
     PortDiagFailure("fatal error", text, 0);
+    PortDiagFlush();
     fprintf(stderr, "fatal: %s\n", text);
     fflush(stderr);
 
@@ -1061,6 +1062,7 @@ int main(int argc, char **argv)
     PortStartupMark("rsINITIALIZE");
     if (RsEventHandler(rsINITIALIZE, NULL) == rsEVENTERROR) {
         PortDiagFailure("startup initialize", "rsINITIALIZE", 0);
+        PortDiagFlush();
         PortGpuReleaseShutdown();
         PortDiagScreenShutdown();
         return 1;
@@ -1075,6 +1077,7 @@ int main(int argc, char **argv)
         PortDiagFailure("startup initialize", "rsRWINITIALIZE", 0);
         RsEventHandler(rsTERMINATE, NULL);
         PortGpuReleaseShutdown();
+        PortDiagFlush();
         PortDiagScreenShutdown();
         return 1;
     }
@@ -1246,8 +1249,6 @@ int main(int argc, char **argv)
                 PORT_UPDATE(PORT_UPDATE_OTHER_HARNESS, PortTestHarnessTickPlaying());
                 StartupControlUpdate();
                 RsEventHandler(rsIDLE, (void *)TRUE);
-                // Flush pending diagnostic log lines to the background worker every frame.
-                PortDiagPoll();
                 // Record the player world coordinates for frame performance counters.
                 if (FindPlayerPed()) {
                     CVector place = FindPlayerCoors();
@@ -1255,6 +1256,8 @@ int main(int argc, char **argv)
                 }
                 break;
             }
+            // Hand pending log lines to the background worker every frame.
+            PortDiagPoll();
             // Attribute lower-screen diagnostic redraw time to the diagnostics counter.
             unsigned long long diagnostics = PortCountersNow();
             PortDiagScreenFrame(frameStartNs);

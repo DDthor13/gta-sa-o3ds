@@ -11,6 +11,8 @@ enum
     PORT3DS_SCRIPT_LABEL = 16,
     // Maximum script display name length including terminating NUL byte.
     PORT3DS_SCRIPT_NAME_MAX = 8,
+    // Longest instruction text of a cue, which its six arguments hold packed.
+    PORT3DS_SCRIPT_CUE_TEXT = 24,
     // Distance threshold in metres considered arrived at a steering target.
     PORT3DS_SCRIPT_ARRIVED = 6,
 };
@@ -29,6 +31,7 @@ enum Port3dsScriptCommand
     // tank X Y H SPEED: spawn Rhino tank with fixed forward speed.
     PORT3DS_SCRIPT_TANK,
     // wanted LEVEL [MAX]: set and hold minimum wanted level (0..6), capped at MAX (6 by default).
+    // wanted clean: clear the wanted level and allow none until the next wanted step.
     PORT3DS_SCRIPT_WANTED,
     // helis COUNT: spawn pursuing police helicopters (1..4).
     PORT3DS_SCRIPT_HELIS,
@@ -293,6 +296,26 @@ enum Port3dsScriptCommand
     // - the lock button is held, and a missile is fired at a locked plane ahead within RANGE metres
     // - throttle and nozzles stay with the step's own input, and 0 ends it
     PORT3DS_SCRIPT_AIM_JET,
+    // cue WORD [TEXT...] / cue -: show a person holding the console what to do, or stop showing it:
+    // - WORD is drawn large on the top screen until the next cue, TEXT small below it
+    // - beside it the whole seconds count down to the next cue step, else to the script's last step
+    // - the last second changes the colours
+    // - WORD follows the rules of name and becomes the script name too
+    // - TEXT is up to 24 letters, digits, spaces and ",.-"
+    // - hud 0 leaves a cue on screen
+    PORT3DS_SCRIPT_CUE,
+    // gyroaim 0|1: switch gyro aiming off or on for this run, leaving the stored setting alone:
+    // - from then on logs the player's vehicle, its gun and the camera twice a second
+    PORT3DS_SCRIPT_GYRO_AIM,
+    // airstart X Y Z H SPEED: move the player's plane to a point in the air:
+    // - level, facing H and moving ahead at SPEED metres per second
+    PORT3DS_SCRIPT_AIR_START,
+    // fly X Y Z SPEED / fly -: fly the player's plane to a point by pad input, or stop doing so:
+    // - Circle Pad steers, A and X keep it near SPEED metres per second
+    // - passing the point moves the clock to the next step's time, which is the time limit
+    // - it lasts over later steps, past the point on the same line at height Z
+    // - a line each second logs place, height and speed
+    PORT3DS_SCRIPT_FLY,
 };
 
 // Cue types of the beat window that name a stick direction:
@@ -383,6 +406,7 @@ struct Port3dsScriptStep
     // carfires: COUNT
     // gyrorate: X, Y, Z
     // locktest: lock release setting, or -1 to clear
+    // gyroaim: on
     // loadsave: SLOT
     // camfrom: X, Y, Z
     // camlook: X, Y, Z, player
@@ -401,6 +425,9 @@ struct Port3dsScriptStep
     // missionkey: key code
     // mvar and await: local, index or byte offset, VALUE, value given
     // aimjet: RANGE
+    // cue: TEXT packed four characters to an argument, WORD as label
+    // airstart: X, Y, Z, H, SPEED
+    // fly: X, Y, Z, SPEED, started
     int args[6];
     char label[PORT3DS_SCRIPT_LABEL];
 };
@@ -421,6 +448,10 @@ const char *Port3dsScriptVertexPathName(int part);
 const char *Port3dsScriptVfxName(int effect);
 // Advance script step on time expiry or target arrival, returning at most current + 1.
 int Port3dsInputScriptStep(const Port3dsInputScript &script, int current, unsigned elapsed, bool arrived = false);
+// Copy a cue step's text, PORT3DS_SCRIPT_CUE_TEXT characters at most and a terminator.
+void Port3dsScriptCueText(const Port3dsScriptStep &step, char *text);
+// Return the time of the next cue step after a step, or of the last step when none follows.
+unsigned Port3dsInputScriptCueEnd(const Port3dsInputScript &script, int step);
 // Return the pad input a step holds, which for a wait is the input of the step before it.
 Port3dsInputState Port3dsInputScriptHeld(const Port3dsInputScript &script, int step);
 // Return true when position is within PORT3DS_SCRIPT_ARRIVED metres of the steering target.
@@ -607,6 +638,13 @@ struct Port3dsFlightAim
 const float PORT3DS_FLIGHT_BANK_MAX = 65.0f;
 // Bank toward a point and pull the nose onto it by Circle Pad.
 void Port3dsFlightSteer(const Port3dsFlightAim &aim, Port3dsInputState *input);
+// Metres short of the target from which the plane aims that far ahead along its line.
+const float PORT3DS_FLIGHT_LEAD = 200.0f;
+// Find the point to fly at on the way to a fly step's target, returning true past the target.
+bool Port3dsFlightPoint(const Port3dsScriptStep &step, float startX, float startY, float x, float y, float *pointX,
+                        float *pointY);
+// Hold a plane near its wanted speed by throttle and brake.
+void Port3dsFlightPace(float speed, float wanted, Port3dsInputState *input);
 
 // Offset in metres of a camtrack camera from a subject with this heading in degrees.
 void Port3dsCameraTrackOffset(const Port3dsScriptStep &step, float heading, float *x, float *y, float *z);

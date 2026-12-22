@@ -1,7 +1,8 @@
 #ifndef GTASA_3DS_GYRO_H
 #define GTASA_3DS_GYRO_H
 
-// Gyroscope aiming driver, gravity-projected yaw filtering, and sensor power lifecycle for New 3DS.
+// Gyroscope aiming driver and sensor power lifecycle for New 3DS.
+// - the aim follows how far the top screen has turned from its pose when aiming began
 
 enum {
     PORT_GYRO_OFF = 0,
@@ -98,15 +99,34 @@ struct PortGyroCalibration {
     float total[3];
 };
 
+// Who used the motion of a frame; a change of reader begins a new aim.
+enum {
+    PORT_GYRO_READER_NONE = 0,
+    PORT_GYRO_READER_LOCK = 1,
+    PORT_GYRO_READER_AIM = 2
+};
+
+// Turn of the console since the centre pose, which is the one aiming began at.
+struct PortGyroAnchor {
+    // Quaternion from the present axes of the console to those of the centre pose: x, y, z, w.
+    float turn[4];
+    // Where the top screen points, left and up from where it pointed at the centre pose.
+    float yawRad;
+    float pitchRad;
+    float seconds;
+    // Consecutive half-second blocks at rest.
+    int restBlocks;
+};
+
 struct PortGyroState {
     bool hardwareEnabled;
     bool accelEnabled;
     bool suspended;
-    bool upValid;
     // An aim camera or turret used the motion of the previous frame.
     bool consumed;
     // A weapon lock-on asked about the motion of the previous frame.
     bool lockHeld;
+    int reader;
     int settleFrames;
     int biasSource;
     // Still blocks behind the bias; as many contrary ones are needed to replace it.
@@ -116,9 +136,7 @@ struct PortGyroState {
     float biasZ;
     PortGyroStillness still;
     PortGyroCalibration calibration;
-    float upX;
-    float upY;
-    float upZ;
+    PortGyroAnchor anchor;
     float pendingYawRad;
     float pendingPitchRad;
     // Turn made during a lock-on, fading over half a second.
@@ -155,7 +173,7 @@ inline int PortGyroSanitizeLockBreak(int level)
 // Validate the raw-to-dps calibration coefficient and fall back when out of range.
 float PortGyroSanitizeCoeff(float coeff);
 
-// Reset gyroscope filter, gravity reference, bias, pending deltas, and hardware tracking state.
+// Reset gyroscope filter, centre pose, bias, pending deltas, and hardware tracking state.
 void PortGyroStateReset(PortGyroState *state);
 
 // Advance the reader to a ring position and return how many entries before it are new.
@@ -163,7 +181,8 @@ void PortGyroStateReset(PortGyroState *state);
 // - measures the sample period over each full lap
 int PortGyroRingAdvance(PortGyroRingReader *reader, const PortGyroRingHeader &header);
 
-// Integrate one frame of 3DS hardware gyro samples into world-yaw and pitch radians.
+// Integrate one frame of 3DS hardware gyro samples into yaw and pitch radians.
+// - the sums since aiming began are the screen's turn from the centre pose, along that pose's axes
 bool PortGyroStep(PortGyroState *state, const PortGyroConfig &cfg, const PortGyroSamples &samples, int hwAccelX,
                   int hwAccelY, int hwAccelZ, float *outYawRad, float *outPitchRad);
 

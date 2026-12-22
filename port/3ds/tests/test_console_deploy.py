@@ -471,6 +471,16 @@ class FakeHandler(http.server.BaseHTTPRequestHandler):
         self.reply(201)
 
 
+class FakeServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
+    daemon_threads = True
+
+    def handle_error(self, request, client_address):
+        # A client that left is part of many tests, and its handler can outlive the test:
+        # - the default report would land in the output another test is capturing
+        if not isinstance(sys.exc_info()[1], ConnectionError):
+            super().handle_error(request, client_address)
+
+
 class FakeConsole:
     def __init__(self, pin=None):
         self.lock = threading.Lock()
@@ -548,9 +558,7 @@ class FakeConsole:
         self.on_return = None
         self.cuts = 0
         self.install_fault_deletes = False
-        self.server = socketserver.ThreadingMixIn
-        self.server = type("Server", (socketserver.ThreadingMixIn, http.server.HTTPServer), {"daemon_threads": True})(
-            ("127.0.0.1", 0), FakeHandler)
+        self.server = FakeServer(("127.0.0.1", 0), FakeHandler)
         self.server.state = self
         self.thread = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
         self.thread.start()
@@ -802,6 +810,22 @@ class DeployCase(unittest.TestCase):
         listed.start()
         self.addCleanup(listed.stop)
 
+    def drop_download(self, path):
+        # Read a file with a client that resets the connection, and wait for the handler's end
+        ended = threading.Event()
+        close = self.console.server.shutdown_request
+
+        def closed(request):
+            close(request)
+            ended.set()
+
+        with mock.patch.object(self.console.server, "shutdown_request", closed):
+            with socket.create_connection(self.console.server.server_address) as client:
+                client.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+                client.sendall(f"GET {path} HTTP/1.1\r\nHost: console\r\n\r\n".encode())
+                client.recv(1)
+            self.assertTrue(ended.wait(30))
+
     def rate_uploads(self, *rates):
         # Measure each upload at the rate given for it, in bytes a second
         # - so the machine's own speed decides nothing
@@ -844,6 +868,21 @@ class DeployCase(unittest.TestCase):
 
     def mirrored(self, game):
         return {path: bytes(data) for path, data in self.console.files.items() if "/." not in path} == self.remote_of(game)
+
+
+class FakeServerTests(DeployCase):
+    def test_a_client_that_left_prints_nothing(self):
+        self.console.files["/3ds/gtasa/big.bin"] = bytearray(8 * 1024 * 1024)
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.drop_download("/3ds/gtasa/big.bin")
+        self.assertEqual(err.getvalue(), "")
+
+    def test_a_fault_in_the_server_is_still_shown(self):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), mock.patch.object(FakeHandler, "do_GET", side_effect=KeyError("x")):
+            self.drop_download("/3ds/gtasa/big.bin")
+        self.assertIn("KeyError", err.getvalue())
 
 
 class ConfigTests(DeployCase):
@@ -3978,6 +4017,8 @@ class ScriptTests(DeployCase):
             "one field": b"0 -\n10\n",
             "seven fields": b"0 A 1 2 3 4 5\n",
             "zero byte": b"0 -\n\x00 20 A\n",
+            "cue word": b"0 cue eightlet turn left\n",
+            "cue text": b"0 cue hold " + b"a" * 25 + b"\n",
         }
         for name, data in cases.items():
             with self.assertRaises(console_deploy.ConfigError, msg=name):
@@ -3997,6 +4038,7 @@ class ScriptTests(DeployCase):
             "drive fields": b"0 drive 2048 1625 12 out.end leg\n",
             "campath fields": b"0 campath 2050 1352 45 8000 ease\n",
             "camorbit fields": b"0 camorbit 9 3 16000 60000 90\n",
+            "cue text": b"0 cue press a b c d e f g h i j k l # note\n",
             "comments and blanks": b"# only\n\n   \t\n0 -  # note\r\n",
             "no final newline": b"0 -",
             "empty": b"",
