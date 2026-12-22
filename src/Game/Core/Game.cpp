@@ -584,15 +584,21 @@ void CGame::Process()
 
     g_LoadMonitor.BeginFrame();
 
-    PORT_POPULATION_MARK(PORT_POPULATION_LOAD);
-    millisecondTimer = CTimer::GetCurrentTimeInMilleseconds();
 #ifdef PLATFORM_3DS
+    PORT_POPULATION_MARK(PORT_POPULATION_LOAD);
     PORT_UPDATE(PORT_UPDATE_OTHER_RADAR, CRadar::PortUpdateRadarTileStreaming());
-#endif
     PORT_POPULATION_MARK(PORT_POPULATION_STREAM);
     PORT_UPDATE(PORT_UPDATE_STREAM, CStreaming::Update());
-    millisecondTimer = CTimer::GetCurrentTimeInMilleseconds() - millisecondTimer;
     PORT_POPULATION_MARK(PORT_POPULATION_LOADED);
+    // A PC frame adds no pedestrians or cars after a slow disc read.
+    // Model conversion and the slower processor would reach that limit without any slow read.
+    // Every frame therefore counts as one of a PC that is not busy.
+    millisecondTimer = 0;
+#else
+    millisecondTimer = CTimer::GetCurrentTimeInMilleseconds();
+    CStreaming::Update();
+    millisecondTimer = CTimer::GetCurrentTimeInMilleseconds() - millisecondTimer;
+#endif
 
     PORT_UPDATE_BEGIN(menu, PORT_UPDATE_OTHER_MENU);
     CCutsceneMgr::Update();
@@ -665,9 +671,13 @@ void CGame::Process()
         if (millisecondTimer < GAME_STREAMING_BUSY_TIME)
         {
             PORT_POPULATION_MARK(PORT_POPULATION_PEDS);
-            millisecondTimer = CTimer::GetCurrentTimeInMilleseconds();
+#ifdef PLATFORM_3DS
             PORT_UPDATE(PORT_UPDATE_POPULATION, CPopulation::Update(true));
+#else
+            millisecondTimer = CTimer::GetCurrentTimeInMilleseconds();
+            CPopulation::Update(true);
             millisecondTimer = CTimer::GetCurrentTimeInMilleseconds() - millisecondTimer;
+#endif
             PORT_POPULATION_MARK(PORT_POPULATION_PEDS_DONE);
         }
         else
