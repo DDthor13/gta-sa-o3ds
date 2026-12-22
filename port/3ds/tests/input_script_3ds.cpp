@@ -1653,6 +1653,28 @@ static void CheckCamera()
     CHECK(Near(x, 0.0f) && Near(y, 6.0f));
 }
 
+// Verify the cutscene command's name and its optional interior area.
+static void CheckCutscene()
+{
+    CHECK(Port3dsParseInputScript("0 cutscene SWEET2B\n", &script) == 0);
+    CHECK(script.count == 1 && script.steps[0].command == PORT3DS_SCRIPT_CUTSCENE);
+    CHECK(strcmp(script.steps[0].label, "SWEET2B") == 0 && script.steps[0].args[0] == 0);
+    CHECK(Port3dsParseInputScript("0 CUTSCENE woozie2 1\n", &script) == 0);
+    CHECK(strcmp(script.steps[0].label, "WOOZIE2") == 0 && script.steps[0].args[0] == 1);
+    CHECK(Port3dsParseInputScript("0 cutscene cas_11a 18\n", &script) == 0);
+    CHECK(strcmp(script.steps[0].label, "CAS_11A") == 0 && script.steps[0].args[0] == PORT3DS_CUTSCENE_AREA_MAX);
+    // The cutscenes switch stays a command of its own
+    CHECK(Port3dsParseInputScript("0 cutscenes 1\n100 cutscene EPILOG\n", &script) == 0);
+    CHECK(script.steps[0].command == PORT3DS_SCRIPT_CUTSCENES && script.steps[1].command == PORT3DS_SCRIPT_CUTSCENE);
+    CHECK(Port3dsParseInputScript("0 cutscene\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 cutscene SWEET2BX\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 cutscene SWEET.2\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 cutscene SWEET2B 19\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 cutscene SWEET2B -1\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 cutscene SWEET2B 1 2\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 cutscene SWEET2B ease\n", &script) == 1);
+}
+
 int main()
 {
     CheckCommands();
@@ -1714,6 +1736,7 @@ int main()
     CheckCutscenes();
     CheckLoadSave();
     CheckCamera();
+    CheckCutscene();
     if (failures)
         fprintf(stderr, "%d failure(s)\n", failures);
     return failures ? 1 : 0;

@@ -210,6 +210,12 @@ enum Port3dsScriptCommand
     PORT3DS_SCRIPT_CAM_TRACK,
     PORT3DS_SCRIPT_CAM_ORBIT,
     PORT3DS_SCRIPT_CAM_OFF,
+    // cutscene NAME [AREA]: load and play the cutscene NAME the way a mission script does:
+    // - AREA is the interior area its mission makes visible first, 0 by default
+    // - the screen fades out, the cutscene plays, and play resumes where the player stood
+    // - it turns cutscenes 1 on; cutscenes 0 while it plays skips the rest of it
+    // - a name the cutscene archive does not hold is refused with a log line
+    PORT3DS_SCRIPT_CUTSCENE,
 };
 
 // Camera command lengths are stored in hundredths of a metre.
@@ -228,6 +234,13 @@ enum
 enum
 {
     PORT3DS_SAVE_SLOTS = 8,
+};
+
+// Limits of the cutscene command: its name's storage and the last interior area.
+enum
+{
+    PORT3DS_CUTSCENE_NAME = 8,
+    PORT3DS_CUTSCENE_AREA_MAX = 18,
 };
 
 // Subcommands accepted by the firetest script command.
@@ -275,6 +288,7 @@ struct Port3dsScriptStep
     // camtrack: RIGHT, FRONT, UP, MS
     // camorbit: RADIUS, HEIGHT, PERIOD, MS, START
     // camoff: ease
+    // cutscene: AREA
     int args[5];
     char label[PORT3DS_SCRIPT_LABEL];
 };
