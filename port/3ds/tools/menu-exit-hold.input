@@ -1,9 +1,10 @@
-# Test input script: a button held while the pause menu closes stays out of play.
-# Use: emulator-run.py --until-control --hold 120 --hold-until "clean exit"
+# Test input script: a button acts only on the side of the pause menu its press began on.
+# Use: emulator-run.py --until-control --hold 160 --hold-until "clean exit"
 #      --capture-on 'test input: snap: \S+ ' --input-script FILE
 # locktest hands over a pistol and is cleared before it holds the aim button.
-# Log: the "test input: weapon" line of each snap shows the ammunition and the menu state.
-# Only the two snaps named fire may show less ammunition than the snap before them.
+# Log: the "test input: weapon" line of each snap shows the weapon, ammunition and menu state.
+# A step line shows the pad as the step before it left it, 255 for an acting button.
+# There x is sprint or accelerate, r1 is aim or handbrake, and ci is fire.
 0      name menuout
 10     time 12:00
 20     weather 1
@@ -15,23 +16,59 @@
 4500   snap gun
 5500   START            # open the pause menu
 5650   -
-8000   snap menu
-8500   B                # resume, B still down as play returns
-8800   -
-10800  snap resume.b
-12000  B                # the same press in play does fire
-12300  -
-13800  snap fire.b
-15000  START
-15150  -
-17500  START            # resume with Start
-17650  -
-18150  B                # first pressed after the menu closed
-18450  -
-20000  snap fire.start
-21000  START
-21150  -
-23500  A                # the Resume row
-23800  -
-25800  snap resume.a
-26800  quit
+8000   B                # resume, B still down as play returns
+8300   -
+9500   snap resume.b    # no shot
+10500  B                # the same press in play does fire
+10800  -
+12000  snap fire.b
+13000  START
+13150  -
+15500  START            # resume with Start
+15650  -
+16150  B                # first pressed after the menu closed
+16450  -
+17700  snap fire.start
+18700  START
+18850  -
+21200  A                # the Resume row
+21500  -
+23000  snap resume.a
+24000  B                # fire, then open the menu with B still down
+24300  B+START
+24450  B
+27000  -
+27500  snap open.b      # the menu is open
+28500  START
+28650  -
+30000  A                # the same with A, which the Resume row takes on release
+30300  A+START
+30450  A
+33000  -
+33500  snap open.a      # the menu is open
+34500  START
+34650  -
+36000  R                # aim, held through a whole pause
+37000  R+START
+37150  R
+39500  R+START          # r1=0: held, but nothing in the menu
+39650  R
+41000  -                # r1=255: aiming goes on without a new press
+47000  snap aim
+48000  ZR               # one press changes the weapon once
+48500  ZR+START
+48650  ZR
+51000  ZR+START
+51150  ZR
+52500  -
+53000  snap next.gun
+54000  vehicle sultan 2490,-1668 90
+54100  -
+55000  A                # accelerate, held through a whole pause
+56000  A+START
+56150  A
+58500  A+START          # x=0: held, but nothing in the menu
+58650  A
+60000  -                # x=255: accelerating goes on without a new press
+60500  snap drive
+61500  quit
