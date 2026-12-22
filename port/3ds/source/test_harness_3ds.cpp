@@ -100,6 +100,11 @@ bool testNewGame;
 bool repeatableStart;
 bool testSkip;
 bool testSkipPress;
+// Set by a script that keeps cutscenes and scripted scenes playing.
+bool testCutscenesKept;
+// Name and last timer value of the kept cutscene now playing.
+char testCutsceneKeptName[CUTSCENE_NAME_LENGTH + 1];
+uint32 testCutsceneKeptTime;
 bool testCutsceneLogged;
 bool testControlLogged;
 int testControlFrames;
@@ -310,10 +315,27 @@ void TestSkipUpdate()
         PortDiagEvent("test switch: skipped cutscene", CCutsceneMgr::GetCutsceneName());
         testCutsceneLogged = true;
     }
+    // A kept cutscene is logged at its start and again, with its length, at its end.
+    if (cutscene && testCutscenesKept && !testCutsceneKeptName[0]) {
+        snprintf(testCutsceneKeptName, sizeof(testCutsceneKeptName), "%.*s", CUTSCENE_NAME_LENGTH,
+                 CCutsceneMgr::GetCutsceneName());
+        PortDiagEvent("test switch: kept cutscene", testCutsceneKeptName);
+    }
+    if (cutscene) {
+        testCutsceneKeptTime = CCutsceneMgr::GetCutsceneTimeInMilleseconds();
+    } else if (testCutsceneKeptName[0]) {
+        char detail[48];
+        snprintf(detail, sizeof(detail), "%s after %u ms%s", testCutsceneKeptName, (unsigned)testCutsceneKeptTime,
+                 CCutsceneMgr::WasCutsceneSkipped() ? " skipped" : "");
+        PortDiagEvent("test switch: cutscene over", detail);
+        testCutsceneKeptName[0] = '\0';
+    }
 
     CRunningScript *scripted = PortScriptedCutsceneScript();
     if (testScript && (scripted != testScript || testScript->EndOfScriptedCutscenePC != testScriptEnd)) {
-        PortDiagEvent("test switch: skipped scripted cutscene in", testScript->ScriptName);
+        PortDiagEvent(testCutscenesKept ? "test switch: scripted cutscene over in"
+                                        : "test switch: skipped scripted cutscene in",
+                      testScript->ScriptName);
         testScript = NULL;
     }
     if (scripted && !testScript) {
@@ -325,7 +347,7 @@ void TestSkipUpdate()
     bool skippable = cutscene || scripted ||
                      (!testControlLogged && !CTheScripts::bMiniGameInProgress && TheCamera.m_WideScreenOn && disabled);
     // A press needs a release first
-    testSkipPress = skippable && !testSkipPress;
+    testSkipPress = skippable && !testCutscenesKept && !testSkipPress;
 
     // The script starts behind a dark screen
     bool control = !skippable && !CCutsceneMgr::IsCutsceneProcessing() && !disabled &&
@@ -3193,6 +3215,10 @@ void TestInputCommandUpdate()
                 testHelis[i] = NULL;
             }
             PortRequestExit("Script");
+            break;
+        case PORT3DS_SCRIPT_CUTSCENES:
+            testCutscenesKept = step.args[0] != 0;
+            PortDiagEvent("test input: cutscenes", testCutscenesKept ? "kept" : "skipped");
             break;
         default:
             break;

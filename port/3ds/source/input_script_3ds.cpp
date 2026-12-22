@@ -127,6 +127,7 @@ const CommandName commandNames[] = {
     {"flameshare", PORT3DS_SCRIPT_FLAME_SHARE}, {"carfires", PORT3DS_SCRIPT_CAR_FIRES},
     {"gyrorate", PORT3DS_SCRIPT_GYRO_RATE}, {"locktest", PORT3DS_SCRIPT_LOCK_TEST},
     {"maproads", PORT3DS_SCRIPT_MAP_ROADS}, {"mapupscale", PORT3DS_SCRIPT_MAP_UPSCALE},
+    {"cutscenes", PORT3DS_SCRIPT_CUTSCENES},
 };
 
 struct ButtonName
@@ -724,6 +725,10 @@ bool ParseCommand(int command, char **fields, int count, Port3dsScriptStep *step
         if (strcasecmp(fields[0], "clear") == 0)
             value[0] = -1;
         else if (!ParseNumber(fields[0], PORT_GYRO_LOCK_BREAK_OFF, PORT_GYRO_LOCK_BREAK_LARGE, &value[0]))
+            return false;
+        break;
+    case PORT3DS_SCRIPT_CUTSCENES:
+        if (count != 1 || !ParseNumber(fields[0], 0, 1, &value[0]))
             return false;
         break;
     }

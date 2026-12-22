@@ -1527,6 +1527,19 @@ static void CheckMission()
     CHECK(Port3dsParseInputScript("0 place 4001 -1181 0 1031\n", &script) == 1);
 }
 
+// Verify the switch that keeps cutscenes playing.
+static void CheckCutscenes()
+{
+    CHECK(Port3dsParseInputScript("0 cutscenes 1\n10 CUTSCENES 0\n", &script) == 0);
+    CHECK(script.count == 2);
+    CHECK(script.steps[0].command == PORT3DS_SCRIPT_CUTSCENES && script.steps[0].args[0] == 1);
+    CHECK(script.steps[1].command == PORT3DS_SCRIPT_CUTSCENES && script.steps[1].args[0] == 0);
+    CHECK(Port3dsParseInputScript("0 cutscenes\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 cutscenes 2\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 cutscenes keep\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 cutscenes 1 1\n", &script) == 1);
+}
+
 int main()
 {
     CheckCommands();
@@ -1585,6 +1598,7 @@ int main()
     CheckErrors();
     CheckEmpty();
     CheckTiming();
+    CheckCutscenes();
     if (failures)
         fprintf(stderr, "%d failure(s)\n", failures);
     return failures ? 1 : 0;

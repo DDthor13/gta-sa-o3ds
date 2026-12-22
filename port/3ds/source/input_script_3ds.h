@@ -187,6 +187,8 @@ enum Port3dsScriptCommand
     PORT3DS_SCRIPT_MAP_ROADS,
     // mapupscale 0|1: toggle 2x upscaled map tiles and reload the resident tiles.
     PORT3DS_SCRIPT_MAP_UPSCALE,
+    // cutscenes 0|1: keep cutscenes and scripted scenes playing, or skip them as a run does at first.
+    PORT3DS_SCRIPT_CUTSCENES,
 };
 
 // Cars that the carfires command can hold.
