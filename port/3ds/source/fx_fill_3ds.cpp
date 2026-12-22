@@ -49,6 +49,12 @@ float fxFlameFarDrawn;
 unsigned fxFlameFrameSeen;
 unsigned fxFlameFrameSkipped;
 
+// Part of the frame budget kept for the player's spray while it is used.
+const float FX_SPRAY_SHARE = 0.10f;
+// Room that normal particles leave for the spray share, and its fill this frame.
+float fxSprayReserve;
+float fxSprayDrawn;
+
 // Normalized [0, 1] screen bounding box of visible heat-haze mask quads.
 unsigned fxHeatHazeCount = 0;
 float fxHeatHazeMinX = 1.0f;
@@ -95,12 +101,24 @@ float FlameReserve()
     return wanted < share ? wanted : share;
 }
 
+float SprayShareScreens()
+{
+    return EffectiveBudgetScreens() * FX_SPRAY_SHARE;
+}
+
+// Part of the spray reserve that the share has not drawn yet this frame.
+float SprayReserveLeft()
+{
+    return fxSprayReserve > fxSprayDrawn ? fxSprayReserve - fxSprayDrawn : 0.0f;
+}
+
 // True when smoke and other normal particles reached the flame reserve.
 bool NormalShareSpent(bool large)
 {
     float budget = EffectiveBudgetScreens();
     float limit = budget * FX_FLAME_CEILING - FlameReserve();
-    return budget > 0.0f && fxNormalDrawn >= (large ? limit * FX_LARGE_NORMAL_SHARE : limit);
+    float drawn = fxNormalDrawn + fxSprayDrawn + SprayReserveLeft();
+    return budget > 0.0f && drawn >= (large ? limit * FX_LARGE_NORMAL_SHARE : limit);
 }
 
 // Linear size that fits a flame demand into its room.
@@ -110,7 +128,7 @@ float FlameFitFor(float wanted, float room)
     return fit < FX_FLAME_MIN_FIT ? FX_FLAME_MIN_FIT : fit;
 }
 
-void ForgetFlameDemand()
+void ForgetDemand()
 {
     for (int i = 0; i < 2; i++) {
         fxFlameWanted[i] = 0.0f;
@@ -120,6 +138,7 @@ void ForgetFlameDemand()
     fxFlameFarRoom = 0.0f;
     fxFlameFrameSeen = 0;
     fxFlameFrameSkipped = 0;
+    fxSprayReserve = 0.0f;
 }
 
 // Predict the next frame's flame demand from the frame just drawn.
@@ -154,7 +173,7 @@ void UpdateFlameDemand()
     fxFlameFrameSkipped = 0;
 }
 
-// Partition total frame fill budget across normal, flame, player-flame, and heat-haze tiers.
+// Partition total frame fill budget across normal, flame, player-flame, spray, and heat-haze tiers.
 float EffectiveBudgetCeiling(int priority)
 {
     if (priority == PORT_FX_FILL_HEATHAZE)
@@ -162,9 +181,9 @@ float EffectiveBudgetCeiling(int priority)
     float budget = EffectiveBudgetScreens();
     if (budget <= 0.0f)
         return 0.0f;
-    if (priority >= PORT_FX_FILL_PLAYER_FLAME)
+    if (priority == PORT_FX_FILL_PLAYER_FLAME)
         return budget;
-    if (priority == PORT_FX_FILL_FLAME)
+    if (priority == PORT_FX_FILL_FLAME || priority == PORT_FX_FILL_SPRAY)
         return budget * FX_FLAME_CEILING;
     return budget * 0.78f;
 }
@@ -177,11 +196,20 @@ float EffectiveTakeCeiling(int priority, float screens)
     float budget = EffectiveBudgetScreens();
     if (budget <= 0.0f)
         return 0.0f;
-    if (priority >= PORT_FX_FILL_PLAYER_FLAME)
+    if (priority == PORT_FX_FILL_PLAYER_FLAME)
         return budget;
-    if (priority == PORT_FX_FILL_FLAME)
+    if (priority == PORT_FX_FILL_FLAME || priority == PORT_FX_FILL_SPRAY)
         return budget * FX_FLAME_CEILING;
     return screens < FX_NORMAL_SMALL_THRESHOLD ? budget * 0.78f : budget * 0.50f;
+}
+
+// True when the normal tier leaves out a quad of this size.
+bool NormalRefuses(float screens)
+{
+    float cap = EffectiveCapFraction();
+    float ceiling = EffectiveTakeCeiling(PORT_FX_FILL_NORMAL, screens);
+    return (cap > 0.0f && screens > cap) || (ceiling > 0.0f && fxFrameDrawn + SprayReserveLeft() >= ceiling) ||
+           NormalShareSpent(screens >= FX_NORMAL_SMALL_THRESHOLD);
 }
 
 // Immediate-mode draw class accounting windows, stack, and toggle mask.
@@ -537,19 +565,19 @@ void PortFxFillSetCap(int percent)
 void PortFxFillSetBudget(int tenths)
 {
     fxBudget = tenths < 0 ? 0 : tenths;
-    ForgetFlameDemand();
+    ForgetDemand();
 }
 
 void PortFxFillSetFlameShare(int percent)
 {
     fxFlameFixedShare = percent < 0 ? -1.0f : percent * 0.01f;
-    ForgetFlameDemand();
+    ForgetDemand();
 }
 
 void PortFxFillSetStereoActive(bool active)
 {
     if (fxStereoActive != active)
-        ForgetFlameDemand();
+        ForgetDemand();
     fxStereoActive = active;
 }
 
@@ -561,16 +589,19 @@ void PortFxFillBeginFrame()
     for (int i = 0; i < 2; i++)
         fxClassTotals[i].frames++;
     UpdateFlameDemand();
+    // The smoke leaves the whole share free while the spray draws from it.
+    fxSprayReserve = fxSprayDrawn > 0.0f ? SprayShareScreens() : 0.0f;
     fxFrameDrawn = 0.0f;
     fxNormalDrawn = 0.0f;
     fxFlameFarDrawn = 0.0f;
+    fxSprayDrawn = 0.0f;
     fxHeatHazeDrawn = 0.0f;
 }
 
 void PortFxFlameSetContext(bool indoors, float playerX, float playerY, float playerZ)
 {
     if (fxIndoors != indoors)
-        ForgetFlameDemand();
+        ForgetDemand();
     fxIndoors = indoors;
     fxPlayerX = playerX;
     fxPlayerY = playerY;
@@ -595,6 +626,11 @@ float PortFxFlameFit(float nearness)
     return fxFlameFit[0] + (fxFlameFit[1] - fxFlameFit[0]) * nearness;
 }
 
+int PortFxSprayTier(float screens)
+{
+    return SprayShareScreens() > 0.0f && NormalRefuses(screens) ? PORT_FX_FILL_SPRAY : PORT_FX_FILL_NORMAL;
+}
+
 bool PortFxFillExhausted(int priority)
 {
     float ceiling = EffectiveBudgetCeiling(priority);
@@ -602,7 +638,8 @@ bool PortFxFillExhausted(int priority)
         return ceiling > 0.0f && fxHeatHazeDrawn >= ceiling;
     if (priority == PORT_FX_FILL_NORMAL && NormalShareSpent(false))
         return true;
-    return ceiling > 0.0f && fxFrameDrawn >= ceiling;
+    float reserve = priority == PORT_FX_FILL_NORMAL ? SprayReserveLeft() : 0.0f;
+    return ceiling > 0.0f && fxFrameDrawn + reserve >= ceiling;
 }
 
 bool PortFxFillTake(float screens, bool applyCap, int priority, bool flameClamped, float flameNearness)
@@ -611,8 +648,14 @@ bool PortFxFillTake(float screens, bool applyCap, int priority, bool flameClampe
     float capFraction = EffectiveCapFraction();
     float ceiling = EffectiveTakeCeiling(priority, screens);
     float currentDrawn = (priority == PORT_FX_FILL_HEATHAZE) ? fxHeatHazeDrawn : fxFrameDrawn;
+    if (priority == PORT_FX_FILL_NORMAL)
+        currentDrawn += SprayReserveLeft();
     bool exhausted = ceiling > 0.0f && currentDrawn >= ceiling;
     if (priority == PORT_FX_FILL_NORMAL && NormalShareSpent(screens >= FX_NORMAL_SMALL_THRESHOLD))
+        exhausted = true;
+    // The spray share draws each quad that fits in what is left of it.
+    // The newest quads come first, and they are the small ones.
+    if (priority == PORT_FX_FILL_SPRAY && fxSprayDrawn + screens > SprayShareScreens())
         exhausted = true;
     // Far flames past their room are left out, which keeps the room of near ones.
     if (priority == PORT_FX_FILL_FLAME && flameNearness < 0.5f && ceiling > 0.0f && fxFlameWanted[0] > 0.0f &&
@@ -641,6 +684,13 @@ bool PortFxFillTake(float screens, bool applyCap, int priority, bool flameClampe
                     totals.flameClamped++;
             }
         }
+        if (priority == PORT_FX_FILL_SPRAY) {
+            totals.sprayParticles++;
+            if (drawn) {
+                totals.sprayDrawnParticles++;
+                totals.sprayDrawnScreens += screens;
+            }
+        }
     }
     if (drawn) {
         if (priority == PORT_FX_FILL_HEATHAZE)
@@ -649,6 +699,8 @@ bool PortFxFillTake(float screens, bool applyCap, int priority, bool flameClampe
             fxFrameDrawn += screens;
         if (priority == PORT_FX_FILL_NORMAL)
             fxNormalDrawn += screens;
+        if (priority == PORT_FX_FILL_SPRAY)
+            fxSprayDrawn += screens;
     }
     if (priority == PORT_FX_FILL_FLAME) {
         float fit = PortFxFlameFit(flameNearness);

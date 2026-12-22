@@ -373,6 +373,7 @@ FxEmitterBP_c::FxEmitterBP_c()
     m_canCoarseCull = false;
     m_isSelfLit = false;
     m_isFlamePriority = false;
+    m_isSprayPriority = false;
 #endif
 }
 
@@ -549,7 +550,9 @@ void FxEmitterBP_c::Render(RwCamera *camPtr, uint32 txdHashKey, float brightness
 
 #ifdef PLATFORM_3DS
     // Skip emitter setup and particle traversal once its priority tier is exhausted.
-    const int emitterPriority = m_isFlamePriority ? PORT_FX_FILL_PLAYER_FLAME : PORT_FX_FILL_NORMAL;
+    const int emitterPriority = m_isFlamePriority   ? PORT_FX_FILL_PLAYER_FLAME
+                                : m_isSprayPriority ? PORT_FX_FILL_SPRAY
+                                                    : PORT_FX_FILL_NORMAL;
     if (PortFxFillExhausted(emitterPriority))
     {
         if (m_isFlamePriority)
@@ -867,7 +870,9 @@ void FxEmitterBP_c::Render(RwCamera *camPtr, uint32 txdHashKey, float brightness
         }
         else
         {
-            fillTaken = PortFxFillTake(screens, true, PORT_FX_FILL_NORMAL);
+            // The spray share draws quads of the player's spray that the smoke tier leaves out.
+            const int tier = m_isSprayPriority ? PortFxSprayTier(screens) : PORT_FX_FILL_NORMAL;
+            fillTaken = PortFxFillTake(screens, tier == PORT_FX_FILL_NORMAL, tier);
         }
 
         if (!fillTaken)

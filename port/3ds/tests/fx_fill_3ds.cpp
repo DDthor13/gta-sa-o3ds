@@ -709,6 +709,125 @@ static void CheckFlameContext()
     PortFxFlameSetContext(false, 0.0f, 0.0f, 0.0f);
 }
 
+// Draw one frame in the game's order: smoke, then flames, then the spray.
+// The smoke comes as large quads, then as small ones that fill the tier.
+static void DrawSmokeFlamesSpray(int smokeQuads, int flameQuads, float sprayQuad, int sprayQuads, float *smoke,
+                                 float *flames, float *spray, float *sprayShare)
+{
+    PortFxFillBeginFrame();
+    *smoke = *flames = *spray = *sprayShare = 0.0f;
+    for (int i = 0; i < smokeQuads && !PortFxFillExhausted(PORT_FX_FILL_NORMAL); i++)
+        if (PortFxFillTake(0.10f, true, PORT_FX_FILL_NORMAL))
+            *smoke += 0.10f;
+    for (int i = 0; i < smokeQuads && !PortFxFillExhausted(PORT_FX_FILL_NORMAL); i++)
+        if (PortFxFillTake(0.05f, true, PORT_FX_FILL_NORMAL))
+            *smoke += 0.05f;
+    for (int i = 0; i < flameQuads; i++) {
+        float quad = 0.05f * PortFxFlameFit() * PortFxFlameFit();
+        if (PortFxFillExhausted(PORT_FX_FILL_FLAME))
+            PortFxFlameLost(PORT_FX_FLAME_BUDGET);
+        else if (PortFxFillTake(quad, false, PORT_FX_FILL_FLAME))
+            *flames += quad;
+    }
+    for (int i = 0; i < sprayQuads && !PortFxFillExhausted(PORT_FX_FILL_SPRAY); i++) {
+        int tier = PortFxSprayTier(sprayQuad);
+        if (!PortFxFillTake(sprayQuad, tier == PORT_FX_FILL_NORMAL, tier))
+            continue;
+        *spray += sprayQuad;
+        if (tier == PORT_FX_FILL_SPRAY)
+            *sprayShare += sprayQuad;
+    }
+}
+
+// Verify the spray share draws spray quads the smoke tier leaves out.
+static void CheckSprayShare()
+{
+    float smoke, flames, spray, fromShare;
+    for (int stereo = 0; stereo < 2; stereo++) {
+        ResetFill();
+        PortFxFillSetCap(25);
+        PortFxFillSetBudget(28);
+        PortFxFillSetStereoActive(stereo != 0);
+        float share = (stereo ? 1.68f : 2.80f) * 0.10f;
+        float ceiling = (stereo ? 1.68f : 2.80f) * 0.88f;
+
+        // Smoke and flames without spray settle as they did before.
+        for (int frame = 0; frame < 12; frame++)
+            DrawSmokeFlamesSpray(60, 40, 0.0f, 0, &smoke, &flames, &spray, &fromShare);
+        float smokeAlone = smoke, flamesAlone = flames;
+        CHECK(smokeAlone > 0.0f && flamesAlone > 0.0f && spray == 0.0f);
+
+        // With the smoke tier full, the first spray quads are drawn below the flame ceiling.
+        DrawSmokeFlamesSpray(60, 40, 0.03f, 50, &smoke, &flames, &spray, &fromShare);
+        CHECK(Near(smoke, smokeAlone) && spray == fromShare);
+        CHECK(fromShare > 0.0f && fromShare <= share + 0.0001f && smoke + flames + spray < ceiling + 0.03f);
+
+        // Within a few frames the smoke pays for the share, the flames keep theirs.
+        for (int frame = 0; frame < 4; frame++)
+            DrawSmokeFlamesSpray(60, 40, 0.03f, 50, &smoke, &flames, &spray, &fromShare);
+        CHECK(fromShare > share - 0.03f && fromShare <= share + 0.0001f);
+        CHECK(smoke < smokeAlone && smoke + spray <= smokeAlone + 0.101f);
+        CHECK(Near(flames, flamesAlone));
+
+        // The smoke gets the share back in the frame after the spraying ends.
+        DrawSmokeFlamesSpray(60, 40, 0.0f, 0, &smoke, &flames, &spray, &fromShare);
+        DrawSmokeFlamesSpray(60, 40, 0.0f, 0, &smoke, &flames, &spray, &fromShare);
+        CHECK(Near(smoke, smokeAlone) && Near(flames, flamesAlone));
+
+        // Smoke held back by the frame ceiling alone pays for the share as well.
+        for (int frame = 0; frame < 80; frame++)
+            DrawSmokeFlamesSpray(60, 0, 0.0f, 0, &smoke, &flames, &spray, &fromShare);
+        float smokeOnly = smoke;
+        for (int frame = 0; frame < 3; frame++)
+            DrawSmokeFlamesSpray(60, 0, 0.03f, 50, &smoke, &flames, &spray, &fromShare);
+        CHECK(fromShare > share - 0.03f && smoke + spray <= smokeOnly + 0.051f);
+        DrawSmokeFlamesSpray(60, 0, 0.0f, 0, &smoke, &flames, &spray, &fromShare);
+        DrawSmokeFlamesSpray(60, 0, 0.0f, 0, &smoke, &flames, &spray, &fromShare);
+        CHECK(Near(smoke, smokeOnly));
+
+        // A quad larger than the whole share is never drawn from it.
+        DrawSmokeFlamesSpray(0, 0, 0.40f, 50, &smoke, &flames, &spray, &fromShare);
+        CHECK(PortFxSprayTier(0.40f) == PORT_FX_FILL_SPRAY && spray == 0.0f);
+
+        // With room in the smoke tier, spray quads are drawn there as before.
+        for (int frame = 0; frame < 80; frame++)
+            DrawSmokeFlamesSpray(0, 0, 0.0f, 0, &smoke, &flames, &spray, &fromShare);
+        DrawSmokeFlamesSpray(0, 0, 0.05f, 10, &smoke, &flames, &spray, &fromShare);
+        CHECK(Near(spray, 0.50f) && fromShare == 0.0f);
+    }
+    PortFxFillSetStereoActive(false);
+
+    // A quad that does not fit leaves the rest of the share to smaller ones.
+    ResetFill();
+    PortFxFillSetCap(25);
+    PortFxFillSetBudget(28);
+    PortFxFillBeginFrame();
+    CHECK(PortFxFillTake(0.20f, false, PORT_FX_FILL_SPRAY));
+    CHECK(!PortFxFillTake(0.10f, false, PORT_FX_FILL_SPRAY));
+    CHECK(PortFxFillTake(0.05f, false, PORT_FX_FILL_SPRAY));
+    CHECK(!PortFxFillExhausted(PORT_FX_FILL_SPRAY));
+
+    // Quads of the spray share are counted apart from flames in the window totals.
+    PortFxFillTotals totals;
+    PortFxFillWindow(&totals);
+    CHECK(totals.sprayParticles == 3 && totals.sprayDrawnParticles == 2);
+    CHECK(Near(totals.sprayDrawnScreens, 0.25f) && totals.flameParticles == 0);
+
+    // The share ends at the ceiling of the flames, below the whole budget.
+    PortFxFillBeginFrame();
+    for (int i = 0; i < 10; i++)
+        PortFxFillTake(0.25f, false, PORT_FX_FILL_PLAYER_FLAME);
+    CHECK(PortFxFillExhausted(PORT_FX_FILL_SPRAY) && !PortFxFillExhausted(PORT_FX_FILL_PLAYER_FLAME));
+    CHECK(!PortFxFillTake(0.03f, false, PORT_FX_FILL_SPRAY));
+
+    // Without a budget there is no share, and the spray stays in the normal tier.
+    ResetFill();
+    PortFxFillSetCap(25);
+    PortFxFillBeginFrame();
+    CHECK(PortFxSprayTier(0.50f) == PORT_FX_FILL_NORMAL);
+    CHECK(!PortFxFillTake(0.50f, true, PORT_FX_FILL_NORMAL));
+}
+
 // Verify flame loss counters accumulate per reason and reset with their window.
 static void CheckFlameLosses()
 {
@@ -747,6 +866,7 @@ int main()
     CheckFlameTotals();
     CheckFlameShare();
     CheckFlameContext();
+    CheckSprayShare();
     CheckFlameLosses();
     if (failures)
         return 1;

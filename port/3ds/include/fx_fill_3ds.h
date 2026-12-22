@@ -18,6 +18,9 @@ struct PortFxFillTotals
     // Flame particles lost per reason, indexed by PortFxFlameLoss.
     unsigned flameLost[6];
     unsigned flameEmitted;
+    unsigned sprayParticles;
+    unsigned sprayDrawnParticles;
+    float sprayDrawnScreens;
 };
 
 // Reasons a flame particle is not created or not drawn.
@@ -36,7 +39,8 @@ enum PortFxFillPriority {
     PORT_FX_FILL_NORMAL = 0,
     PORT_FX_FILL_FLAME = 1,
     PORT_FX_FILL_PLAYER_FLAME = 2,
-    PORT_FX_FILL_HEATHAZE = 3
+    PORT_FX_FILL_HEATHAZE = 3,
+    PORT_FX_FILL_SPRAY = 4
 };
 
 // Categories for blended immediate-mode draw call accounting and toggling.
@@ -117,6 +121,9 @@ void PortFxFlameSetContext(bool indoors, float playerX, float playerY, float pla
 float PortFxFlameNearness(float x, float y, float z);
 // Return the size factor that fits this frame's flames into their reserved share.
 float PortFxFlameFit(float nearness = 1.0f);
+// Return the tier that draws one quad of the player's spray of this size.
+// The normal tier draws it while it has room, else the spray share.
+int PortFxSprayTier(float screens);
 // Compute clipped screen fraction of a rotated 2D billboard quad.
 float PortFxScreenQuadScreens(float screenX, float screenY, float halfWidth, float halfHeight, float screenWidth,
                               float screenHeight);
