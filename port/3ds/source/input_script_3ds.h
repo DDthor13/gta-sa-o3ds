@@ -11,6 +11,8 @@ enum
     PORT3DS_SCRIPT_LABEL = 16,
     // Maximum script display name length including terminating NUL byte.
     PORT3DS_SCRIPT_NAME_MAX = 8,
+    // Longest instruction text of a cue, which its six arguments hold packed.
+    PORT3DS_SCRIPT_CUE_TEXT = 24,
     // Distance threshold in metres considered arrived at a steering target.
     PORT3DS_SCRIPT_ARRIVED = 6,
 };
@@ -293,6 +295,14 @@ enum Port3dsScriptCommand
     // - the lock button is held, and a missile is fired at a locked plane ahead within RANGE metres
     // - throttle and nozzles stay with the step's own input, and 0 ends it
     PORT3DS_SCRIPT_AIM_JET,
+    // cue WORD [TEXT...] / cue -: show a person holding the console what to do, or stop showing it:
+    // - WORD is drawn large on the top screen until the next cue, TEXT small below it
+    // - beside it the whole seconds count down to the next cue step, else to the script's last step
+    // - the last second changes the colours
+    // - WORD follows the rules of name and becomes the script name too
+    // - TEXT is up to 24 letters, digits, spaces and ",.-"
+    // - hud 0 leaves a cue on screen
+    PORT3DS_SCRIPT_CUE,
 };
 
 // Cue types of the beat window that name a stick direction:
@@ -401,6 +411,7 @@ struct Port3dsScriptStep
     // missionkey: key code
     // mvar and await: local, index or byte offset, VALUE, value given
     // aimjet: RANGE
+    // cue: TEXT packed four characters to an argument, WORD as label
     int args[6];
     char label[PORT3DS_SCRIPT_LABEL];
 };
@@ -421,6 +432,10 @@ const char *Port3dsScriptVertexPathName(int part);
 const char *Port3dsScriptVfxName(int effect);
 // Advance script step on time expiry or target arrival, returning at most current + 1.
 int Port3dsInputScriptStep(const Port3dsInputScript &script, int current, unsigned elapsed, bool arrived = false);
+// Copy a cue step's text, PORT3DS_SCRIPT_CUE_TEXT characters at most and a terminator.
+void Port3dsScriptCueText(const Port3dsScriptStep &step, char *text);
+// Return the time of the next cue step after a step, or of the last step when none follows.
+unsigned Port3dsInputScriptCueEnd(const Port3dsInputScript &script, int step);
 // Return the pad input a step holds, which for a wait is the input of the step before it.
 Port3dsInputState Port3dsInputScriptHeld(const Port3dsInputScript &script, int step);
 // Return true when position is within PORT3DS_SCRIPT_ARRIVED metres of the steering target.

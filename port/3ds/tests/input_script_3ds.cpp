@@ -309,6 +309,40 @@ static void CheckName()
     CHECK(Port3dsParseInputScript("0 name\n", &script) == 1);
 }
 
+// Verify a cue's word, its text to the end of the line, and the time it counts down to
+static void CheckCue()
+{
+    CHECK(Port3dsParseInputScript("0 cue table lay it flat, on a table   # comment\n"
+                                  "5 traffic 0\n"
+                                  "3000 CUE slow-l\n"
+                                  "4000 cue hold  abcdefghijklmnopqrstuvwx\r\n"
+                                  "5000 cue -\n"
+                                  "6000 cue done\n"
+                                  "7000 name other\n"
+                                  "9000 quit\n", &script) == 0);
+    char text[PORT3DS_SCRIPT_CUE_TEXT + 1];
+    CHECK(script.count == 8 && script.steps[0].command == PORT3DS_SCRIPT_CUE);
+    CHECK(strcmp(script.steps[0].label, "table") == 0);
+    Port3dsScriptCueText(script.steps[0], text);
+    CHECK(strcmp(text, "lay it flat, on a table") == 0);
+    CHECK(script.steps[2].command == PORT3DS_SCRIPT_CUE && strcmp(script.steps[2].label, "slow-l") == 0);
+    Port3dsScriptCueText(script.steps[2], text);
+    CHECK(text[0] == '\0');
+    Port3dsScriptCueText(script.steps[3], text);
+    CHECK(strcmp(text, "abcdefghijklmnopqrstuvwx") == 0);
+    CHECK(script.steps[4].command == PORT3DS_SCRIPT_CUE && strcmp(script.steps[4].label, "-") == 0);
+    CHECK(Port3dsInputScriptCueEnd(script, 0) == 3000);
+    CHECK(Port3dsInputScriptCueEnd(script, 3) == 5000);
+    CHECK(Port3dsInputScriptCueEnd(script, 5) == 9000);
+    CHECK(Port3dsInputScriptCueEnd(script, 7) == 9000);
+    CHECK(Port3dsParseInputScript("0 cue\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 cue - text\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 cue eightlet\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 cue Table\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 cue hold abcdefghijklmnopqrstuvwxy\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 cue hold a~b\n", &script) == 1);
+}
+
 // Verify burning aircraft script command bounds and arguments
 static void CheckBurn()
 {
@@ -2225,6 +2259,7 @@ int main()
 {
     CheckCommands();
     CheckName();
+    CheckCue();
     CheckBurn();
     CheckDamage();
     CheckFxCuts();
