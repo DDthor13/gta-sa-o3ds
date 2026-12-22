@@ -1268,6 +1268,25 @@ static void CheckGyroLog()
     CHECK(Port3dsParseInputScript("0 gyrolog on\n", &script) == 1);
 }
 
+// Verify the injected rotation rate and the lock-on fixture take their numbers.
+static void CheckGyroRateAndLockTest()
+{
+    CHECK(Port3dsParseInputScript("0 gyrorate 0 45 -1000\n10 GYRORATE 0 0 0\n20 locktest 0\n30 locktest 3\n"
+                                  "40 LOCKTEST clear\n",
+                                  &script) == 0);
+    CHECK(script.count == 5);
+    CHECK(script.steps[0].command == PORT3DS_SCRIPT_GYRO_RATE && script.steps[0].args[0] == 0 &&
+          script.steps[0].args[1] == 45 && script.steps[0].args[2] == -1000);
+    CHECK(script.steps[1].command == PORT3DS_SCRIPT_GYRO_RATE && script.steps[1].args[2] == 0);
+    CHECK(script.steps[2].command == PORT3DS_SCRIPT_LOCK_TEST && script.steps[2].args[0] == 0);
+    CHECK(script.steps[3].args[0] == 3 && script.steps[4].args[0] == -1);
+    static const char *const bad[] = {"0 gyrorate",        "0 gyrorate 1 2", "0 gyrorate 1 2 3 4", "0 gyrorate 0 0 1001",
+                                      "0 gyrorate 0 a 0",  "0 locktest",     "0 locktest 4",       "0 locktest -1",
+                                      "0 locktest 1 1",    "0 locktest on"};
+    for (unsigned i = 0; i < sizeof(bad) / sizeof(bad[0]); i++)
+        CHECK(Port3dsParseInputScript(bad[i], &script) == 1);
+}
+
 // Verify the touch command takes a bottom-screen point or a release.
 void CheckTouch()
 {
@@ -1484,6 +1503,7 @@ int main()
     CheckPhoto();
     CheckShot();
     CheckGyroLog();
+    CheckGyroRateAndLockTest();
     CheckTouch();
     CheckStripCommands();
     CheckDrive();

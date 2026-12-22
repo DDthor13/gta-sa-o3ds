@@ -60,6 +60,8 @@ const long VERTEX_PATH_MAX = 200;
 // Maximum grass fade distance in metres.
 const long GRASS_REACH_MAX = 300;
 const long TEX_REFUSE_MAX_MS = 600000;
+// Largest scripted rotation rate in degrees per second.
+const long GYRO_RATE_MAX = 1000;
 // Internal parser tag normalizing sweepz into PORT3DS_SCRIPT_SWEEP with guided height.
 const int PARSE_SWEEP_Z = -1;
 
@@ -115,6 +117,7 @@ const CommandName commandNames[] = {
     {"remap", PORT3DS_SCRIPT_REMAP},
     {"aimheli", PORT3DS_SCRIPT_AIM_HELI}, {"drive", PORT3DS_SCRIPT_DRIVE},
     {"roadblock", PORT3DS_SCRIPT_ROADBLOCK}, {"tally", PORT3DS_SCRIPT_TALLY},
+    {"gyrorate", PORT3DS_SCRIPT_GYRO_RATE}, {"locktest", PORT3DS_SCRIPT_LOCK_TEST},
 };
 
 struct ButtonName
@@ -662,6 +665,21 @@ bool ParseCommand(int command, char **fields, int count, Port3dsScriptStep *step
         break;
     case PORT3DS_SCRIPT_TALLY:
         if (count != 0)
+            return false;
+        break;
+    case PORT3DS_SCRIPT_GYRO_RATE:
+        if (count != 3)
+            return false;
+        for (int i = 0; i < 3; i++)
+            if (!ParseNumber(fields[i], -GYRO_RATE_MAX, GYRO_RATE_MAX, &value[i]))
+                return false;
+        break;
+    case PORT3DS_SCRIPT_LOCK_TEST:
+        if (count != 1)
+            return false;
+        if (strcasecmp(fields[0], "clear") == 0)
+            value[0] = -1;
+        else if (!ParseNumber(fields[0], PORT_GYRO_LOCK_BREAK_OFF, PORT_GYRO_LOCK_BREAK_LARGE, &value[0]))
             return false;
         break;
     }

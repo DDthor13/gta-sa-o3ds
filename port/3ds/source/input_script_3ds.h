@@ -164,6 +164,12 @@ enum Port3dsScriptCommand
     PORT3DS_SCRIPT_ROADBLOCK,
     // tally: log shots, helicopter hits, roadblocks, legs and aiming geometry.
     PORT3DS_SCRIPT_TALLY,
+    // gyrorate X Y Z: add a rotation rate in deg/s on the sensor axes to each motion sample (0 0 0 ends).
+    PORT3DS_SCRIPT_GYRO_RATE,
+    // locktest 0|1|2|3|clear: arm the player before a standing pedestrian and log the weapon lock-on:
+    // - the number is the lock release setting used with gyro aiming on
+    // - holds the aim button from two seconds later until it is cleared or started again
+    PORT3DS_SCRIPT_LOCK_TEST,
 };
 
 // Subcommands accepted by the firetest script command.
@@ -196,6 +202,8 @@ struct Port3dsScriptStep
     // touch: X, Y, held
     // drive: X, Y, SPEED, leg end
     // roadblock: X1, Y1, X2, Y2
+    // gyrorate: X, Y, Z
+    // locktest: lock release setting, or -1 to clear
     int args[5];
     char label[PORT3DS_SCRIPT_LABEL];
 };
