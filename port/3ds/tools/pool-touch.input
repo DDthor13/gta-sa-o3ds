@@ -48,7 +48,9 @@
 92400  snap turn-over
 94100  touch 160 130    # continue
 94300  touch -
+96000  snap opp-chalk   # the opponent's turn starts
 101000 snap opponent
+106000 snap opp-balls   # the balls of the opponent's shot
 127000 snap place       # cue ball placement, when the opponent fouled
 134000 touch 160 100
 134100 touch 200 80
