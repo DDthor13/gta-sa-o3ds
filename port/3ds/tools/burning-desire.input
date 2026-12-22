@@ -1,0 +1,68 @@
+# Test input script: flames inside the burning house of the Burning Desire mission.
+# Starts main.scm mission 22, plays its stages up to the burning interior, takes
+# pictures of the lounge and the bedroom in mono and stereo, more than 5 and more
+# than 10 seconds after the fires start, then sprays the extinguisher at a fire.
+# The "test input: fires" line of each snap logs the mission stage and the area.
+# Use: emulator-run.py --until-control --input-script FILE, then
+# flame-check.py --snap NAME with lounge, bedroom, lounge2, lounge3d, bedroom3d, spray
+0 name burning
+100 traffic 0
+# Captures hold 400 columns, so the 800-column mono picture would be cut
+150 top2d 0
+200 fxmeter 1
+250 health 100
+300 endmission
+# Stage 1: collect the bottles, then reach the gang house
+1500 mission 22
+4000 A
+4200 -
+6000 A
+6200 -
+12000 snap start
+12500 warp 1786 -1222 0 17
+15500 snap bottles
+16000 warp 2311 -1150 266 26
+20000 snap outside
+# Stage 2: one bottle through each window
+20500 molotov 2346 -1189 29
+22000 molotov 2336 -1189 29
+23500 molotov 2326 -1189 29
+25000 molotov 2346 -1171 29
+26500 molotov 2326 -1171 29
+29000 snap windows
+# Stage 3: fade, cutscene, then the front door opens
+36000 A
+36200 -
+38000 A
+38200 -
+50000 snap door
+# Stage 4: the burning rooms in mono, a gallery photo after each picture
+50500 enex GANG
+56000 place 2350 -1182 158 1028
+57500 snap lounge
+58400 photo
+59500 place 2335 -1184 180 1028
+61000 snap bedroom
+61900 photo
+63000 place 2350 -1182 158 1028
+64500 snap lounge2
+65400 photo
+# The same rooms in stereo
+66500 stereo 1 100
+67500 snap lounge3d
+68400 photo
+69500 place 2335 -1184 180 1028
+71000 snap bedroom3d
+71900 photo
+73000 stereo 0 0
+# Pick up the extinguisher, select it and spray the lounge fires
+73500 place 2323 -1177 90 1028
+75500 ZR
+75700 -
+76500 place 2327 -1181 90 1028
+# Command steps release the buttons, so the photo comes first, mid-spray
+77500 B
+79200 photo
+79300 B
+80500 snap spray
+82000 quit
