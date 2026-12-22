@@ -1,0 +1,39 @@
+# Test input script: pedestrians and cars made while the city loads.
+# Use: emulator-run.py --until-control --hold 600 --hold-until 'clean exit'
+#      --capture-on 'test input: snap: \S+ ' --input-script FILE
+# One minute of standing still in Pershing Square, a drive west through
+# Los Santos at 30 m/s and a low flight west across the city at 50 m/s.
+# Each snap logs "test input: population" for the frames since the last one:
+# - noPeds, noCars: frames that could make no pedestrians, no random cars
+# - busy: frames that reach the PC's 4 ms limit by loading, by loading or
+#   the pedestrian update, and by loading without conversions and radar
+# - run: most frames in a row that reach it by loading
+# - peds, vehicles: made and removed; call: made by the update itself
+# - us: average and longest time of each part in microseconds
+0      name popul
+5      endmission
+10     fpslimit 30
+20     time 12:00
+30     weather 1
+40     warp 1480 -1640 0
+15000  snap -
+75000  snap stand
+75100  vehicle infernus 1828,-1179 90
+85100  snap -
+85110  sweep 1787 -1170 30
+86637  sweep 1743 -1160 30
+88271  sweep 1652 -1159 30
+91465  sweep 1548 -1158 30
+95101  sweep 1412 -1152 30 drive.mid
+99830  sweep 1395 -1142 30
+100600 sweep 1370 -1139 30
+101556 sweep 1342 -1143 30
+102618 sweep 1216 -1142 30
+107002 sweep 1059 -1142 30
+112440 sweep 872 -1142 30 drive.end
+119000 vehicle dodo 2500,-1700,60 90 50
+119100 snap -
+119110 sweepz 1500 -1700 60 50 fly.mid
+139610 sweepz 500 -1700 60 50 fly.end
+161000 -
+164000 quit

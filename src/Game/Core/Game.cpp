@@ -30,6 +30,7 @@
 #include "../Control/replay.h"
 #ifdef PLATFORM_3DS
 #include "cutscene_pause_3ds.h"
+#include "population_tally_3ds.h"
 #include "update_stage_3ds.h"
 #else
 #define PORT_UPDATE(stage, statement) statement
@@ -39,6 +40,7 @@
 #define PORT_UPDATE_BEGIN(name, stage)
 #define PORT_UPDATE_END(name)
 #define PORT_UPDATE_PART_ADD(count, amount)
+#define PORT_POPULATION_MARK(mark)
 #endif
 #include "../Control/entryexits.h"
 #include "../SaveLoad/GenericGameStorage.h"
@@ -582,12 +584,15 @@ void CGame::Process()
 
     g_LoadMonitor.BeginFrame();
 
+    PORT_POPULATION_MARK(PORT_POPULATION_LOAD);
     millisecondTimer = CTimer::GetCurrentTimeInMilleseconds();
 #ifdef PLATFORM_3DS
     PORT_UPDATE(PORT_UPDATE_OTHER_RADAR, CRadar::PortUpdateRadarTileStreaming());
 #endif
+    PORT_POPULATION_MARK(PORT_POPULATION_STREAM);
     PORT_UPDATE(PORT_UPDATE_STREAM, CStreaming::Update());
     millisecondTimer = CTimer::GetCurrentTimeInMilleseconds() - millisecondTimer;
+    PORT_POPULATION_MARK(PORT_POPULATION_LOADED);
 
     PORT_UPDATE_BEGIN(menu, PORT_UPDATE_OTHER_MENU);
     CCutsceneMgr::Update();
@@ -656,11 +661,14 @@ void CGame::Process()
 
         PORT_UPDATE(PORT_UPDATE_EFFECTS, gFireManager.Update());
 
+        PORT_POPULATION_MARK(PORT_POPULATION_FRAME);
         if (millisecondTimer < GAME_STREAMING_BUSY_TIME)
         {
+            PORT_POPULATION_MARK(PORT_POPULATION_PEDS);
             millisecondTimer = CTimer::GetCurrentTimeInMilleseconds();
             PORT_UPDATE(PORT_UPDATE_POPULATION, CPopulation::Update(true));
             millisecondTimer = CTimer::GetCurrentTimeInMilleseconds() - millisecondTimer;
+            PORT_POPULATION_MARK(PORT_POPULATION_PEDS_DONE);
         }
         else
         {
@@ -768,7 +776,11 @@ void CGame::Process()
         if (CReplay::Mode != REPLAY_MODE_PLAYBACK)
         {
             if (millisecondTimer < GAME_STREAMING_BUSY_TIME)
+            {
+                PORT_POPULATION_MARK(PORT_POPULATION_CARS);
                 PORT_UPDATE(PORT_UPDATE_CARS, CCarCtrl::GenerateRandomCars());
+                PORT_POPULATION_MARK(PORT_POPULATION_CARS_DONE);
+            }
 
             PORT_UPDATE(PORT_UPDATE_OTHER_ROADBLOCKS, CRoadBlocks::GenerateRoadBlocks());
             PORT_UPDATE(PORT_UPDATE_CARS, CCarCtrl::RemoveDistantCars());
