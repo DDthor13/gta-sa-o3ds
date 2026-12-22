@@ -498,7 +498,7 @@ static void CheckAsyncSave()
     CheckMatchesSample(loaded, sample);
     PortPlayerCacheFree(loaded);
 
-    // Back-to-back async saves flush prior entries cleanly before queueing the next.
+    // Back-to-back async saves queue behind the first, and only the newest queued entry stays.
     std::string dir2 = Dir("async-back-to-back");
     Clear(dir2);
     SampleKey kA = MakeKey(210), kB = MakeKey(211), kC = MakeKey(212);
@@ -510,18 +510,18 @@ static void CheckAsyncSave()
     AllocOwnedModel(sample, owned);
     CHECK(PortPlayerCacheSaveAsync(workDir.c_str(), dir2.c_str(), &kB, sizeof(kB), &owned, 2, 20));
     CHECK(PortPlayerCacheHasPendingSave());
-    CHECK(!ReadAll(CachePath(dir2, kA)).empty());
-    CHECK(ReadAll(CachePath(dir2, kB)).empty());
+    CHECK(CountCaches(dir2) == 0);
 
     AllocOwnedModel(sample, owned);
     CHECK(PortPlayerCacheSaveAsync(workDir.c_str(), dir2.c_str(), &kC, sizeof(kC), &owned, 2, 30));
     CHECK(PortPlayerCacheHasPendingSave());
-    CHECK(!ReadAll(CachePath(dir2, kB)).empty());
-    CHECK(ReadAll(CachePath(dir2, kC)).empty());
+    CHECK(CountCaches(dir2) == 0);
 
     PortPlayerCacheFlush();
     CHECK(!PortPlayerCacheHasPendingSave());
     CHECK(CountCaches(dir2) == 2);
+    CHECK(!ReadAll(CachePath(dir2, kA)).empty());
+    CHECK(ReadAll(CachePath(dir2, kB)).empty());
     loaded = PortPlayerCacheLoad(dir2.c_str(), &kC, sizeof(kC));
     CheckMatchesSample(loaded, sample);
     PortPlayerCacheFree(loaded);
