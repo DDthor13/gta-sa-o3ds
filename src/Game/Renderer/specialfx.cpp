@@ -38,6 +38,7 @@
 #include <stdio.h>
 #ifdef PLATFORM_3DS
 #include "fx_fill_3ds.h"
+#include "render_hooks_3ds.h"
 #endif
 
 // Maths.h's DEGTORAD: its parentheses are what C3dMarkers::PlaceMarker's scheduling needs, and libGTASA's rows
@@ -1885,6 +1886,9 @@ void C3dMarkers::Render()
         {
             if ((pMarker->m_fCameraRange < MARKER3D_RENDER_RANGE || IgnoreRenderLimit ||
                  pMarker->m_nType == MARKER3D_TORUS) &&
+#if defined(PLATFORM_3DS) && defined(GTASA_3DS_TEST_HARNESS)
+                !PortTestHudHidden() &&
+#endif
                 TheCamera.IsSphereVisible2d(pMarker->m_mat.GetTranslate(), 2.0f))
             {
                 pMarker->Render();
@@ -2514,6 +2518,11 @@ void CCheckpoints::Update()
 
 void CCheckpoints::Render()
 {
+#if defined(PLATFORM_3DS) && defined(GTASA_3DS_TEST_HARNESS)
+    // A scripted shot without the HUD leaves the race checkpoints out too.
+    if (PortTestHudHidden())
+        return;
+#endif
     CCheckpoint *pCP;
 
     for (int32 i = 0; i < MAX_NUM_CHECKPOINTS; i++)

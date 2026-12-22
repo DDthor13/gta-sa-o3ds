@@ -248,12 +248,27 @@ enum Port3dsScriptCommand
     // hud 0 [texts] / hud 1: hide the top screen HUD and help texts for a shot, or put them back:
     // - 0 holds the game's script switches for player info, radar, names and markers off
     // - the crosshair, mission timers and frame rate counter are left out as well
+    // - markers and race checkpoints standing in the world are not drawn either
     // - a help text on screen or coming up meanwhile is dropped
     // - mission text lines, subtitles, titles and the radio station name stay
     // - 0 texts leaves out every text of the top screen as well, and 0 alone draws them again
+    // - 0 texts also leaves out the boxes and pictures that mission scripts draw
     // - a text left out runs its time as if it were seen, and the pause menu keeps its texts
     // - 1 puts the switches back as they stood; the bottom screen is never changed
     PORT3DS_SCRIPT_HUD,
+    // missionkey KEY: hold a keyboard key for one frame for the mission scripts that read it:
+    // - KEY is one letter or digit, and only scripts see the key
+    // - many missions keep their stage skip on Q, races move the player to the next checkpoint on S
+    // - S in other missions passes the mission
+    PORT3DS_SCRIPT_MISSION_KEY,
+    // missionvar INDEX VALUE: set local variable INDEX of the running mission to a whole number.
+    PORT3DS_SCRIPT_MISSION_VAR,
+};
+
+// Local variables that a mission script has.
+enum
+{
+    PORT3DS_MISSION_LOCALS = 1024,
 };
 
 // Camera command lengths are stored in hundredths of a metre.
@@ -331,6 +346,8 @@ struct Port3dsScriptStep
     // vehicle and train: X, Y, H, SPEED, Z or PORT3DS_SCRIPT_NO_HEIGHT, model or kind as label
     // cutscene: AREA
     // hud: shown, texts hidden
+    // missionkey: key code
+    // missionvar: INDEX, VALUE
     int args[5];
     char label[PORT3DS_SCRIPT_LABEL];
 };
@@ -403,7 +420,8 @@ const float PORT3DS_SCRIPT_HALT_SPEED = 1.0f;
 const float PORT3DS_SCRIPT_DRIVE_AHEAD = 18.0f;
 
 // Set throttle, brake or reverse and sharpen the steering computed for a drive step.
-void Port3dsInputScriptDrive(float speed, float limit, bool stalled, Port3dsInputState *input);
+// A boat keeps its speed in a sharp turn, because its rudder needs the throttle.
+void Port3dsInputScriptDrive(float speed, float limit, bool stalled, Port3dsInputState *input, bool boat = false);
 // Bring a vehicle rolling either way to a stop on its line, then hold it on the handbrake.
 void Port3dsInputScriptHalt(float speed, Port3dsInputState *input);
 // Retarget a drive step to the point ahead on its line, shifted right by offset metres.

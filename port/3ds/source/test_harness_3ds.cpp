@@ -43,6 +43,7 @@
 #include "vertex_path_3ds.h"
 #include "vfx_settings_3ds.h"
 #include "view_aspect_3ds.h"
+#include "Audio/AudioEngine.h"
 #include "Audio/audiozones.h"
 #include "Animation/CutsceneMgr.h"
 #include "Clothes/ClothesBuilder.h"
@@ -297,6 +298,8 @@ float testDriveOffset;
 unsigned testDriveOffsetUntil;
 const float DRIVE_OFFSET_METRES = 2.5f;
 const unsigned DRIVE_OFFSET_MS = 6000;
+// A driven boat is steered by the heading it swings to within this time.
+const float DRIVE_BOAT_LEAD_SECONDS = 0.6f;
 // Lengths of the last driven line added past its end for a halt.
 const float HALT_LINE_SCALE = 4.0f;
 // Road samples of the driven tank, from the wheels' ground and the traffic lanes:
@@ -375,6 +378,11 @@ Int32 testCarFireIds[PORT3DS_CAR_FIRES_MAX];
 bool testPhotoForced;
 // Bytecode of the script that launches a mission: launch, mission index, terminate.
 UInt8 testMissionCode[7];
+static_assert(PORT3DS_MISSION_LOCALS == NUM_MISSION_LOCAL_VARIABLES, "missionvar names every mission local");
+// Key code the mission scripts see held during this frame, 0 for none.
+int testMissionKey;
+// Dialogue sound playing in each speech slot of the mission scripts, -1 for none.
+int testSpeech[NUM_MISSION_DIALOGUE_SLOTS] = {-1, -1};
 // First mission local after the timers, by convention the mission's stage and goal.
 enum { TEST_MISSION_FIRST_LOCAL = 34 };
 // Pending snap waiting for streaming to settle and remaining freeze frames.
@@ -1111,12 +1119,16 @@ void TestInputApply(Port3dsInputState *input)
     if (testDriveStep == step)
         Port3dsInputScriptFollow(&target, testDriveStartX, testDriveStartY, position.x, position.y,
                                  elapsed < testDriveOffsetUntil ? testDriveOffset : 0.0f);
-    Port3dsInputScriptSteer(target, position.x, position.y, body->GetHeading() * 180.0f / PI,
+    bool boat = vehicle && vehicle->GetBaseVehicleType() == VEHICLE_TYPE_BOAT;
+    float heading = body->GetHeading();
+    if (boat && testInput.steps[step].command == PORT3DS_SCRIPT_DRIVE)
+        heading += body->m_vecTurnSpeed.z * 50.0f * DRIVE_BOAT_LEAD_SECONDS;
+    Port3dsInputScriptSteer(target, position.x, position.y, heading * 180.0f / PI,
                             atan2f(-forward.x, forward.y) * 180.0f / PI, vehicle != NULL, input,
                             vehicle ? 0.0f : aside);
     if (vehicle && testInput.steps[step].command == PORT3DS_SCRIPT_DRIVE)
         Port3dsInputScriptDrive(body->m_vecMoveSpeed.Magnitude() * 50.0f, (float)testInput.steps[step].args[2],
-                                aside != 0.0f, input);
+                                aside != 0.0f, input, boat);
     else if (vehicle)
         Port3dsInputScriptPace(true, body->m_vecMoveSpeed.Magnitude() * 50.0f, TestInputAhead(body), aside != 0.0f,
                                input);
@@ -2970,6 +2982,40 @@ void TestInputMission(int index)
     PortDiagEvent("test input: mission", detail);
 }
 
+// Set a local variable of the running mission before a clip starts.
+void TestInputMissionVar(int index, int value)
+{
+    char detail[96];
+    if (!CTheScripts::bAlreadyRunningAMissionScript) {
+        PortDiagEvent("test input: missionvar failed", "no mission");
+        return;
+    }
+    snprintf(detail, sizeof(detail), "%d: %d to %d", index, (int)CTheScripts::LocalVariablesForCurrentMission[index],
+             value);
+    CTheScripts::LocalVariablesForCurrentMission[index] = value;
+    PortDiagEvent("test input: missionvar", detail);
+}
+
+// Log each mission dialogue sound by its audio event number as it starts and ends.
+void TestInputSpeechWatch()
+{
+    for (int slot = 0; slot < NUM_MISSION_DIALOGUE_SLOTS; slot++) {
+        int event = AudioEngine.IsMissionAudioSampleFinished(slot) ? -1 : (int)AudioEngine.GetMissionAudioEvent(slot);
+        if (event == testSpeech[slot])
+            continue;
+        char detail[32];
+        if (testSpeech[slot] >= 0) {
+            snprintf(detail, sizeof(detail), "%d ends", testSpeech[slot]);
+            PortDiagEvent("test input: speech", detail);
+        }
+        if (event >= 0) {
+            snprintf(detail, sizeof(detail), "%d starts", event);
+            PortDiagEvent("test input: speech", detail);
+        }
+        testSpeech[slot] = event;
+    }
+}
+
 // Release a live molotov at a point so mission projectile checks see a real throw.
 void TestInputMolotov(CPlayerPed *ped, const Port3dsScriptStep &step)
 {
@@ -3692,6 +3738,8 @@ void TestInputCommandUpdate()
 {
     char detail[160];
     CPlayerPed *ped = FindPlayerPed();
+    testMissionKey = 0;
+    TestInputSpeechWatch();
     // Keep the pad active each frame so the idle camera never starts.
     CPad::GetPad(0)->LastTimeTouched = CTimer::GetTimeInMilliseconds();
     // Reassert script-pinned clock and weather so game ticks cannot drift them.
@@ -4130,6 +4178,14 @@ void TestInputCommandUpdate()
             break;
         case PORT3DS_SCRIPT_MISSION:
             TestInputMission(step.args[0]);
+            break;
+        case PORT3DS_SCRIPT_MISSION_KEY:
+            testMissionKey = step.args[0];
+            snprintf(detail, sizeof(detail), "%c", testMissionKey);
+            PortDiagEvent("test input: missionkey", detail);
+            break;
+        case PORT3DS_SCRIPT_MISSION_VAR:
+            TestInputMissionVar(step.args[0], step.args[1]);
             break;
         case PORT3DS_SCRIPT_HEALTH:
             testHealthHold = step.args[0];
@@ -4662,6 +4718,11 @@ bool PortTestHudHidden()
 bool PortTestTextsHidden()
 {
     return testTextsHidden && !FrontEndMenuManager.m_field5c && !PortRenderIsBottomPass();
+}
+
+bool PortTestMissionKeyDown(int key)
+{
+    return testMissionKey != 0 && key == testMissionKey;
 }
 
 bool PortTestHarnessNewGameActive()

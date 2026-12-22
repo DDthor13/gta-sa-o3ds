@@ -1480,7 +1480,13 @@ void CHud::DrawScriptText(Bool8 bBeforeFade)
 {
     char TempString[MAX_MESSAGE_LENGTH];
 
+#if defined(PLATFORM_3DS) && defined(GTASA_3DS_TEST_HARNESS)
+    // The boxes and pictures of a script go with its texts in a scripted shot.
+    if (!PortTestTextsHidden())
+        CTheScripts::DrawScriptSpritesAndRectangles(bBeforeFade);
+#else
     CTheScripts::DrawScriptSpritesAndRectangles(bBeforeFade);
+#endif
 
     for (uint16 loop = 0; loop < NUM_INTRO_TEXT_LINES; loop++)
     {

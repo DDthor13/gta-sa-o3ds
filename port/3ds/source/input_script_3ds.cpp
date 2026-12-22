@@ -7,6 +7,7 @@
 #include "vfx_settings_3ds.h"
 #include "wide_aa_3ds.h"
 
+#include <ctype.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -153,6 +154,7 @@ const CommandName commandNames[] = {
     {"soundfile", PORT3DS_SCRIPT_SOUND_FILE},
     {"cutscene", PORT3DS_SCRIPT_CUTSCENE},
     {"hud", PORT3DS_SCRIPT_HUD},
+    {"missionkey", PORT3DS_SCRIPT_MISSION_KEY}, {"missionvar", PORT3DS_SCRIPT_MISSION_VAR},
 };
 
 struct ButtonName
@@ -814,6 +816,16 @@ bool ParseCommand(int command, char **fields, int count, Port3dsScriptStep *step
         if (count != 1 || !ParseNumber(fields[0], 0, MISSION_MAX, &value[0]))
             return false;
         break;
+    case PORT3DS_SCRIPT_MISSION_KEY:
+        if (count != 1 || strlen(fields[0]) != 1 || !isalnum((unsigned char)fields[0][0]))
+            return false;
+        value[0] = toupper((unsigned char)fields[0][0]);
+        break;
+    case PORT3DS_SCRIPT_MISSION_VAR:
+        if (count != 2 || !ParseNumber(fields[0], 0, PORT3DS_MISSION_LOCALS - 1, &value[0]) ||
+            !ParseNumber(fields[1], -TIME_MAX, TIME_MAX, &value[1]))
+            return false;
+        break;
     case PORT3DS_SCRIPT_HEALTH:
         if (count != 1 || !ParseNumber(fields[0], 0, HEALTH_MAX, &value[0]))
             return false;
@@ -1194,7 +1206,7 @@ void Port3dsInputScriptPace(bool vehicle, float speed, float ahead, bool stalled
         input->buttons |= PORT3DS_BUTTON_X;
 }
 
-void Port3dsInputScriptDrive(float speed, float limit, bool stalled, Port3dsInputState *input)
+void Port3dsInputScriptDrive(float speed, float limit, bool stalled, Port3dsInputState *input, bool boat)
 {
     input->buttons &= ~(PORT3DS_BUTTON_A | PORT3DS_BUTTON_X);
     // Reversing on opposite lock swings the nose toward the target.
@@ -1203,7 +1215,7 @@ void Port3dsInputScriptDrive(float speed, float limit, bool stalled, Port3dsInpu
         input->circleX = -input->circleX;
         return;
     }
-    if (abs(input->circleX) > DRIVE_TURN_STICK && limit > PORT3DS_SCRIPT_DRIVE_TURN_SPEED)
+    if (!boat && abs(input->circleX) > DRIVE_TURN_STICK && limit > PORT3DS_SCRIPT_DRIVE_TURN_SPEED)
         limit = PORT3DS_SCRIPT_DRIVE_TURN_SPEED;
     SharpenSteering(input);
     if (speed < limit)

@@ -1368,6 +1368,11 @@ static void CheckDrive()
     input.circleX = -140;
     Port3dsInputScriptDrive(7.0f, 12.0f, false, &input);
     CHECK(input.buttons == 0 && input.circleX == -156);
+    // A boat keeps the throttle there
+    input.circleX = -140;
+    Port3dsInputScriptDrive(7.0f, 12.0f, false, &input, true);
+    CHECK(input.buttons == PORT3DS_BUTTON_A && input.circleX == -156);
+    input.buttons = 0;
     // Small corrections clear the deadzone, none stay centred
     input.circleX = 16;
     Port3dsInputScriptDrive(7.0f, 12.0f, false, &input);
@@ -1474,6 +1479,23 @@ static void CheckMission()
     CHECK(Port3dsParseInputScript("0 health\n", &script) == 1);
     CHECK(Port3dsParseInputScript("0 health -1\n", &script) == 1);
     CHECK(Port3dsParseInputScript("0 health 101\n", &script) == 1);
+
+    CHECK(Port3dsParseInputScript("0 missionkey Q\n10 missionkey s\n20 missionkey 7\n", &script) == 0);
+    CHECK(script.steps[0].command == PORT3DS_SCRIPT_MISSION_KEY && script.steps[0].args[0] == 'Q');
+    CHECK(script.steps[1].args[0] == 'S' && script.steps[2].args[0] == '7');
+    CHECK(Port3dsParseInputScript("0 missionkey\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 missionkey QS\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 missionkey +\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 missionkey Q 1\n", &script) == 1);
+
+    CHECK(Port3dsParseInputScript("0 missionvar 155 1\n10 missionvar 1023 -7\n", &script) == 0);
+    CHECK(script.steps[0].command == PORT3DS_SCRIPT_MISSION_VAR && script.steps[0].args[0] == 155 &&
+          script.steps[0].args[1] == 1);
+    CHECK(script.steps[1].args[0] == 1023 && script.steps[1].args[1] == -7);
+    CHECK(Port3dsParseInputScript("0 missionvar 155\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 missionvar -1 0\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 missionvar 1024 0\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 missionvar 155 one\n", &script) == 1);
 
     CHECK(Port3dsParseInputScript("0 molotov 2346 -1189 29\n", &script) == 0);
     CHECK(script.steps[0].command == PORT3DS_SCRIPT_MOLOTOV && script.steps[0].args[0] == 2346 &&
