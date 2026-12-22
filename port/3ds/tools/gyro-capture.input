@@ -3,7 +3,8 @@
 # Tap DIAG on the bottom screen first, then follow each cue until the next one appears.
 # Buttons do not reach the game while the script runs, so any of them may be pressed.
 # Log: "gyro cap" lines, segmented by the "test input: step" lines.
-# Each gyrolog step restarts the filter: once at rest, once in the hands.
+# Each gyrolog step power-cycles the sensors: once at rest, once in the hands.
+# The learned bias carries over, so the second capture starts from the first one's.
 0      name tapdiag     # tap DIAG, then lay the console flat on a table
 5      traffic 0
 8000   name table       # flat, screens up, untouched

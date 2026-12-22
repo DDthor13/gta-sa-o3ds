@@ -20,15 +20,44 @@ struct PortGyroConfig {
     float rawToDpsCoeff;
 };
 
+// Where the current bias estimate came from.
+enum {
+    PORT_GYRO_BIAS_NONE = 0,
+    PORT_GYRO_BIAS_CONSOLE = 1,
+    PORT_GYRO_BIAS_STORED = 2,
+    PORT_GYRO_BIAS_LEARNED = 3
+};
+
+// Sums over the running half-second block and the still blocks that contradict the bias.
+struct PortGyroStillness {
+    float seconds;
+    int samples;
+    int first[3];
+    int sum[3];
+    int squares[3];
+    int accelSamples;
+    int accelSum[3];
+    int runBlocks;
+    float runMean[3];
+    float runAccel[3];
+    float spreadDps;
+};
+
 struct PortGyroState {
     bool hardwareEnabled;
     bool accelEnabled;
     bool suspended;
     bool upValid;
+    // An aim camera or turret used the motion of the previous frame.
+    bool consumed;
     int settleFrames;
+    int biasSource;
+    // Still blocks behind the bias; as many contrary ones are needed to replace it.
+    int biasBlocks;
     float biasX;
     float biasY;
     float biasZ;
+    PortGyroStillness still;
     float upX;
     float upY;
     float upZ;
@@ -65,6 +94,10 @@ bool PortGyroStep(PortGyroState *state, const PortGyroConfig &cfg, int hwGyroX, 
 // Compute the refcount-safe gyroscope hardware transition for the requested runtime state.
 int PortGyroDesiredHardwareTransition(bool currentlyEnabled, int mode, bool inGameplay, bool suspended, bool exiting);
 
+// Convert a bias between deg/s and the settings text, three hundredths separated by commas.
+bool PortGyroParseBias(const char *text, float bias[3]);
+void PortGyroFormatBias(const float bias[3], char *text, unsigned size);
+
 void PortGyroSetMode(int mode);
 int PortGyroGetMode();
 void PortGyroSetSensitivity(int sensitivity);
@@ -77,6 +110,12 @@ void PortGyroSuspend();
 void PortGyroOnResumeFrame();
 void PortGyroShutdown();
 
+// Start from the bias of an earlier session, unless this session has already learned one.
+void PortGyroSetStoredBias(const float bias[3]);
+// Give the bias once when it differs from the stored one and is due for storing.
+// - at most one per five minutes of sampling
+bool PortGyroTakeBiasToStore(float bias[3]);
+
 #ifdef GTASA_3DS_TEST_HARNESS
 enum {
     PORT_GYRO_CAPTURE_MAX_SECONDS = 150,
@@ -87,6 +126,7 @@ enum {
 
 // Log raw samples and filter output for a bounded time, whatever the aiming mode is.
 // - powers both sensors afresh during gameplay and leaves the player's gyro setting unchanged
+// - keeps the bias learned so far
 // - starting again ends the running capture first
 void PortGyroCaptureStart(int seconds);
 // Write the capture summary and return the sensors to the state the setting asks for.
@@ -112,12 +152,16 @@ struct PortGyroHostBackend {
     int hwAccelX;
     int hwAccelY;
     int hwAccelZ;
+    // Console calibration: zero point, positive unit, and negative unit for each axis.
+    int calibration[9];
+    bool calibrationShouldFail;
+    int calibrationReads;
 #ifdef GTASA_3DS_TEST_HARNESS
     unsigned nowMs;
     int captureStarts;
     int captureLines;
     int captureSummaries;
-    char captureText[320];
+    char captureText[360];
 #endif
 };
 

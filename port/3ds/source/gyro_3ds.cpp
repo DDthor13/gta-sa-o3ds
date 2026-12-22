@@ -2,18 +2,13 @@
 
 #include <math.h>
 #include <stddef.h>
-#ifdef GTASA_3DS_TEST_HARNESS
 #include <stdio.h>
 #include <string.h>
-#endif
 
 #ifdef __3DS__
 #include <3ds.h>
-#include <stdio.h>
 #include "diag_hooks_3ds.h"
-#endif
 
-#if defined(__3DS__) && defined(GTASA_3DS_TEST_HARNESS)
 // The libctru HID session, exported by the library without a header declaration.
 extern "C" Handle hidHandle;
 #endif
@@ -23,14 +18,38 @@ namespace {
 const float kMinValidCoeff = 1.0f;
 const float kMaxValidCoeff = 100.0f;
 const float kMaxDtSec = 0.05f;
-const float kBiasTrackLimitDps = 3.0f;
-const float kBiasEmaAlpha = 0.02f;
 const float kDeadbandDps = 1.5f;
 const float kMaxRateDps = 300.0f;
 const float kDegToRad = 3.14159265f / 180.0f;
 const float kMinFovDeg = 5.0f;
 const float kMaxFovDeg = 120.0f;
 const float kReferenceFovDeg = 70.0f;
+
+// The console counts as still while a half-second block of samples varies little.
+// - the spread limit lets ordinary hand tremor pass
+// - the mean plays no part, so any constant offset can be learned
+const float kStillBlockSec = 0.5f;
+const float kStillSpreadDps = 4.0f;
+const int kStillMaxStep = 1000;
+
+// A still block near the bias adjusts it; blocks further away must agree first.
+// - a slow steady turn looks still, but no hand holds one for fifteen seconds
+// - gravity moving two degrees, or half a degree per second, also ends a contrary run
+const float kBiasTrackDps = 0.5f;
+const float kBiasTrackGain = 0.1f;
+const float kBiasRunDps = 1.0f;
+const float kBiasRunAccel = 18.0f;
+const float kBiasRunAccelStep = 2.0f;
+const int kBiasRunBlocks = 4;
+const int kBiasStoredBlocks = 16;
+const int kBiasMaxBlocks = 30;
+const float kBiasMaxDps = 20.0f;
+const float kBiasSeedMaxDps = 10.0f;
+
+// Storing the bias: least change, least evidence, and least playing time between writes.
+const float kBiasStoreDps = 0.3f;
+const int kBiasStoreBlocks = 8;
+const float kBiasStoreWaitSec = 300.0f;
 
 // Accelerometer raw counts (~512 = 1 g) accepted for updating the world-up direction.
 const float kAccelMinMag = 256.0f;
@@ -43,9 +62,11 @@ const float kDefaultUpY = 0.5f;
 const float kDefaultUpZ = 0.8660254f;
 
 PortGyroConfig g_config = {PORT_GYRO_OFF, PORT_GYRO_SENS_DEFAULT, PORT_GYRO_DEFAULT_COEFF};
-PortGyroState g_state = {false, false, false, false, 0, 0.0f, 0.0f, 0.0f, kDefaultUpX, kDefaultUpY, kDefaultUpZ, 0.0f,
-                         0.0f};
+PortGyroState g_state;
 bool g_exiting = false;
+float g_storedBias[3];
+bool g_haveStoredBias = false;
+float g_storeWaitSec = 0.0f;
 #ifdef __3DS__
 bool g_loggedFirstSample = false;
 #endif
@@ -130,6 +151,169 @@ void ClearPending()
     g_state.pendingPitchRad = 0.0f;
 }
 
+void ResetStillBlock(PortGyroStillness *still)
+{
+    still->seconds = 0.0f;
+    still->samples = 0;
+    still->accelSamples = 0;
+    memset(still->sum, 0, sizeof(still->sum));
+    memset(still->squares, 0, sizeof(still->squares));
+    memset(still->accelSum, 0, sizeof(still->accelSum));
+}
+
+// Drops the running block and every contrary block before it.
+void ResetStillness(PortGyroStillness *still)
+{
+    ResetStillBlock(still);
+    still->runBlocks = 0;
+}
+
+float LargestDifference(const float a[3], const float b[3])
+{
+    float largest = 0.0f;
+    for (int i = 0; i < 3; i++) {
+        const float difference = fabsf(a[i] - b[i]);
+        if (difference > largest)
+            largest = difference;
+    }
+    return largest;
+}
+
+void SetBias(PortGyroState *state, const float bias[3], int source, int blocks)
+{
+    state->biasX = bias[0];
+    state->biasY = bias[1];
+    state->biasZ = bias[2];
+    state->biasSource = source;
+    state->biasBlocks = blocks;
+}
+
+// Judges a finished block by its spread, then adjusts the bias or counts it as contrary.
+void FinishStillBlock(PortGyroState *state, float coeff)
+{
+    PortGyroStillness *still = &state->still;
+    const float invSamples = 1.0f / (float)still->samples;
+    float mean[3];
+    float accel[3];
+    float variance = 0.0f;
+    for (int i = 0; i < 3; i++) {
+        const float offset = (float)still->sum[i] * invSamples;
+        const float axisVariance = (float)still->squares[i] * invSamples - offset * offset;
+        if (axisVariance > variance)
+            variance = axisVariance;
+        mean[i] = ((float)still->first[i] + offset) / coeff;
+        accel[i] = still->accelSamples > 0 ? (float)still->accelSum[i] / (float)still->accelSamples : 0.0f;
+    }
+    still->spreadDps = sqrtf(variance) / coeff;
+    ResetStillBlock(still);
+
+    const float zero[3] = {0.0f, 0.0f, 0.0f};
+    if (still->spreadDps > kStillSpreadDps || LargestDifference(mean, zero) > kBiasMaxDps) {
+        still->runBlocks = 0;
+        return;
+    }
+
+    const float bias[3] = {state->biasX, state->biasY, state->biasZ};
+    if (state->biasBlocks > 0 && LargestDifference(mean, bias) <= kBiasTrackDps) {
+        // Average the first blocks evenly, then follow slow temperature drift.
+        float gain = 1.0f / (float)(state->biasBlocks + 1);
+        if (gain < kBiasTrackGain)
+            gain = kBiasTrackGain;
+        float adjusted[3];
+        for (int i = 0; i < 3; i++)
+            adjusted[i] = bias[i] + gain * (mean[i] - bias[i]);
+        SetBias(state, adjusted, PORT_GYRO_BIAS_LEARNED,
+                state->biasBlocks < kBiasMaxBlocks ? state->biasBlocks + 1 : kBiasMaxBlocks);
+        still->runBlocks = 0;
+        return;
+    }
+
+    // A trembling hand scatters the means and slowly changes its grip over a long run.
+    const float runLimit = kBiasRunDps + 0.5f * still->spreadDps;
+    const float accelLimit = kBiasRunAccel + kBiasRunAccelStep * (float)still->runBlocks;
+    if (still->runBlocks > 0 && (LargestDifference(mean, still->runMean) > runLimit ||
+                                 LargestDifference(accel, still->runAccel) > accelLimit))
+        still->runBlocks = 0;
+    if (still->runBlocks == 0)
+        memcpy(still->runAccel, accel, sizeof(accel));
+    still->runBlocks++;
+    for (int i = 0; i < 3; i++) {
+        if (still->runBlocks == 1)
+            still->runMean[i] = mean[i];
+        else
+            still->runMean[i] += (mean[i] - still->runMean[i]) / (float)still->runBlocks;
+    }
+    const int needed = state->biasBlocks > kBiasRunBlocks ? state->biasBlocks : kBiasRunBlocks;
+    if (still->runBlocks >= needed) {
+        SetBias(state, still->runMean, PORT_GYRO_BIAS_LEARNED, still->runBlocks);
+        still->runBlocks = 0;
+    }
+}
+
+// Adds one raw rate sample to the running block and finishes the block when it is full.
+void AddStillSample(PortGyroState *state, const int rate[3], float dtSec, float coeff)
+{
+    PortGyroStillness *still = &state->still;
+    if (still->samples == 0)
+        memcpy(still->first, rate, sizeof(still->first));
+    for (int i = 0; i < 3; i++) {
+        const int step = rate[i] - still->first[i];
+        if (step > kStillMaxStep || step < -kStillMaxStep) {
+            ResetStillness(still);
+            return;
+        }
+        still->sum[i] += step;
+        still->squares[i] += step * step;
+    }
+    still->samples++;
+    still->seconds += dtSec;
+    if (still->seconds >= kStillBlockSec)
+        FinishStillBlock(state, coeff);
+}
+
+// Reads the zero point, positive unit, and negative unit the console keeps for each axis.
+unsigned ReadCalibration(int calibration[9])
+{
+    memset(calibration, 0, 9 * sizeof(int));
+#ifdef __3DS__
+    // HID command 0x16, which libctru has no function for.
+    u32 *command = getThreadCommandBuffer();
+    command[0] = IPC_MakeHeader(0x16, 0, 0);
+    Result status = svcSendSyncRequest(hidHandle);
+    if (R_SUCCEEDED(status))
+        status = (Result)command[1];
+    if (R_SUCCEEDED(status)) {
+        const s16 *reply = (const s16 *)&command[2];
+        for (int i = 0; i < 9; i++)
+            calibration[i] = reply[i];
+    }
+    return (unsigned)status;
+#else
+    if (!g_hostBackend)
+        return 0;
+    g_hostBackend->calibrationReads++;
+    if (g_hostBackend->calibrationShouldFail)
+        return 0xffffffffu;
+    memcpy(calibration, g_hostBackend->calibration, 9 * sizeof(int));
+    return 0;
+#endif
+}
+
+// Starts from the console's own zero point until still blocks give a better value.
+void SeedBias()
+{
+    int calibration[9];
+    if (ReadCalibration(calibration) != 0)
+        return;
+    float seed[3];
+    for (int i = 0; i < 3; i++) {
+        seed[i] = (float)calibration[3 * i] / g_config.rawToDpsCoeff;
+        if (fabsf(seed[i]) > kBiasSeedMaxDps)
+            return;
+    }
+    SetBias(&g_state, seed, PORT_GYRO_BIAS_CONSOLE, 0);
+}
+
 void EnableHardware()
 {
     if (g_state.hardwareEnabled)
@@ -164,9 +348,10 @@ void EnableHardware()
     g_state.hardwareEnabled = true;
     g_state.accelEnabled = accelOk;
     g_state.settleFrames = PORT_GYRO_SETTLE_FRAMES;
-    g_state.biasX = 0.0f;
-    g_state.biasY = 0.0f;
-    g_state.biasZ = 0.0f;
+    g_state.consumed = false;
+    ResetStillness(&g_state.still);
+    if (g_state.biasSource == PORT_GYRO_BIAS_NONE)
+        SeedBias();
     ResetGravityReference(&g_state);
     ClearPending();
 }
@@ -220,9 +405,12 @@ struct GyroCapture {
     long lineSum[3];
     float lineYawRad;
     float linePitchRad;
+    bool lineFrozen;
 };
 
 GyroCapture g_capture;
+
+const char *const kBiasSourceNames[] = {"none", "console", "stored", "learned"};
 
 unsigned long long CaptureNowMs()
 {
@@ -287,30 +475,16 @@ int CaptureReadRing(int hwGyroX, int hwGyroY, int hwGyroZ)
 // Writes the settings, the console calibration, and the filter bias at the start.
 void CaptureWriteHeader()
 {
-    int calibration[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
-    unsigned result = 0;
-#ifdef __3DS__
-    // HID command 0x16 returns zero point, positive unit, and negative unit for each axis.
-    u32 *command = getThreadCommandBuffer();
-    command[0] = IPC_MakeHeader(0x16, 0, 0);
-    Result status = svcSendSyncRequest(hidHandle);
-    if (R_SUCCEEDED(status))
-        status = (Result)command[1];
-    result = (unsigned)status;
-    if (R_SUCCEEDED(status)) {
-        const s16 *reply = (const s16 *)&command[2];
-        for (int i = 0; i < 9; i++)
-            calibration[i] = reply[i];
-    }
-#endif
-    char detail[280];
+    int calibration[9];
+    const unsigned result = ReadCalibration(calibration);
+    char detail[300];
     snprintf(detail, sizeof(detail),
              "ms=%u mode=%d sens=%d coeff=%.3f accel=%d cal=0x%08x zero=%d,%d,%d pos=%d,%d,%d neg=%d,%d,%d "
-             "bias=%.2f,%.2f,%.2f",
+             "bias=%.2f,%.2f,%.2f src=%s blocks=%d",
              g_capture.durationMs, PortGyroSanitizeMode(g_config.mode), g_config.sensitivity, g_config.rawToDpsCoeff,
              g_state.accelEnabled ? 1 : 0, result, calibration[0], calibration[3], calibration[6], calibration[1],
              calibration[4], calibration[7], calibration[2], calibration[5], calibration[8], g_state.biasX,
-             g_state.biasY, g_state.biasZ);
+             g_state.biasY, g_state.biasZ, kBiasSourceNames[g_state.biasSource], g_state.biasBlocks);
     CaptureLog("gyro cap start", detail);
 }
 
@@ -331,8 +505,8 @@ void CaptureWriteRing()
 #endif
 }
 
-void CaptureFrame(int hwGyroX, int hwGyroY, int hwGyroZ, int hwAccelX, int hwAccelY, int hwAccelZ, float yawRad,
-                  float pitchRad)
+void CaptureFrame(int hwGyroX, int hwGyroY, int hwGyroZ, int hwAccelX, int hwAccelY, int hwAccelZ, bool frozen,
+                  float yawRad, float pitchRad)
 {
     const unsigned long long now = CaptureNowMs();
     if (!g_capture.headerWritten) {
@@ -352,6 +526,7 @@ void CaptureFrame(int hwGyroX, int hwGyroY, int hwGyroZ, int hwAccelX, int hwAcc
     g_capture.previousIndex = CaptureReadRing(hwGyroX, hwGyroY, hwGyroZ);
     g_capture.lineYawRad += yawRad;
     g_capture.linePitchRad += pitchRad;
+    g_capture.lineFrozen = g_capture.lineFrozen || frozen;
 
     const unsigned sinceLine = (unsigned)(now - g_capture.lineMs);
     if (g_capture.lines >= PORT_GYRO_CAPTURE_MAX_LINES ||
@@ -359,16 +534,18 @@ void CaptureFrame(int hwGyroX, int hwGyroY, int hwGyroZ, int hwAccelX, int hwAcc
         return;
     const float coeff = PortGyroSanitizeCoeff(g_config.rawToDpsCoeff);
     const float scale = g_capture.lineSamples > 0 ? 1.0f / (float)g_capture.lineSamples : 0.0f;
-    char detail[280];
+    char detail[330];
     snprintf(detail, sizeof(detail),
              "t=%u dt=%u n=%d g=%d,%d,%d m=%.1f,%.1f,%.1f a=%d,%d,%d dps=%.2f,%.2f,%.2f up=%.2f,%.2f,%.2f "
-             "b=%.2f,%.2f,%.2f out=%.3f,%.3f",
+             "b=%.2f,%.2f,%.2f src=%s blocks=%d run=%d std=%.2f frozen=%d out=%.3f,%.3f",
              (unsigned)(now - g_capture.startMs), sinceLine, g_capture.lineSamples, hwGyroX, hwGyroY, hwGyroZ,
              (float)g_capture.lineSum[0] * scale, (float)g_capture.lineSum[1] * scale,
              (float)g_capture.lineSum[2] * scale, hwAccelX, hwAccelY, hwAccelZ, (float)hwGyroX / coeff,
              (float)hwGyroY / coeff, (float)hwGyroZ / coeff,
              g_state.upX, g_state.upY, g_state.upZ, g_state.biasX, g_state.biasY, g_state.biasZ,
-             g_capture.lineYawRad / kDegToRad, g_capture.linePitchRad / kDegToRad);
+             kBiasSourceNames[g_state.biasSource], g_state.biasBlocks, g_state.still.runBlocks,
+             g_state.still.spreadDps, g_capture.lineFrozen ? 1 : 0, g_capture.lineYawRad / kDegToRad,
+             g_capture.linePitchRad / kDegToRad);
     CaptureLog("gyro cap", detail);
     g_capture.lines++;
     g_capture.lineMs = now;
@@ -376,6 +553,7 @@ void CaptureFrame(int hwGyroX, int hwGyroY, int hwGyroZ, int hwAccelX, int hwAcc
     memset(g_capture.lineSum, 0, sizeof(g_capture.lineSum));
     g_capture.lineYawRad = 0.0f;
     g_capture.linePitchRad = 0.0f;
+    g_capture.lineFrozen = false;
 }
 #endif
 
@@ -415,10 +593,14 @@ void PortGyroStateReset(PortGyroState *state)
     state->hardwareEnabled = false;
     state->accelEnabled = false;
     state->suspended = false;
+    state->consumed = false;
     state->settleFrames = 0;
+    state->biasSource = PORT_GYRO_BIAS_NONE;
+    state->biasBlocks = 0;
     state->biasX = 0.0f;
     state->biasY = 0.0f;
     state->biasZ = 0.0f;
+    memset(&state->still, 0, sizeof(state->still));
     ResetGravityReference(state);
     state->pendingYawRad = 0.0f;
     state->pendingPitchRad = 0.0f;
@@ -448,16 +630,23 @@ bool PortGyroStep(PortGyroState *state, const PortGyroConfig &cfg, int hwGyroX, 
     const float gyDps = (float)hwGyroY / coeff;
     const float gzDps = (float)hwGyroZ / coeff;
 
-    if (fabsf(gxDps) < kBiasTrackLimitDps && fabsf(gyDps) < kBiasTrackLimitDps && fabsf(gzDps) < kBiasTrackLimitDps) {
-        state->biasX += kBiasEmaAlpha * (gxDps - state->biasX);
-        state->biasY += kBiasEmaAlpha * (gyDps - state->biasY);
-        state->biasZ += kBiasEmaAlpha * (gzDps - state->biasZ);
-    }
-
     if (state->settleFrames > 0) {
         state->settleFrames--;
         return false;
     }
+
+    // Learning stops while the motion steers an aim, which a steady pan would spoil.
+    if (state->consumed) {
+        ResetStillness(&state->still);
+    } else {
+        const int rate[3] = {hwGyroX, hwGyroY, hwGyroZ};
+        state->still.accelSum[0] += hwAccelX;
+        state->still.accelSum[1] += hwAccelY;
+        state->still.accelSum[2] += hwAccelZ;
+        state->still.accelSamples++;
+        AddStillSample(state, rate, dtSec, coeff);
+    }
+    state->consumed = false;
 
     const float wx = gxDps - state->biasX;
     const float wy = gyDps - state->biasY;
@@ -583,15 +772,18 @@ void PortGyroSample(float dtSec)
 #ifdef GTASA_3DS_TEST_HARNESS
     PortGyroConfig config = g_config;
     config.mode = ActiveMode();
+    const bool frozen = g_state.consumed;
 #else
     const PortGyroConfig &config = g_config;
 #endif
     PortGyroStep(&g_state, config, hwGyroX, hwGyroY, hwGyroZ, hwAccelX, hwAccelY, hwAccelZ, dtSec, &yawRad, &pitchRad);
     g_state.pendingYawRad = yawRad;
     g_state.pendingPitchRad = pitchRad;
+    if (g_storeWaitSec > 0.0f)
+        g_storeWaitSec -= dtSec;
 #ifdef GTASA_3DS_TEST_HARNESS
     if (g_capture.active)
-        CaptureFrame(hwGyroX, hwGyroY, hwGyroZ, hwAccelX, hwAccelY, hwAccelZ, yawRad, pitchRad);
+        CaptureFrame(hwGyroX, hwGyroY, hwGyroZ, hwAccelX, hwAccelY, hwAccelZ, frozen, yawRad, pitchRad);
 #endif
 }
 
@@ -608,6 +800,7 @@ bool PortGyroConsumeAimDelta(float fovDeg, bool invertX, bool invertY, float *ou
 
     if (PortGyroSanitizeMode(g_config.mode) == PORT_GYRO_OFF || !g_state.hardwareEnabled || g_state.suspended)
         return false;
+    g_state.consumed = true;
     if (yawRad == 0.0f && pitchRad == 0.0f)
         return false;
 
@@ -639,6 +832,7 @@ bool PortGyroConsumeTurretDelta(bool invertX, bool invertY, float *outYawRad, fl
 
     if (PortGyroSanitizeMode(g_config.mode) == PORT_GYRO_OFF || !g_state.hardwareEnabled || g_state.suspended)
         return false;
+    g_state.consumed = true;
     if (yawRad == 0.0f && pitchRad == 0.0f)
         return false;
 
@@ -671,6 +865,51 @@ void PortGyroShutdown()
     DisableHardware();
 }
 
+bool PortGyroParseBias(const char *text, float bias[3])
+{
+    int hundredths[3];
+    if (!text || sscanf(text, "%d,%d,%d", &hundredths[0], &hundredths[1], &hundredths[2]) != 3)
+        return false;
+    const int limit = (int)(kBiasMaxDps * 100.0f);
+    for (int i = 0; i < 3; i++) {
+        if (hundredths[i] > limit || hundredths[i] < -limit)
+            return false;
+    }
+    for (int i = 0; i < 3; i++)
+        bias[i] = (float)hundredths[i] * 0.01f;
+    return true;
+}
+
+void PortGyroFormatBias(const float bias[3], char *text, unsigned size)
+{
+    int hundredths[3];
+    for (int i = 0; i < 3; i++)
+        hundredths[i] = (int)floorf(bias[i] * 100.0f + 0.5f);
+    snprintf(text, size, "%d,%d,%d", hundredths[0], hundredths[1], hundredths[2]);
+}
+
+void PortGyroSetStoredBias(const float bias[3])
+{
+    memcpy(g_storedBias, bias, sizeof(g_storedBias));
+    g_haveStoredBias = true;
+    if (g_state.biasBlocks == 0)
+        SetBias(&g_state, bias, PORT_GYRO_BIAS_STORED, kBiasStoredBlocks);
+}
+
+bool PortGyroTakeBiasToStore(float bias[3])
+{
+    if (g_state.biasSource != PORT_GYRO_BIAS_LEARNED || g_state.biasBlocks < kBiasStoreBlocks || g_storeWaitSec > 0.0f)
+        return false;
+    const float learned[3] = {g_state.biasX, g_state.biasY, g_state.biasZ};
+    if (g_haveStoredBias && LargestDifference(learned, g_storedBias) < kBiasStoreDps)
+        return false;
+    memcpy(g_storedBias, learned, sizeof(g_storedBias));
+    g_haveStoredBias = true;
+    g_storeWaitSec = kBiasStoreWaitSec;
+    memcpy(bias, learned, sizeof(learned));
+    return true;
+}
+
 #ifdef GTASA_3DS_TEST_HARNESS
 void PortGyroCaptureStart(int seconds)
 {
@@ -684,7 +923,7 @@ void PortGyroCaptureStart(int seconds)
     g_capture.durationMs = (unsigned)seconds * 1000u;
     g_capture.startMs = CaptureNowMs();
     g_capture.active = true;
-    // Power the sensors afresh, so the log shows the filter warming up from zero bias.
+    // Power the sensors afresh, so the log shows the filter warming up.
     DisableHardware();
 }
 
@@ -736,6 +975,8 @@ void PortGyroHostResetForTest(PortGyroHostBackend *backend)
     g_config.rawToDpsCoeff = PORT_GYRO_DEFAULT_COEFF;
     PortGyroStateReset(&g_state);
     g_exiting = false;
+    g_haveStoredBias = false;
+    g_storeWaitSec = 0.0f;
 #ifdef GTASA_3DS_TEST_HARNESS
     memset(&g_capture, 0, sizeof(g_capture));
 #endif

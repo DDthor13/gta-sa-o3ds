@@ -807,6 +807,9 @@ void MessageLoop()
     }
     lastGyroMs = nowGyroMs;
     PortGyroSample(dtSec);
+    // A settings write takes several frames, which only a menu can hide.
+    if (inMenu)
+        PortFrontendStoreGyroBias();
 
     static touchPosition lastTouch = {0, 0};
     static bool touchActive = false;
@@ -1278,6 +1281,7 @@ int main(int argc, char **argv)
         FrontEndMenuManager.m_WantsToRestartGame = false;
     }
 
+    PortFrontendStoreGyroBias();
     // Disable gyroscope sensor and stop any running updater worker before tearing down.
     PortGyroShutdown();
     PortUpdateShutdown();

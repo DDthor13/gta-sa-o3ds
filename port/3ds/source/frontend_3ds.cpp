@@ -816,6 +816,25 @@ void SetGyroSensitivity(int32 level)
     PortGyroSetSensitivity(clamped);
 }
 
+// The bias belongs to the console, so restoring the default controls keeps it.
+static void LoadGyroBias()
+{
+    char text[48];
+    float bias[3];
+    if (ReadRegistryValue("GyroBias", text, NULL, sizeof(text)) == 0 && PortGyroParseBias(text, bias))
+        PortGyroSetStoredBias(bias);
+}
+
+void PortFrontendStoreGyroBias()
+{
+    float bias[3];
+    if (!PortGyroTakeBiasToStore(bias))
+        return;
+    char text[48];
+    PortGyroFormatBias(bias, text, sizeof(text));
+    WriteRegistryString("GyroBias", text);
+}
+
 void PortFrontendResetControlsDefaults()
 {
     SetCirclePadSensitivity(PORT_3DS_CPAD_SENS_DEFAULT);
@@ -940,6 +959,7 @@ void PortFrontendOnLoadSettings(CMenuManager *menu)
     GetStickCurve();
     PortGyroSetMode(GetGyroAimMode());
     PortGyroSetSensitivity(GetGyroSensitivity());
+    LoadGyroBias();
 }
 
 bool PortFrontendHandleOption(CMenuManager *menu, uint8 action, int8 leftRight)

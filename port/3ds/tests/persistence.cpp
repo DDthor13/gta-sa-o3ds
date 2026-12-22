@@ -142,6 +142,7 @@ int SettingsChild(const char *mode)
         PortSettingsSetInt("GTA:San Andreas", "StickCurve", PORT_3DS_STICK_CURVE_FINE);
         PortSettingsSetInt("GTA:San Andreas", "GyroAim", PORT_GYRO_AIMING);
         PortSettingsSetInt("GTA:San Andreas", "GyroSensitivity", 8);
+        PortSettingsSetString("GTA:San Andreas", "GyroBias", "-167,-118,-237");
         return 0;
     }
 
@@ -158,10 +159,13 @@ int SettingsChild(const char *mode)
         ok = PortSettingsGetInt("GTA:San Andreas", "StickCurve", &stickCurve) && ok;
         ok = PortSettingsGetInt("GTA:San Andreas", "GyroAim", &gyroAim) && ok;
         ok = PortSettingsGetInt("GTA:San Andreas", "GyroSensitivity", &gyroSens) && ok;
+        char gyroBias[48] = {0};
+        ok = PortSettingsGetString("GTA:San Andreas", "GyroBias", gyroBias, sizeof(gyroBias)) && ok;
         if (!ok || cpadSens != 75 || cstickSens != 140 || cstickDeadzone != 25 ||
-            stickCurve != PORT_3DS_STICK_CURVE_FINE || gyroAim != PORT_GYRO_AIMING || gyroSens != 8) {
-            fprintf(stderr, "controls reload failed: cpad=%d sens=%d dz=%d curve=%d gyro=%d gsens=%d\n", cpadSens,
-                    cstickSens, cstickDeadzone, stickCurve, gyroAim, gyroSens);
+            stickCurve != PORT_3DS_STICK_CURVE_FINE || gyroAim != PORT_GYRO_AIMING || gyroSens != 8 ||
+            strcmp(gyroBias, "-167,-118,-237") != 0) {
+            fprintf(stderr, "controls reload failed: cpad=%d sens=%d dz=%d curve=%d gyro=%d gsens=%d gbias=%s\n",
+                    cpadSens, cstickSens, cstickDeadzone, stickCurve, gyroAim, gyroSens, gyroBias);
             return 1;
         }
         return 0;
@@ -386,6 +390,7 @@ void CheckGalleryAndControlsSettings(const char *program)
     // Verify all 3DS control settings map into the [Controls] section.
     const char *controlKeys[] = {
         "CirclePadSensitivity", "CStickSensitivity", "CStickDeadzone", "StickCurve", "GyroAim", "GyroSensitivity",
+        "GyroBias",
     };
     for (size_t i = 0; i < sizeof(controlKeys) / sizeof(controlKeys[0]); i++) {
         const char *section = NULL;
@@ -420,6 +425,8 @@ void CheckGalleryAndControlsSettings(const char *program)
         CHECK(doc.Get("Controls", "StickCurve", &val) && val == "1");
         CHECK(doc.Get("Controls", "GyroAim", &val) && val == "0");
         CHECK(doc.Get("Controls", "GyroSensitivity", &val) && val == "5");
+        // No bias is written until one has been learned.
+        CHECK(!doc.Has("Controls", "GyroBias"));
     }
 
     // Verify round-trip write and reload across processes.

@@ -257,38 +257,26 @@ void TestCoeffDivisionAndFallback()
     CHECK(Near(pitchNan, expectedFallbackPitch, 1e-6f));
 }
 
-void TestSettleWindowAndBiasWarmup()
+void TestSettleWindow()
 {
     PortGyroState state;
     PortGyroStateReset(&state);
     state.hardwareEnabled = true;
     state.settleFrames = PORT_GYRO_SETTLE_FRAMES;
 
-    // Quiet settle frames emit zero delta while warming 3-axis bias and locking world-up.
+    // Settle frames emit nothing and teach nothing, but they lock world-up.
     PortGyroConfig cfg = MakeConfig(PORT_GYRO_AIMING, 5, 10.0f);
     float yaw = 1.0f;
     float pitch = 1.0f;
     for (int i = 0; i < PORT_GYRO_SETTLE_FRAMES; i++) {
-        CHECK(!PortGyroStep(&state, cfg, -20, 10, 20, kAccelUprightX, kAccelUprightY, kAccelUprightZ, 0.03f, &yaw,
-                            &pitch));
-        CHECK(yaw == 0.0f && pitch == 0.0f);
-        CHECK(state.settleFrames == PORT_GYRO_SETTLE_FRAMES - 1 - i);
-    }
-    CHECK(state.upValid);
-    CHECK(Near(state.upZ, 1.0f, 1e-6f));
-    CHECK(state.biasX < -0.1f && state.biasX > -0.2f);
-    CHECK(state.biasY > 0.05f && state.biasY < 0.15f);
-    CHECK(state.biasZ > 0.1f && state.biasZ < 0.2f);
-
-    // Motion during settle frames suppresses output without poisoning bias.
-    PortGyroStateReset(&state);
-    state.hardwareEnabled = true;
-    state.settleFrames = PORT_GYRO_SETTLE_FRAMES;
-    for (int i = 0; i < PORT_GYRO_SETTLE_FRAMES; i++) {
         CHECK(!PortGyroStep(&state, cfg, -500, 0, 500, kAccelUprightX, kAccelUprightY, kAccelUprightZ, 0.03f, &yaw,
                             &pitch));
         CHECK(yaw == 0.0f && pitch == 0.0f);
+        CHECK(state.settleFrames == PORT_GYRO_SETTLE_FRAMES - 1 - i);
+        CHECK(state.still.samples == 0);
     }
+    CHECK(state.upValid);
+    CHECK(Near(state.upZ, 1.0f, 1e-6f));
     CHECK(state.biasX == 0.0f && state.biasY == 0.0f && state.biasZ == 0.0f);
 
     // First frame after settle emits live motion immediately.
@@ -299,7 +287,7 @@ void TestSettleWindowAndBiasWarmup()
     CHECK(Near(pitch, expected, 1e-6f));
 }
 
-void TestDeadbandAndBiasEmaConvergence()
+void TestDeadband()
 {
     PortGyroState state;
     PortGyroStateReset(&state);
@@ -313,25 +301,245 @@ void TestDeadbandAndBiasEmaConvergence()
     CHECK(yaw == 0.0f && pitch == 0.0f);
 
     // Soft deadband subtracts 1.5 deg/s continuously above the tremor threshold.
-    PortGyroStateReset(&state);
-    state.hardwareEnabled = true;
     CHECK(PortGyroStep(&state, cfg, 45, 0, 45, kAccelUprightX, kAccelUprightY, kAccelUprightZ, 0.02f, &yaw, &pitch));
     float expected = (4.5f - 1.5f) * 0.02f * kDegToRad;
     CHECK(Near(yaw, expected, 1e-6f));
     CHECK(Near(pitch, -expected, 1e-6f));
-    // Fast motion above 3 deg/s must not pull the bias tracker.
-    CHECK(state.biasX == 0.0f && state.biasY == 0.0f && state.biasZ == 0.0f);
+}
 
-    // Constant resting drift below 3 deg/s converges 3-axis bias and silences output.
-    PortGyroStateReset(&state);
-    state.hardwareEnabled = true;
-    for (int i = 0; i < 250; i++)
-        CHECK(PortGyroStep(&state, cfg, -25, 15, 20, kAccelUprightX, kAccelUprightY, kAccelUprightZ, 0.03f, &yaw,
-                           &pitch));
-    CHECK(Near(state.biasX, -2.5f, 0.02f));
-    CHECK(Near(state.biasY, 1.5f, 0.02f));
-    CHECK(Near(state.biasZ, 2.0f, 0.02f));
-    CHECK(yaw == 0.0f && pitch == 0.0f);
+// A console with a constant sensor offset, held at 45 degrees by a trembling hand.
+struct Hand {
+    PortGyroHostBackend backend;
+    int offset[3];
+    float tremorDps;
+    float resonance[3][2];
+    unsigned seed;
+    // Totals of the last movement, in degrees.
+    float yawDeg;
+    float pitchDeg;
+};
+
+const float kCounts = 14.375f;
+const float kSampleHz = 30.0f;
+
+void StartHand(Hand *hand, int offsetX, int offsetY, int offsetZ, float tremorDps)
+{
+    memset(hand, 0, sizeof(*hand));
+    hand->backend.rawToDpsCoeff = kCounts;
+    hand->backend.hwAccelY = -362;
+    hand->backend.hwAccelZ = -362;
+    hand->offset[0] = offsetX;
+    hand->offset[1] = offsetY;
+    hand->offset[2] = offsetZ;
+    hand->tremorDps = tremorDps;
+    hand->seed = 1;
+    PortGyroHostResetForTest(&hand->backend);
+    PortGyroSetMode(PORT_GYRO_AIMING);
+}
+
+// Hand tremor near 9 Hz with the given spread on one axis, the same in every run.
+float Tremor(Hand *hand, int axis)
+{
+    const float radius = 0.9f;
+    const float turn = 2.0f * 3.14159265f * 9.0f / kSampleHz;
+    float noise = -6.0f;
+    for (int i = 0; i < 12; i++) {
+        hand->seed = hand->seed * 1103515245u + 12345u;
+        noise += (float)((hand->seed >> 16) & 0x7fff) / 32767.0f;
+    }
+    const float square = radius * radius;
+    float *last = hand->resonance[axis];
+    const float value = 2.0f * radius * cosf(turn) * last[0] - square * last[1] + noise;
+    last[1] = last[0];
+    last[0] = value;
+    const float variance =
+        (1.0f + square) / ((1.0f - square) * (1.0f + square * square - 2.0f * square * cosf(2.0f * turn)));
+    return value / sqrtf(variance) * hand->tremorDps;
+}
+
+int Counts(float value)
+{
+    return (int)floorf(value + 0.5f);
+}
+
+// Turns at a steady yaw and pitch rate in gameplay, steering an aim camera or not.
+void Turn(Hand *hand, float seconds, float yawDps, float pitchDps, bool aiming)
+{
+    const float share = 0.70710678f;
+    const int frames = (int)(seconds * 30.0f + 0.5f);
+    hand->yawDeg = 0.0f;
+    hand->pitchDeg = 0.0f;
+    for (int i = 0; i < frames; i++) {
+        hand->backend.hwGyroX = hand->offset[0] + Counts((Tremor(hand, 0) - pitchDps) * kCounts);
+        hand->backend.hwGyroY = hand->offset[1] + Counts((Tremor(hand, 1) + yawDps * share) * kCounts);
+        hand->backend.hwGyroZ = hand->offset[2] + Counts((Tremor(hand, 2) + yawDps * share) * kCounts);
+        PortGyroSyncActive(true);
+        PortGyroSample(1.0f / 30.0f);
+        float yaw = 0.0f;
+        float pitch = 0.0f;
+        if (aiming)
+            PortGyroConsumeAimDelta(70.0f, false, false, &yaw, &pitch);
+        hand->yawDeg += yaw / kDegToRad;
+        hand->pitchDeg += pitch / kDegToRad;
+    }
+}
+
+void PowerCycle()
+{
+    PortGyroSyncActive(false);
+    PortGyroSyncActive(true);
+}
+
+bool BiasNear(const Hand &hand, const float bias[3], float limit)
+{
+    return Near(bias[0], hand.offset[0] / kCounts, limit) && Near(bias[1], hand.offset[1] / kCounts, limit) &&
+           Near(bias[2], hand.offset[2] / kCounts, limit);
+}
+
+void TestBiasLearning()
+{
+    Hand hand;
+    float bias[3];
+
+    // An offset of 4 deg/s is learned from rest, however far it is from zero.
+    StartHand(&hand, 58, -58, 58, 0.1f);
+    Turn(&hand, 10.0f, 0.0f, 0.0f, false);
+    CHECK(PortGyroTakeBiasToStore(bias) && BiasNear(hand, bias, 0.1f));
+    Turn(&hand, 10.0f, 0.0f, 0.0f, true);
+    CHECK(fabsf(hand.yawDeg) < 0.1f && fabsf(hand.pitchDeg) < 0.1f);
+
+    // Hand tremor of 2 deg/s slows nothing down.
+    StartHand(&hand, 58, -58, 58, 2.0f);
+    Turn(&hand, 15.0f, 0.0f, 0.0f, false);
+    CHECK(PortGyroTakeBiasToStore(bias) && BiasNear(hand, bias, 0.4f));
+
+    // Two seconds of stillness are enough for a first estimate.
+    StartHand(&hand, -24, -17, -34, 0.3f);
+    Turn(&hand, 2.5f, 0.0f, 0.0f, false);
+    Turn(&hand, 1.0f, 10.0f, 0.0f, true);
+    const float left = hand.yawDeg;
+    Turn(&hand, 1.0f, -10.0f, 0.0f, true);
+    CHECK(left > 0.0f && Near(-hand.yawDeg / left, 1.0f, 0.05f));
+
+    // The estimate survives the sensors being powered down between aims.
+    for (int rate = 10; rate <= 60; rate += 50) {
+        StartHand(&hand, -24, -17, -34, 0.3f);
+        Turn(&hand, 15.0f, 0.0f, 0.0f, false);
+        PowerCycle();
+        Turn(&hand, 0.2f, 0.0f, 0.0f, true);
+        Turn(&hand, 1.0f, (float)rate, 0.0f, true);
+        const float cycledLeft = hand.yawDeg;
+        PowerCycle();
+        Turn(&hand, 0.2f, 0.0f, 0.0f, true);
+        Turn(&hand, 1.0f, (float)-rate, 0.0f, true);
+        CHECK(cycledLeft > 0.0f && Near(-hand.yawDeg / cycledLeft, 1.0f, 0.05f));
+        CHECK(hand.backend.enableCalls == 3 && hand.backend.calibrationReads == 1);
+    }
+}
+
+// The bias a second session would start from after storing the current one.
+void Learn(Hand *hand, float bias[3])
+{
+    StartHand(hand, -24, -17, -34, 0.3f);
+    Turn(hand, 20.0f, 0.0f, 0.0f, false);
+    CHECK(PortGyroTakeBiasToStore(bias) && BiasNear(*hand, bias, 0.1f));
+}
+
+void TestBiasRejectsMotion()
+{
+    Hand hand;
+    float bias[3];
+    float before[3];
+
+    // A slow steady pan or tilt is not taken for an offset, though its rate is constant.
+    const float pans[4][2] = {{3.0f, 0.0f}, {-3.0f, 0.0f}, {0.0f, 3.0f}, {1.5f, 0.0f}};
+    for (int i = 0; i < 4; i++) {
+        Learn(&hand, before);
+        Turn(&hand, 8.0f, pans[i][0], pans[i][1], false);
+        Turn(&hand, 1.0f, 0.0f, 0.0f, true);
+        CHECK(fabsf(hand.yawDeg) < 0.1f && fabsf(hand.pitchDeg) < 0.1f);
+    }
+
+    // While the motion steers an aim, nothing is learned however long the pan lasts.
+    Learn(&hand, before);
+    Turn(&hand, 60.0f, 1.0f, 0.0f, true);
+    CHECK(!PortGyroTakeBiasToStore(bias));
+    Turn(&hand, 1.0f, 10.0f, 0.0f, true);
+    const float left = hand.yawDeg;
+    Turn(&hand, 1.0f, -10.0f, 0.0f, true);
+    CHECK(Near(-hand.yawDeg / left, 1.0f, 0.05f));
+
+    // Shaking has a wide spread, so its blocks are dropped even with a zero mean.
+    StartHand(&hand, -24, -17, -34, 8.0f);
+    Turn(&hand, 30.0f, 0.0f, 0.0f, false);
+    CHECK(!PortGyroTakeBiasToStore(bias));
+}
+
+void TestBiasSeedAndStorage()
+{
+    Hand hand;
+    float bias[3] = {0.0f, 0.0f, 0.0f};
+
+    // The console's own zero point is a first guess that two still seconds replace.
+    StartHand(&hand, -24, -17, -34, 0.1f);
+    const int zero[9] = {-24, 466, -466, -17, 466, -466, -34, 466, -466};
+    memcpy(hand.backend.calibration, zero, sizeof(zero));
+    Turn(&hand, 0.2f, 0.0f, 0.0f, true);
+    Turn(&hand, 1.0f, 0.0f, 0.0f, true);
+    CHECK(hand.backend.calibrationReads == 1);
+    CHECK(fabsf(hand.yawDeg) < 0.05f && fabsf(hand.pitchDeg) < 0.05f);
+    CHECK(!PortGyroTakeBiasToStore(bias));
+
+    // A zero point far outside a plausible offset is ignored, as is a failed read.
+    for (int i = 0; i < 2; i++) {
+        StartHand(&hand, 0, 0, 0, 0.0f);
+        hand.backend.calibration[6] = 2048;
+        hand.backend.calibrationShouldFail = i == 1;
+        Turn(&hand, 1.0f, 0.0f, 0.0f, true);
+        CHECK(hand.yawDeg == 0.0f && hand.pitchDeg == 0.0f);
+    }
+
+    // A stored bias works from the first frame and leaves the console calibration unread.
+    StartHand(&hand, -24, -17, -34, 0.1f);
+    CHECK(PortGyroParseBias("-167,-118,-237", bias));
+    PortGyroSetStoredBias(bias);
+    Turn(&hand, 1.2f, 0.0f, 0.0f, true);
+    CHECK(hand.backend.calibrationReads == 0);
+    CHECK(fabsf(hand.yawDeg) < 0.05f && fabsf(hand.pitchDeg) < 0.05f);
+
+    // An unchanged bias is never written again; a changed one is, but not before five minutes.
+    Turn(&hand, 20.0f, 0.0f, 0.0f, false);
+    CHECK(!PortGyroTakeBiasToStore(bias));
+    hand.offset[2] = -40;
+    Turn(&hand, 40.0f, 0.0f, 0.0f, false);
+    CHECK(PortGyroTakeBiasToStore(bias) && BiasNear(hand, bias, 0.1f));
+    CHECK(!PortGyroTakeBiasToStore(bias));
+    hand.offset[2] = -20;
+    Turn(&hand, 280.0f, 0.0f, 0.0f, false);
+    CHECK(!PortGyroTakeBiasToStore(bias));
+    Turn(&hand, 25.0f, 0.0f, 0.0f, false);
+    CHECK(PortGyroTakeBiasToStore(bias) && BiasNear(hand, bias, 0.1f));
+
+    // A stored value that no longer fits is replaced after as much contrary rest.
+    StartHand(&hand, 58, -58, 58, 0.3f);
+    CHECK(PortGyroParseBias("-167,-118,-237", bias));
+    PortGyroSetStoredBias(bias);
+    Turn(&hand, 6.0f, 0.0f, 0.0f, false);
+    CHECK(!PortGyroTakeBiasToStore(bias));
+    Turn(&hand, 6.0f, 0.0f, 0.0f, false);
+    CHECK(PortGyroTakeBiasToStore(bias) && BiasNear(hand, bias, 0.1f));
+
+    // The settings text keeps hundredths and rejects anything incomplete or implausible.
+    char text[48];
+    const float written[3] = {-1.674f, 0.0f, 12.346f};
+    PortGyroFormatBias(written, text, sizeof(text));
+    CHECK(strcmp(text, "-167,0,1235") == 0);
+    CHECK(PortGyroParseBias(text, bias) && Near(bias[0], -1.67f, 1e-4f) && Near(bias[2], 12.35f, 1e-4f));
+    CHECK(!PortGyroParseBias("", bias));
+    CHECK(!PortGyroParseBias(NULL, bias));
+    CHECK(!PortGyroParseBias("1,2", bias));
+    CHECK(!PortGyroParseBias("0,0,2001", bias));
+    CHECK(!PortGyroParseBias("off", bias));
 }
 
 void TestSpikeAndDtClamps()
@@ -699,14 +907,15 @@ void TestCapture()
     PortGyroCaptureStop();
     CHECK(backend.captureSummaries == 1);
 
-    // With gyro aiming on, a capture restarts the filter and aim deltas still reach the camera.
+    // With gyro aiming on, a capture power-cycles the sensors and aim deltas still reach the camera.
     PortGyroSetMode(PORT_GYRO_AIMING);
     CaptureFrames(&backend, 10, 33);
     CHECK(backend.enableCalls == 2);
     PortGyroCaptureStart(1);
     CHECK(backend.disableCalls == 2 && backend.accelDisableCalls == 2);
     CaptureFrames(&backend, 5, 33);
-    CHECK(backend.enableCalls == 3 && strstr(backend.captureText, " b=0.00,0.00,0.00 ") != NULL);
+    CHECK(backend.enableCalls == 3);
+    CHECK(strstr(backend.captureText, " b=0.00,0.00,0.00 src=console blocks=0 run=0 ") != NULL);
     CHECK(PortGyroConsumeAimDelta(70.0f, false, false, &beta, &alpha));
     CaptureFrames(&backend, 40, 33);
     CHECK(!PortGyroCaptureActive() && backend.captureSummaries == 2);
@@ -759,8 +968,11 @@ int main()
     TestOffModeAndInactiveGuards();
     TestOrientationsAndRollRejection();
     TestCoeffDivisionAndFallback();
-    TestSettleWindowAndBiasWarmup();
-    TestDeadbandAndBiasEmaConvergence();
+    TestSettleWindow();
+    TestDeadband();
+    TestBiasLearning();
+    TestBiasRejectsMotion();
+    TestBiasSeedAndStorage();
     TestSpikeAndDtClamps();
     TestSensitivityScaling();
     TestRuntimeFovInvertOverwriteAndIdempotence();
