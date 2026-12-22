@@ -210,6 +210,9 @@ enum Port3dsScriptCommand
     PORT3DS_SCRIPT_CAM_TRACK,
     PORT3DS_SCRIPT_CAM_ORBIT,
     PORT3DS_SCRIPT_CAM_OFF,
+    // soundfile LABEL / soundfile -: write the mixed sound to a WAV file, or complete that file:
+    // - a new label completes the running file first, and so does the end of the run
+    PORT3DS_SCRIPT_SOUND_FILE,
 };
 
 // Camera command lengths are stored in hundredths of a metre.

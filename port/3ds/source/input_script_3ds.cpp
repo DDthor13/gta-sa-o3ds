@@ -137,6 +137,7 @@ const CommandName commandNames[] = {
     {"camfrom", PORT3DS_SCRIPT_CAM_FROM}, {"camlook", PORT3DS_SCRIPT_CAM_LOOK},
     {"campath", PORT3DS_SCRIPT_CAM_PATH}, {"camtrack", PORT3DS_SCRIPT_CAM_TRACK},
     {"camorbit", PORT3DS_SCRIPT_CAM_ORBIT}, {"camoff", PORT3DS_SCRIPT_CAM_OFF},
+    {"soundfile", PORT3DS_SCRIPT_SOUND_FILE},
 };
 
 struct ButtonName
@@ -827,6 +828,10 @@ bool ParseCommand(int command, char **fields, int count, Port3dsScriptStep *step
         if (count > 1 || (count == 1 && strcasecmp(fields[0], "ease") != 0))
             return false;
         value[0] = count == 1;
+        break;
+    case PORT3DS_SCRIPT_SOUND_FILE:
+        if (count != 1 || !ParseLabel(fields[0], step->label))
+            return false;
         break;
     }
     step->command = command;

@@ -35,6 +35,10 @@ a stale copy before the run and saves the file as measure.log next to native.log
 when the run wrote one, so a console run and an emulator run of one script give
 two files that diff.
 
+A script's soundfile steps write the game's mixed sound to WAV files. The runner
+removes stale ones before the run and moves the new ones to sound/ next to
+native.log.
+
 --sd-file NAME=HOSTFILE (repeatable) places HOSTFILE as NAME under
 sdmc/3ds/gtasa/user/ of the run's profile for this run only; NAME= with no
 host file places an empty marker such as flush-explicit. NAME stays inside the
@@ -145,6 +149,8 @@ NATIVE_LOG = Path("3ds/gtasa/user/headless.log")
 PREVIOUS_NATIVE_LOG = Path("3ds/gtasa/user/headless.prev.log")
 # Unrotated measurement log written by scripted runs
 MEASURE_LOG = Path("3ds/gtasa/user/measure.log")
+# WAV files written by the soundfile script command
+SOUND_DIRECTORY = Path("3ds/gtasa/user/Sound")
 LOG_GAP_LINE = b"[runner] native log gap: rotated more than once between reads\n"
 CONTROL_MARKER = "test switch: player control"
 NEW_GAME_MARKER = Path("3ds/gtasa/user/test-new-game")
@@ -913,6 +919,19 @@ def copy_log(source, destination):
         destination.write_text("", encoding="utf-8")
 
 
+def take_sound_files(profile, output=None):
+    # Move the game's WAV files to output, or delete them without one; returns their names
+    names = []
+    for source in sorted((profile / AZAHAR_DATA / "sdmc" / SOUND_DIRECTORY).glob("*.wav")):
+        if output is None:
+            source.unlink()
+        else:
+            output.mkdir(exist_ok=True)
+            shutil.move(source, output / source.name)
+        names.append(source.name)
+    return names
+
+
 def run_attempt(options, profile, app, mode):
     output = options.output / mode
     shutil.rmtree(output, ignore_errors=True)
@@ -940,6 +959,7 @@ def run_attempt(options, profile, app, mode):
         previous_log.unlink(missing_ok=True)
         # Remove any stale measurement log from an earlier run
         measure_log.unlink(missing_ok=True)
+        take_sound_files(profile)
         emulator_log.write_text("", encoding="utf-8")
         factor_3d = getattr(options, "factor_3d", None)
         render_3d = getattr(options, "render_3d", None)
@@ -1012,6 +1032,7 @@ def run_attempt(options, profile, app, mode):
         if measure_log.is_file():
             shutil.copyfile(measure_log, output / "measure.log")
             result["measure_log_bytes"] = measure_log.stat().st_size
+        result["sounds"] = take_sound_files(profile, output / "sound")
         copy_log(emulator_log, output / "azahar.log")
     emulator_text = (output / "azahar.log").read_text(encoding="utf-8", errors="replace")
     fault = find_fault(emulator_text)

@@ -31,6 +31,7 @@
 #include "render_3ds.h"
 #include "screen_grab_3ds.h"
 #include "repeatable_3ds.h"
+#include "sound_dump_3ds.h"
 #include "startup_3ds.h"
 #include "stream_counters_3ds.h"
 #include "sweep_ground_3ds.h"
@@ -1922,6 +1923,65 @@ void TestInputShot(const char *label)
     PortDiagEvent("test input: shot", detail);
 }
 
+// Path of the running sound file, empty while none is written.
+char testSoundPath[64];
+// A file opened by the last step, whose sound starts with the next frame.
+bool testSoundOpened;
+
+// Complete the running sound file and log its length against the game clock.
+void TestInputSoundStop()
+{
+    if (!testSoundPath[0])
+        return;
+    char detail[160];
+    PortSoundDumpResult result;
+    uint32 clock = CTimer::GetTimeInMilliseconds();
+    memset(&result, 0, sizeof(result));
+    PortSoundDumpStop(&result);
+    snprintf(detail, sizeof(detail), "stop %s samples=%u dropped=%u clock=%u frame=%u%s",
+             strrchr(testSoundPath, '/') + 1, (unsigned)result.frames, (unsigned)result.dropped, (unsigned)clock,
+             (unsigned)CTimer::m_FrameCounter, result.ok ? "" : " WRITE FAILED");
+    PortDiagEvent("test input: soundfile", detail);
+    testSoundPath[0] = '\0';
+    testSoundOpened = false;
+}
+
+// Log the start of a sound file against the game clock.
+void TestInputSoundLog(const char *what)
+{
+    char detail[160];
+    snprintf(detail, sizeof(detail), "%s %s samples=0 clock=%u frame=%u", what, strrchr(testSoundPath, '/') + 1,
+             (unsigned)CTimer::GetTimeInMilliseconds(), (unsigned)CTimer::m_FrameCounter);
+    PortDiagEvent("test input: soundfile", detail);
+}
+
+// Start the sound once the game clock has counted the time spent opening the file.
+void TestInputSoundStart()
+{
+    if (!testSoundOpened)
+        return;
+    testSoundOpened = false;
+    PortSoundDumpStart();
+    TestInputSoundLog("start");
+}
+
+// Open a sound file named after the script and the label, or only end the running one for "-".
+void TestInputSoundFile(const char *label)
+{
+    static const char dir[] = "sdmc:/3ds/gtasa/user/Sound";
+    TestInputSoundStop();
+    if (strcmp(label, "-") == 0)
+        return;
+    mkdir(dir, 0777);
+    snprintf(testSoundPath, sizeof(testSoundPath), "%s/%s-%s.wav", dir,
+             testInputName[0] ? testInputName : "run", label);
+    testSoundOpened = PortSoundDumpOpen(testSoundPath);
+    if (!testSoundOpened) {
+        TestInputSoundLog("START FAILED");
+        testSoundPath[0] = '\0';
+    }
+}
+
 void TestInputSnapReport(const Port3dsScriptStep &step)
 {
     TestInputSnapLine(step);
@@ -3418,6 +3478,9 @@ void TestInputCommandUpdate()
         case PORT3DS_SCRIPT_CAM_OFF:
             TestInputCamera(step);
             break;
+        case PORT3DS_SCRIPT_SOUND_FILE:
+            TestInputSoundFile(step.label);
+            break;
         default:
             break;
         }
@@ -3748,6 +3811,7 @@ void PortTestHarnessTickPlaying()
     }
     if (testSkip)
         TestSkipUpdate();
+    TestInputSoundStart();
     // Run scripted warp and snap commands before the idle step.
     if (testInputActive)
         TestInputCommandUpdate();
@@ -3823,6 +3887,7 @@ bool PortTestSkipEnabled()
 
 void PortTestHarnessShutdown()
 {
+    TestInputSoundStop();
     TestInputLocalLightClear();
     TestLoadSaveVerify();
 }

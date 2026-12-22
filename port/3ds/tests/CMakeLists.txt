@@ -533,6 +533,12 @@ set_property(TARGET screen_grab_3ds_test PROPERTY CXX_STANDARD 98)
 target_include_directories(screen_grab_3ds_test PRIVATE ../source)
 add_test(NAME screen_grab_3ds COMMAND screen_grab_3ds_test)
 
+# Verify the sound file's WAV header, block queue order, sample count, and dropped block accounting
+add_executable(sound_dump_3ds_test sound_dump_3ds.cpp)
+set_property(TARGET sound_dump_3ds_test PROPERTY CXX_STANDARD 98)
+target_include_directories(sound_dump_3ds_test PRIVATE ../include ../source)
+add_test(NAME sound_dump_3ds COMMAND sound_dump_3ds_test)
+
 # Verify New 3DS gyroscope filter math, FOV scaling, and refcount-safe power transitions
 add_executable(gyro_3ds_test gyro_3ds.cpp ../source/gyro_3ds.cpp)
 set_property(TARGET gyro_3ds_test PROPERTY CXX_STANDARD 98)
