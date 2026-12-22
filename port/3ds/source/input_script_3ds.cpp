@@ -34,7 +34,9 @@ const long VEHICLE_LOD_MAX = 1000;
 // Maximum sweep movement speed in metres per second.
 const long SWEEP_SPEED_MAX = 60;
 // Maximum scripted driving speed in metres per second.
-const long DRIVE_SPEED_MAX = 40;
+const long DRIVE_SPEED_MAX = 60;
+// Maximum speed of a scripted chase in metres per second.
+const long CHASE_SPEED_MAX = 40;
 // Stick deflection above which a driven turn slows down, near 30 degrees off.
 const int DRIVE_TURN_STICK = 104;
 // Driven steering starts outside the Circle Pad deadzone and grows faster.
@@ -1035,7 +1037,7 @@ bool ParseCommand(int command, char **fields, int count, Port3dsScriptStep *step
         if (count != 4 || !ParseLabel(fields[0], step->label) || strcmp(fields[0], "-") == 0 ||
             !ParseNumber(fields[1], -CHASE_RIGHT_MAX, CHASE_RIGHT_MAX, &value[0]) ||
             !ParseNumber(fields[2], -CHASE_FRONT_MAX, CHASE_FRONT_MAX, &value[1]) ||
-            !ParseNumber(fields[3], 1, DRIVE_SPEED_MAX, &value[2]))
+            !ParseNumber(fields[3], 1, CHASE_SPEED_MAX, &value[2]))
             return false;
         value[3] = 1;
         break;

@@ -16,6 +16,10 @@
 #include "../FrontEnd/hud.h"
 #include "../Text/messages.h"
 #include "../Text/text.h"
+#if defined(PLATFORM_3DS) && defined(GTASA_3DS_TEST_HARNESS)
+// Test harness log of a stunt jump: 0 started, 1 in the air, 2 landed, 3 finished, 4 waiting in the start box.
+void PortTestStuntJump(int stage, int jump, CVehicle *pVehicle, bool bHitReward);
+#endif
 
 int32 CStuntJumpManager::m_iNumCompleted;
 int32 CStuntJumpManager::m_iNumJumps;
@@ -95,6 +99,14 @@ void CStuntJumpManager::Update()
         if (pVehicle->GetVehicleAppearance() == APR_PLANE || pVehicle->GetVehicleAppearance() == APR_HELI)
             return;
 
+#if defined(PLATFORM_3DS) && defined(GTASA_3DS_TEST_HARNESS)
+        for (int32 i = 0; i < NUM_STUNT_JUMPS; i++)
+        {
+            if (!mp_poolStuntJumps->GetIsFree(i) &&
+                mp_poolStuntJumps->GetSlot(i)->m_bbStart.IsPointWithin(pVehicle->GetPosition()))
+                PortTestStuntJump(4, i, pVehicle, m_bHitReward);
+        }
+#endif
         if (pVehicle->m_nNoOfCollisionRecords != 0)
             return;
 
@@ -125,6 +137,9 @@ void CStuntJumpManager::Update()
                     CTimer::SetTimeScale(STUNTJUMP_TIME_SCALE);
                     TheCamera.SetCamPositionForFixedMode(mp_Active->m_vecCamera, CVector(0.0f, 0.0f, 0.0f));
                     TheCamera.TakeControl(pVehicle, CCam::MODE_FIXED, CCamera::TRANS_JUMP_CUT, 1);
+#if defined(PLATFORM_3DS) && defined(GTASA_3DS_TEST_HARNESS)
+                    PortTestStuntJump(0, i, pVehicle, m_bHitReward);
+#endif
                 }
             }
         }
@@ -160,6 +175,9 @@ void CStuntJumpManager::Update()
                 m_bHitReward = true;
         }
 
+#if defined(PLATFORM_3DS) && defined(GTASA_3DS_TEST_HARNESS)
+        PortTestStuntJump(bRestore ? 2 : 1, mp_poolStuntJumps->GetJustIndex(mp_Active), pVehicle, m_bHitReward);
+#endif
         if (bRestore)
         {
             m_jumpState = JUMP_LANDED;
@@ -187,6 +205,9 @@ void CStuntJumpManager::Update()
 
         CTimer::SetTimeScale(1.0f);
         TheCamera.RestoreWithJumpCut();
+#if defined(PLATFORM_3DS) && defined(GTASA_3DS_TEST_HARNESS)
+        PortTestStuntJump(3, mp_poolStuntJumps->GetJustIndex(mp_Active), pVehicle, m_bHitReward);
+#endif
 
         if (m_bHitReward && !mp_Active->m_bPassed)
         {

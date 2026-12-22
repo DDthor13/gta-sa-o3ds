@@ -5497,6 +5497,54 @@ bool PortTestTrafficOff()
     return testInputActive && testTrafficOff;
 }
 
+// Wall milliseconds between the log lines of a stunt jump in the air.
+const u64 STUNT_JUMP_LOG_MS = 500;
+
+// Log a unique stunt jump of the game as its manager sees it:
+// - stage is 0 started, 1 in the air, 2 landed, 3 finished and 4 inside a start box
+// - a jump starts from its box at 20 m/s or more, on a frame without a collision
+// - game time runs slower than wall time while the jump lasts
+void PortTestStuntJump(int stage, int jump, CVehicle *vehicle, bool reward)
+{
+    static const char *const names[] = {"started", "air", "landed", "finished", "box"};
+    static CVector start, last;
+    static float top;
+    static uint32 startGame;
+    static u64 startWall, logged;
+    char detail[192];
+    if (stage == 4) {
+        snprintf(detail, sizeof(detail), "%d %s speed=%.1f collisions=%d", jump, names[stage],
+                 vehicle->m_vecMoveSpeed.Magnitude() * 50.0f, (int)vehicle->m_nNoOfCollisionRecords);
+        PortDiagEvent("test input: stunt jump", detail);
+        return;
+    }
+    u64 now = osGetTime();
+    CVector position = vehicle ? vehicle->GetPosition() : last;
+    if (stage == 0) {
+        start = position;
+        top = position.z;
+        startGame = CTimer::GetTimeInMilliseconds();
+        startWall = now;
+    }
+    top = MAX(top, position.z);
+    last = position;
+    if (stage == 1 && now - logged < STUNT_JUMP_LOG_MS)
+        return;
+    logged = now;
+    CPlayerPed *ped = FindPlayerPed();
+    float dx = position.x - start.x, dy = position.y - start.y;
+    snprintf(detail, sizeof(detail),
+             "%d %s pos=%.1f,%.1f,%.1f speed=%.1f up=%.2f scale=%.2f game=%u wall=%u rise=%.1f distance=%.1f riding=%d "
+             "health=%d vehicle=%d reward=%d",
+             jump, names[stage], position.x, position.y, position.z,
+             vehicle ? vehicle->m_vecMoveSpeed.Magnitude() * 50.0f : 0.0f,
+             vehicle ? vehicle->GetMatrix().GetUp().z : 0.0f, CTimer::GetTimeScale(),
+             (unsigned)(CTimer::GetTimeInMilliseconds() - startGame), (unsigned)(now - startWall), top - start.z,
+             sqrtf(dx * dx + dy * dy), FindPlayerVehicle() ? 1 : 0, ped ? (int)ped->m_nHealth : 0,
+             vehicle ? (int)vehicle->m_nHealth : 0, reward ? 1 : 0);
+    PortDiagEvent("test input: stunt jump", detail);
+}
+
 // Run the scripted camera after the world has moved and before the camera is processed.
 // A hidden HUD is held here too, after the frame's mission scripts have run.
 void PortTestCameraUpdate()
