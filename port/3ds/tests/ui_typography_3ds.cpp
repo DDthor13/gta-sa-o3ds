@@ -167,17 +167,15 @@ static void CheckNonOverlappingPitches()
     CHECK(382.0f + 28.0f < 417.2f);
     CHECK(382.0f + 47.0f < 448.0f);
 
-    // SCR_CONTROLLER_JOYPADSETTINGS (96..246 step 30, Axis Inversions 282, Back 360) fits cleanly.
+    // SCR_CONTROLLER_JOYPADSETTINGS (96..246 step 30, Back 360) fits cleanly.
     CHECK(96.0f - 5.0f > titleBottom);
     CHECK(primaryLine < 30.0f);
-    CHECK(246.0f + 30.0f <= 282.0f);
-    CHECK(282.0f + 31.0f < 360.0f);
+    CHECK(246.0f + 31.0f < 360.0f);
     CHECK(360.0f + 47.0f < 448.0f);
 
-    // SCR_3DS_AXIS_INVERT (108..172 and 214..278 step 32, Back 360) fits cleanly.
-    CHECK(108.0f - 5.0f > titleBottom);
-    CHECK(172.0f + 32.0f <= 214.0f);
-    CHECK(278.0f + 32.0f < 360.0f);
+    // SCR_3DS_STICK_MAP shares the SCR_DISPLAY geometry; the button list is 12 rows of 28 from 74.
+    CHECK(74.0f - 2.0f > titleBottom);
+    CHECK(74.0f + 12.0f * 28.0f < 417.2f);
 
     // SCR_DISPLAY_ADVANCED rows (100..280 step 30), Restore Defaults (336), and Back (374) fit cleanly.
     const float gfxLastRowY = 100.0f + 6.0f * 30.0f;

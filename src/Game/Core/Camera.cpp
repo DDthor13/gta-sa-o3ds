@@ -2040,9 +2040,10 @@ void CCam::Process_1rstPersonPedOnPC(const CVector &ThisCamsTarget, float Target
                 StickAlphaOffset = (fStickY * fStickY * CAM_LOOK_STICK_Y_SQ_SCALE) * (1.0f / 14.0f * (FOV / CAM_LOOK_RATE_FOV)) * Y_Sign *
                                    CTimer::GetTimeStep();
 #ifdef PLATFORM_3DS
-                const float cstickSens = Port3dsCStickCameraScale();
-                StickBetaOffset *= cstickSens;
-                StickAlphaOffset *= cstickSens;
+                const float cameraSensX = Port3dsCameraScaleX();
+                const float cameraSensY = Port3dsCameraScaleY();
+                StickBetaOffset *= cameraSensX;
+                StickAlphaOffset *= cameraSensY;
 #endif
             }
 
@@ -2815,11 +2816,12 @@ void CCam::Process_M16_1stPerson(const CVector &ThisCamsTarget, float TargetOrie
 #ifdef PLATFORM_3DS
             const CPad *pLookPad = CPad::GetPad(0);
             const CPed *pLookPed = (const CPed *)CamTargetEntity;
-            const float cstickSens = Port3dsCStickCameraScale();
+            const float cameraSensX = Port3dsCameraScaleX();
+            const float cameraSensY = Port3dsCameraScaleY();
             if (Port3dsSniperRightStickDominates(pLookPad, pLookPed, false))
-                StickBetaOffset *= cstickSens;
+                StickBetaOffset *= cameraSensX;
             if (Port3dsSniperRightStickDominates(pLookPad, pLookPed, true))
-                StickAlphaOffset *= cstickSens;
+                StickAlphaOffset *= cameraSensY;
 #endif
 
             static float M16_1STPERSON_STICK_RATE_UP = 0.8f;
@@ -3204,11 +3206,12 @@ void CCam::Process_Rocket(const CVector &ThisCamsTarget, float TargetOrientation
 #ifdef PLATFORM_3DS
             const CPad *pLookPad = CPad::GetPad(0);
             const CPed *pLookPed = (const CPed *)CamTargetEntity;
-            const float cstickSens = Port3dsCStickCameraScale();
+            const float cameraSensX = Port3dsCameraScaleX();
+            const float cameraSensY = Port3dsCameraScaleY();
             if (Port3dsSniperRightStickDominates(pLookPad, pLookPed, false))
-                StickBetaOffset *= cstickSens;
+                StickBetaOffset *= cameraSensX;
             if (Port3dsSniperRightStickDominates(pLookPad, pLookPed, true))
-                StickAlphaOffset *= cstickSens;
+                StickAlphaOffset *= cameraSensY;
 #endif
         }
 
@@ -11434,11 +11437,12 @@ void CCam::Process_AimWeapon(const CVector &ThisCamsTarget, float TargetOrientat
         StickAlphaOffset = ((FOV * 0.0125f) * (3.0f / 70.0f)) * CMaths::Abs(fStickY) * fStickY * AIMWEAPON_STICK_SENS * AIMWEAPON_STICK_SENS;
 #ifdef PLATFORM_3DS
         const CPad *pLookPad = CPad::GetPad(0);
-        const float cstickSens = Port3dsCStickCameraScale();
+        const float cameraSensX = Port3dsCameraScaleX();
+        const float cameraSensY = Port3dsCameraScaleY();
         if (Port3dsAimRightStickDominates(pLookPad, pPed, false))
-            StickBetaOffset *= cstickSens;
+            StickBetaOffset *= cameraSensX;
         if (Port3dsAimRightStickDominates(pLookPad, pPed, true))
-            StickAlphaOffset *= cstickSens;
+            StickAlphaOffset *= cameraSensY;
 #endif
 
         if (CMaths::Abs(fStickX) < 2.0f && CMaths::Abs(fStickY) < 2.0f)
@@ -12095,14 +12099,15 @@ void CCam::Process_FollowPed_SA(const CVector &ThisCamsTarget, float TargetOrien
                        StickAlphaOffset * ((FOV / CAM_LOOK_RATE_FOV) * 0.042857144f);
 #ifdef PLATFORM_3DS
     // Scale C-Stick turn velocity while leaving walk-stick firing turn speed unchanged.
-    const float cstickSens = Port3dsCStickCameraScale();
+    const float cameraSensX = Port3dsCameraScaleX();
+    const float cameraSensY = Port3dsCameraScaleY();
     const bool bRawCStickBeta =
         !bUsedWalkStick && StickBetaOffset != 0.0f && Port3dsAimRightStickDominates(pPad, pPed, false);
     const bool bRawCStickAlpha = StickAlphaOffset != 0.0f && Port3dsAimRightStickDominates(pPad, pPed, true);
     if (bRawCStickBeta)
-        StickBetaOffset *= cstickSens;
+        StickBetaOffset *= cameraSensX;
     if (bRawCStickAlpha)
-        StickAlphaOffset *= cstickSens;
+        StickAlphaOffset *= cameraSensY;
     const float fScaledStickBeta = StickBetaOffset;
     const float fScaledStickAlpha = StickAlphaOffset;
 #endif
@@ -12122,9 +12127,9 @@ void CCam::Process_FollowPed_SA(const CVector &ThisCamsTarget, float TargetOrien
     // Capture C-Stick flags after task modifiers so overridden sticks never expand caps.
     const bool bHasCStickBeta = bRawCStickBeta && StickBetaOffset == fScaledStickBeta;
     const bool bHasCStickAlpha = bRawCStickAlpha && StickAlphaOffset == fScaledStickAlpha;
-    const bool bAlphaFollowDecel = cstickSens > 1.0f && CMaths::Abs(AlphaSpeed) > PEDCAM_SET[nType].fDiffBetaCap;
+    const bool bAlphaFollowDecel = cameraSensY > 1.0f && CMaths::Abs(AlphaSpeed) > PEDCAM_SET[nType].fDiffBetaCap;
     const float fAlphaDiffCap = (bHasCStickAlpha || bAlphaFollowDecel)
-                                    ? Port3dsScaleCameraSpeedCap(fAlphaDiffCapBase, cstickSens)
+                                    ? Port3dsScaleCameraSpeedCap(fAlphaDiffCapBase, cameraSensY)
                                     : fAlphaDiffCapBase;
     if (fTargetDiff > fAlphaDiffCap)
         fTargetDiff = fAlphaDiffCap;
@@ -12135,9 +12140,9 @@ void CCam::Process_FollowPed_SA(const CVector &ThisCamsTarget, float TargetOrien
     fDiffMult = CMaths::Pow(PEDCAM_SET[nType].fDiffBetaRate, CTimer::GetTimeStep());
     fDiffCap = PEDCAM_SET[nType].fDiffBetaCap;
 #ifdef PLATFORM_3DS
-    const bool bBetaDecelerating = cstickSens > 1.0f && CMaths::Abs(BetaSpeed) > fDiffCap;
+    const bool bBetaDecelerating = cameraSensX > 1.0f && CMaths::Abs(BetaSpeed) > fDiffCap;
     const float fBetaCap =
-        (bHasCStickBeta || bBetaDecelerating) ? Port3dsScaleCameraSpeedCap(fDiffCap, cstickSens) : fDiffCap;
+        (bHasCStickBeta || bBetaDecelerating) ? Port3dsScaleCameraSpeedCap(fDiffCap, cameraSensX) : fDiffCap;
 #endif
 
     fCamControlBetaSpeed += StickBetaOffset;
@@ -12189,9 +12194,9 @@ void CCam::Process_FollowPed_SA(const CVector &ThisCamsTarget, float TargetOrien
     AlphaSpeed = (1.0f - fDiffMult) * AlphaSpeed + StickAlphaOffset * fDiffMult;
 
 #ifdef PLATFORM_3DS
-    const bool bAlphaDecelerating = cstickSens > 1.0f && CMaths::Abs(fPrevAlphaSpeed) > fDiffCap;
+    const bool bAlphaDecelerating = cameraSensY > 1.0f && CMaths::Abs(fPrevAlphaSpeed) > fDiffCap;
     const float fAlphaCap =
-        (bHasCStickAlpha || bAlphaDecelerating) ? Port3dsScaleCameraSpeedCap(fDiffCap, cstickSens) : fDiffCap;
+        (bHasCStickAlpha || bAlphaDecelerating) ? Port3dsScaleCameraSpeedCap(fDiffCap, cameraSensY) : fDiffCap;
     if (AlphaSpeed > fAlphaCap)
         AlphaSpeed = fAlphaCap;
     else if (AlphaSpeed < -fAlphaCap)
@@ -12665,7 +12670,8 @@ void CCam::Process_FollowCar_SA(const CVector &ThisCamsTarget, float TargetOrien
 
     fDiffCap = CTimer::GetTimeStep() * CARCAM_SET[nType].fDiffAlphaCap;
 #ifdef PLATFORM_3DS
-    const float cstickSens = Port3dsCStickCameraScale();
+    const float cameraSensX = Port3dsCameraScaleX();
+    const float cameraSensY = Port3dsCameraScaleY();
     const float fAlphaDiffCapBase = fDiffCap;
 #endif
     fDiffMult = CMaths::Pow(CARCAM_SET[nType].fDiffAlphaRate, CTimer::GetTimeStep());
@@ -12691,8 +12697,8 @@ void CCam::Process_FollowCar_SA(const CVector &ThisCamsTarget, float TargetOrien
     StickAlphaOffset = CMaths::Abs(StickAlphaOffset) * (fFOVScale * (0.6f / 14.0f)) * StickAlphaOffset * AIMWEAPON_STICK_SENS * AIMWEAPON_STICK_SENS;
 #ifdef PLATFORM_3DS
     // Scale C-Stick vehicle look velocity before special-vehicle and steering overrides.
-    StickBetaOffset *= cstickSens;
-    StickAlphaOffset *= cstickSens;
+    StickBetaOffset *= cameraSensX;
+    StickAlphaOffset *= cameraSensY;
 #endif
 
     bool bFixAlphaAngle = true;
@@ -12812,9 +12818,9 @@ void CCam::Process_FollowCar_SA(const CVector &ThisCamsTarget, float TargetOrien
     {
         const bool bAllowAlphaExpand = !bFixAlphaAngle && DirectionIsLooking == LOOKING_FORWARD;
         const bool bAlphaFollowDecel =
-            bAllowAlphaExpand && cstickSens > 1.0f && CMaths::Abs(AlphaSpeed) > CARCAM_SET[nType].fDiffBetaCap;
+            bAllowAlphaExpand && cameraSensY > 1.0f && CMaths::Abs(AlphaSpeed) > CARCAM_SET[nType].fDiffBetaCap;
         const float fAlphaDiffCap = (bHasCStickAlpha || bAlphaFollowDecel)
-                                        ? Port3dsScaleCameraSpeedCap(fAlphaDiffCapBase, cstickSens)
+                                        ? Port3dsScaleCameraSpeedCap(fAlphaDiffCapBase, cameraSensY)
                                         : fAlphaDiffCapBase;
         if (fTargetDiff > fAlphaDiffCap)
             fTargetDiff = fAlphaDiffCap;
@@ -12843,9 +12849,9 @@ void CCam::Process_FollowCar_SA(const CVector &ThisCamsTarget, float TargetOrien
     fDiffMult = CMaths::Pow(CARCAM_SET[nType].fDiffBetaRate, CTimer::GetTimeStep());
     fDiffCap = CARCAM_SET[nType].fDiffBetaCap;
 #ifdef PLATFORM_3DS
-    const bool bBetaDecelerating = cstickSens > 1.0f && CMaths::Abs(BetaSpeed) > fDiffCap;
+    const bool bBetaDecelerating = cameraSensX > 1.0f && CMaths::Abs(BetaSpeed) > fDiffCap;
     const float fBetaCap =
-        (bHasCStickBeta || bBetaDecelerating) ? Port3dsScaleCameraSpeedCap(fDiffCap, cstickSens) : fDiffCap;
+        (bHasCStickBeta || bBetaDecelerating) ? Port3dsScaleCameraSpeedCap(fDiffCap, cameraSensX) : fDiffCap;
 #endif
 
     fCamControlBetaSpeed += StickBetaOffset;
@@ -12905,10 +12911,10 @@ void CCam::Process_FollowCar_SA(const CVector &ThisCamsTarget, float TargetOrien
     AlphaSpeed = (1.0f - fDiffMult) * StickAlphaOffset + fDiffMult * AlphaSpeed;
 
 #ifdef PLATFORM_3DS
-    const bool bAlphaDecelerating = !bFixAlphaAngle && DirectionIsLooking == LOOKING_FORWARD && cstickSens > 1.0f &&
+    const bool bAlphaDecelerating = !bFixAlphaAngle && DirectionIsLooking == LOOKING_FORWARD && cameraSensY > 1.0f &&
                                     CMaths::Abs(fPrevAlphaSpeed) > fDiffCap;
     float fAlphaCap =
-        (bHasCStickAlpha || bAlphaDecelerating) ? Port3dsScaleCameraSpeedCap(fDiffCap, cstickSens) : fDiffCap;
+        (bHasCStickAlpha || bAlphaDecelerating) ? Port3dsScaleCameraSpeedCap(fDiffCap, cameraSensY) : fDiffCap;
     if (StickAlphaOffset > 0.0f)
         fAlphaCap *= 0.5f;
 

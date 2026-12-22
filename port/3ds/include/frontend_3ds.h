@@ -78,6 +78,17 @@ void SetGyroAimMode(int32 mode);
 int32 GetGyroSensitivity();
 void SetGyroSensitivity(int32 level);
 
+// Bottom-screen card for the control map pages.
+struct PortControlMapCard
+{
+    const char *title;
+    char body[192];
+    char warning[128];
+};
+
+// Describe one button row, or the active stick axes when selection is negative.
+void PortFrontendDescribeControlMap(int selection, PortControlMapCard *card);
+
 // Shared frontend typography helpers for 3DS menu screens.
 void PortSetMenuTierScale(PortUiFrontendTier tier, bool useLangScale);
 void PortPrintFitInBox(float x, float y, char *text, PortUiFrontendTier tier, float maxWidth);

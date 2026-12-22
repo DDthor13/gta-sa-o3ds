@@ -21,6 +21,8 @@ void PortTestHarnessInit();
 void PortTestHarnessOnPlayingStart();
 void PortTestHarnessTickPlaying();
 void PortTestHarnessApplyInput(Port3dsInputState *input, bool *outSkipPress);
+// True while an input script drives the pad without the stored control map.
+bool PortTestHarnessDefaultLayout();
 int PortTestHarnessBottomScreenMode(int persisted);
 int PortTestHarnessTopHudMode(int persisted);
 bool PortTestHarnessNewGameActive();
@@ -43,6 +45,10 @@ static inline void PortTestHarnessApplyInput(Port3dsInputState *, bool *outSkipP
 {
     if (outSkipPress)
         *outSkipPress = false;
+}
+static inline bool PortTestHarnessDefaultLayout()
+{
+    return false;
 }
 static inline int PortTestHarnessBottomScreenMode(int persisted)
 {

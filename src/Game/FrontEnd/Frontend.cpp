@@ -503,6 +503,10 @@ void CMenuManager::DrawBackground()
     {
     case SCR_MAP:
     case SCR_CONTROLLER_REDEFINE:
+#ifdef PLATFORM_3DS
+    case SCR_3DS_BUTTON_MAP:
+    case SCR_3DS_STICK_MAP:
+#endif
         backgroundToDraw = 0;
         break;
     case SCR_BRIEF:
@@ -527,9 +531,6 @@ void CMenuManager::DrawBackground()
         break;
     case SCR_CONTROLLER_CONFIG_PC:
     case SCR_CONTROLLER_MOUSESETTINGS:
-#ifdef PLATFORM_3DS
-    case SCR_3DS_AXIS_INVERT:
-#endif
         backgroundToDraw = SPRITEI_MENU_BACKGROUND6;
         break;
     case SCR_AUDIO:
@@ -615,6 +616,9 @@ void CMenuManager::DrawBackground()
         break;
     case SCR_3DS_CHEATS:
         DrawCheatsScreen();
+        break;
+    case SCR_3DS_BUTTON_MAP:
+        DrawButtonMapScreen();
         break;
 #endif
     default:
@@ -1709,7 +1713,7 @@ void CMenuManager::DrawStandardMenus(bool8 DrawingCurrentScreen)
     case SCR_DISPLAY_ADVANCED:
 #ifdef PLATFORM_3DS
     case SCR_3DS_EFFECTS:
-    case SCR_3DS_AXIS_INVERT:
+    case SCR_3DS_STICK_MAP:
 #endif
     case SCR_CONTROLLER_CONFIG_PC:
     case SCR_CONTROLLER_MOUSESETTINGS:
@@ -2493,6 +2497,11 @@ void CMenuManager::ProcessUserInput(bool8 GoDownMenu, bool8 GoUpMenu, bool8 Ente
     if (CurrentScreen == SCR_3DS_CHEATS)
     {
         ProcessCheatsScreenInput(GoDownMenu, GoUpMenu, EnterMenuOption, GoBackOneMenu, LeftRight);
+        return;
+    }
+    if (CurrentScreen == SCR_3DS_BUTTON_MAP)
+    {
+        ProcessButtonMapInput(GoDownMenu, GoUpMenu, EnterMenuOption, GoBackOneMenu);
         return;
     }
 #endif

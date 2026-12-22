@@ -133,6 +133,8 @@ const float TRAFFIC_CLEAR_RANGE = 400.0f;
 // Scripted bottom-screen and top-HUD mode overrides (-1 uses persisted menu settings).
 int testBottomScreenOverride = -1;
 int testTopHudOverride = -1;
+// Script input uses the default layout until a remap command selects the stored one.
+bool testStoredLayout;
 // Draw-compare frozen test windows scheduled after player control begins:
 // - waits COMPARE_SETTLE frames, then runs frozen windows every COMPARE_INTERVAL frames
 bool testDrawCompare;
@@ -488,6 +490,7 @@ void TestInputLoad()
     PortRenderSetVramTexEnabled(true);
     testBottomScreenOverride = -1;
     testTopHudOverride = -1;
+    testStoredLayout = false;
     testDamageModel = MODEL_ADMIRAL;
     testBikeStep = NULL;
     testBike = NULL;
@@ -2203,6 +2206,12 @@ void TestInputCommandUpdate()
             PortDiagEvent("test input", detail);
             break;
         }
+        case PORT3DS_SCRIPT_REMAP: {
+            testStoredLayout = step.args[0] != 0;
+            snprintf(detail, sizeof(detail), "remap %d", testStoredLayout ? 1 : 0);
+            PortDiagEvent("test input", detail);
+            break;
+        }
         case PORT3DS_SCRIPT_VRAM_TEX: {
             bool enabled = step.args[0] != 0;
             PortRenderSetVramTexEnabled(enabled);
@@ -2553,6 +2562,11 @@ void PortTestHarnessApplyInput(Port3dsInputState *input, bool *outSkipPress)
         TestInputApply(input);
     if (outSkipPress)
         *outSkipPress = testSkipPress;
+}
+
+bool PortTestHarnessDefaultLayout()
+{
+    return testInputActive && !testStoredLayout;
 }
 
 int PortTestHarnessBottomScreenMode(int persisted)

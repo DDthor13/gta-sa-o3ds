@@ -146,6 +146,8 @@ enum Port3dsScriptCommand
     PORT3DS_SCRIPT_PHOTO,
     // firetest <corridor|cjburn|clear>: manage fire visibility smoke and flame fixtures.
     PORT3DS_SCRIPT_FIRE_TEST,
+    // remap 0|1: drive the game through the default or the stored control map.
+    PORT3DS_SCRIPT_REMAP,
 };
 
 // Subcommands accepted by the firetest script command.

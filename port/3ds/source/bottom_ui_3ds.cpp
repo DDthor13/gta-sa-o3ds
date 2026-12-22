@@ -2140,8 +2140,10 @@ const char *ScreenHeaderFallback(int screen)
         return "VIEW CONTROLS";
     case SCR_CONTROLLER_JOYPADSETTINGS:
         return "JOYPAD SETTINGS";
-    case SCR_3DS_AXIS_INVERT:
-        return "AXIS INVERSIONS";
+    case SCR_3DS_BUTTON_MAP:
+        return "BUTTON MAPPING";
+    case SCR_3DS_STICK_MAP:
+        return "STICK MAPPING";
     case SCR_GAME:
         return "GAME";
     case SCR_LOADGAME:
@@ -2189,6 +2191,8 @@ PortBottomMenuItemId ResolveActiveMenuItem(const char **outFallbackScreen)
         return PORT_MENU_ITEM_SCREEN_BRIEF;
     if (screen == SCR_CONTROLLER_REDEFINE)
         return PORT_MENU_ITEM_CTRL_REDEFINE_LIST;
+    if (screen == SCR_3DS_BUTTON_MAP)
+        return PORT_MENU_ITEM_CTRL_BUTTON_ROW;
 
     if (screen == SCR_NEWGAME || screen == SCR_LOADMISSION || screen == SCR_SURETOLOAD || screen == SCR_SURETODELETE ||
         screen == SCR_SAVEGAMEPROCEED || screen == SCR_DEFAULT_DISPLAY || screen == SCR_DEFAULT_GRAPHICS ||
@@ -2298,13 +2302,22 @@ PortBottomMenuItemId ResolveActiveMenuItem(const char **outFallbackScreen)
         return PORT_MENU_ITEM_CTRL_GYRO_AIM;
     case MENUOPT_SLIDER_GYRO_SENS:
         return PORT_MENU_ITEM_CTRL_GYRO_SENS;
-    case MENUOPT_ONOFF_JOY_LEFT_X_INVERSION:
-    case MENUOPT_ONOFF_JOY_LEFT_Y_INVERSION:
-    case MENUOPT_ONOFF_JOY_LEFT_AXIS_INVERSION:
-    case MENUOPT_ONOFF_JOY_RIGHT_X_INVERSION:
-    case MENUOPT_ONOFF_JOY_RIGHT_Y_INVERSION:
-    case MENUOPT_ONOFF_JOY_RIGHT_AXIS_INVERSION:
-        return PORT_MENU_ITEM_CTRL_JOY_INVERT;
+    case MENUOPT_3DS_BUTTON_MAP:
+        return PORT_MENU_ITEM_CTRL_BUTTON_MAP;
+    case MENUOPT_3DS_STICK_PRESET:
+        return PORT_MENU_ITEM_CTRL_STICK_PRESET;
+    case MENUOPT_3DS_AXIS_MOVE_X:
+    case MENUOPT_3DS_AXIS_MOVE_Y:
+    case MENUOPT_3DS_AXIS_CAMERA_X:
+    case MENUOPT_3DS_AXIS_CAMERA_Y:
+        return PORT_MENU_ITEM_CTRL_STICK_AXIS;
+    case MENUOPT_3DS_INVERT_MOVE_X:
+    case MENUOPT_3DS_INVERT_MOVE_Y:
+    case MENUOPT_3DS_INVERT_CAMERA_X:
+    case MENUOPT_3DS_INVERT_CAMERA_Y:
+        return PORT_MENU_ITEM_CTRL_STICK_INVERT;
+    case MENUOPT_3DS_STICK_DEFAULTS:
+        return PORT_MENU_ITEM_CTRL_STICK_DEFAULTS;
     case MENUOPT_JUMP:
         if (screen == SCR_MAINMENU) {
             if (target == SCR_GAME)
@@ -2353,13 +2366,12 @@ PortBottomMenuItemId ResolveActiveMenuItem(const char **outFallbackScreen)
         } else if (screen == SCR_CONTROLLER_CONFIG_PC) {
             if (target == SCR_REDEFINE_CHOICE)
                 return PORT_MENU_ITEM_CTRL_VIEW;
+            if (target == SCR_3DS_STICK_MAP)
+                return PORT_MENU_ITEM_CTRL_STICK_MAP;
             if (target == SCR_CONTROLLER_JOYPADSETTINGS)
                 return PORT_MENU_ITEM_CTRL_JOYPAD;
             if (target == SCR_DEFAULT_CONTROLS)
                 return PORT_MENU_ITEM_CTRL_DEFAULTS;
-        } else if (screen == SCR_CONTROLLER_JOYPADSETTINGS) {
-            if (target == SCR_3DS_AXIS_INVERT)
-                return PORT_MENU_ITEM_CTRL_AXIS_INVERT;
         } else if (screen == SCR_GAME) {
             if (target == SCR_LOADGAME)
                 return PORT_MENU_ITEM_GAME_LOAD;
@@ -2424,6 +2436,18 @@ void DrawMenuDescriptionView(const PortBottomLayout &layout)
 
     PortBottomMenuDescription desc;
     PortBottomDescribeMenuOption(itemId, FrontEndMenuManager.m_MainMenu != 0, updateStatus.customBranding, &desc);
+
+    PortControlMapCard mapCard;
+    const bool stickCard = itemId == PORT_MENU_ITEM_CTRL_STICK_PRESET || itemId == PORT_MENU_ITEM_CTRL_STICK_AXIS ||
+                           itemId == PORT_MENU_ITEM_CTRL_STICK_INVERT || itemId == PORT_MENU_ITEM_CTRL_STICK_DEFAULTS;
+    if (itemId == PORT_MENU_ITEM_CTRL_BUTTON_ROW) {
+        PortFrontendDescribeControlMap(FrontEndMenuManager.ListSelection, &mapCard);
+        desc.optionTitle = mapCard.title;
+        desc.body = mapCard.body;
+        desc.warning = mapCard.warning;
+    } else if (stickCard) {
+        PortFrontendDescribeControlMap(-1, &mapCard);
+    }
 
     const char *screenTitle = (desc.screenTitle && desc.screenTitle[0]) ? desc.screenTitle : fallbackScreen;
     if (!screenTitle || !screenTitle[0]) {
@@ -2493,6 +2517,9 @@ void DrawMenuDescriptionView(const PortBottomLayout &layout)
     const float bodyMaxY = hasWarning ? 136.0f : (isUpdaterItem ? 182.0f : 222.0f);
     if (!hasReleaseNotes)
         curY = DrawWrappedAscii(22.0f, curY, 276.0f, bodyMaxY, bodySx, bodySy, bodyStep, COL_TEXT_PRIMARY, desc.body);
+    if (stickCard)
+        DrawWrappedAscii(22.0f, curY + 6.0f, 276.0f, bodyMaxY, bodySx, bodySy, bodyStep, COL_MENU_LIGHTBLUE,
+                         mapCard.body);
 
     if (isUpdaterItem) {
         char infoLine[128];

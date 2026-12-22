@@ -7,7 +7,9 @@
 #include "bottom_brightness_3ds.h"
 #include "bottom_ui_3ds.h"
 #include "cheat_keyboard_3ds.h"
+#include "control_map_3ds.h"
 #include "decoded_tex_3ds.h"
+#include "diag_hooks_3ds.h"
 #include "frame_limit_3ds.h"
 #include "frontend_3ds.h"
 #include "gyro_3ds.h"
@@ -76,6 +78,24 @@ int32 gChosenCStickDeadzone = -1;
 int8 gChosenStickCurve = -1;
 int8 gChosenGyroAimMode = -1;
 int32 gChosenGyroSensitivity = -1;
+
+Port3dsControlMap gControlMap;
+bool gControlMapLoaded = false;
+bool gControlMapStored = false;
+Port3dsAxisCycle gAxisCycle;
+
+// Compact button list: one row per function and a restore row.
+const int kButtonMapRows = PORT3DS_MAP_INPUTS + 1;
+const int kButtonMapVisible = 12;
+const float kButtonMapTop = 74.0f;
+const float kButtonMapPitch = 28.0f;
+int gButtonMapFirstRow = 0;
+// Function that took the released input in the last assignment, or -1.
+int gButtonMapExchanged = -1;
+unsigned gHeldMapInputs = 0;
+Port3dsCaptureState gButtonCapture;
+// Ignore menu input until the captured button is released.
+bool gButtonCaptureSettling = false;
 
 // Horizontal start of sliders that also print a right-aligned numeric readout.
 const float kLabeledSliderX = 384.0f;
@@ -187,10 +207,12 @@ static const PortScreenOverride kScreenOverrides[] = {
       SCR_OPTIONS,
       0,
       {
-          {MENUOPT_JUMP, "3DS_VCT", TI_ENTER, SCR_REDEFINE_CHOICE, 0, 320, 156, {MENU_ALIGN_CENTRE, 0}},
-          {MENUOPT_JUMP, "FEJ_TIT", TI_ENTER, SCR_CONTROLLER_JOYPADSETTINGS, 0, 320, 192, {MENU_ALIGN_CENTRE, 0}},
-          {MENUOPT_JUMP, "FET_DEF", TI_ENTER, SCR_DEFAULT_CONTROLS, 0, 320, 248, {MENU_ALIGN_CENTRE, 0}},
-          {MENUOPT_BACK, "FEDS_TB", TI_ENTER, 0, 0, 320, 290, {MENU_ALIGN_CENTRE, 0}},
+          {MENUOPT_JUMP, "3DS_VCT", TI_ENTER, SCR_REDEFINE_CHOICE, 0, 320, 140, {MENU_ALIGN_CENTRE, 0}},
+          {MENUOPT_3DS_BUTTON_MAP, "3DS_BTM", TI_ENTER, SCR_3DS_BUTTON_MAP, 0, 320, 174, {MENU_ALIGN_CENTRE, 0}},
+          {MENUOPT_JUMP, "3DS_STM", TI_ENTER, SCR_3DS_STICK_MAP, 0, 320, 208, {MENU_ALIGN_CENTRE, 0}},
+          {MENUOPT_JUMP, "FEJ_TIT", TI_ENTER, SCR_CONTROLLER_JOYPADSETTINGS, 0, 320, 242, {MENU_ALIGN_CENTRE, 0}},
+          {MENUOPT_JUMP, "FET_DEF", TI_ENTER, SCR_DEFAULT_CONTROLS, 0, 320, 292, {MENU_ALIGN_CENTRE, 0}},
+          {MENUOPT_BACK, "FEDS_TB", TI_ENTER, 0, 0, 320, 334, {MENU_ALIGN_CENTRE, 0}},
       }}},
     {SCR_REDEFINE_CHOICE,
      {"FET_CTL",
@@ -243,21 +265,31 @@ static const PortScreenOverride kScreenOverrides[] = {
           {MENUOPT_STICK_CURVE, "3DS_SCV", TI_OPTION, SCR_CONTROLLER_JOYPADSETTINGS, 0, 57, 186, {MENU_ALIGN_LEFT, 0}},
           {MENUOPT_GYRO_AIM, "3DS_GYR", TI_OPTION, SCR_CONTROLLER_JOYPADSETTINGS, 0, 57, 216, {MENU_ALIGN_LEFT, 0}},
           {MENUOPT_SLIDER_GYRO_SENS, "3DS_GYS", TI_OPTION, SCR_CONTROLLER_JOYPADSETTINGS, 0, 57, 246, {MENU_ALIGN_LEFT, 0}},
-          {MENUOPT_JUMP, "3DS_AXI", TI_ENTER, SCR_3DS_AXIS_INVERT, 0, 57, 282, {MENU_ALIGN_LEFT, 0}},
           {MENUOPT_BACK, "FEDS_TB", TI_ENTER, SCR_CONTROLLER_CONFIG_PC, 0, 320, 360, {MENU_ALIGN_CENTRE, 0}},
       }}},
-    {SCR_3DS_AXIS_INVERT,
-     {"3DS_AXI",
-      SCR_CONTROLLER_JOYPADSETTINGS,
-      6,
+    {SCR_3DS_STICK_MAP,
+     {"3DS_STM",
+      SCR_CONTROLLER_CONFIG_PC,
+      2,
       {
-          {MENUOPT_ONOFF_JOY_LEFT_X_INVERSION, "FEJ_INX", TI_OPTION, SCR_3DS_AXIS_INVERT, 0, 57, 108, {MENU_ALIGN_LEFT, 0}},
-          {MENUOPT_ONOFF_JOY_LEFT_Y_INVERSION, "FEJ_INY", TI_OPTION, SCR_3DS_AXIS_INVERT, 0, 57, 140, {MENU_ALIGN_LEFT, 0}},
-          {MENUOPT_ONOFF_JOY_LEFT_AXIS_INVERSION, "FEJ_INA", TI_OPTION, SCR_3DS_AXIS_INVERT, 0, 57, 172, {MENU_ALIGN_LEFT, 0}},
-          {MENUOPT_ONOFF_JOY_RIGHT_X_INVERSION, "FEJ_RNX", TI_OPTION, SCR_3DS_AXIS_INVERT, 0, 57, 214, {MENU_ALIGN_LEFT, 0}},
-          {MENUOPT_ONOFF_JOY_RIGHT_Y_INVERSION, "FEJ_RNY", TI_OPTION, SCR_3DS_AXIS_INVERT, 0, 57, 246, {MENU_ALIGN_LEFT, 0}},
-          {MENUOPT_ONOFF_JOY_RIGHT_AXIS_INVERSION, "FEJ_RNA", TI_OPTION, SCR_3DS_AXIS_INVERT, 0, 57, 278, {MENU_ALIGN_LEFT, 0}},
-          {MENUOPT_BACK, "FEDS_TB", TI_ENTER, SCR_CONTROLLER_JOYPADSETTINGS, 0, 320, 360, {MENU_ALIGN_CENTRE, 0}},
+          {MENUOPT_3DS_STICK_PRESET, "3DS_SPR", TI_OPTION, SCR_3DS_STICK_MAP, 0, 57, 82, {MENU_ALIGN_LEFT, 0}},
+          {MENUOPT_3DS_AXIS_MOVE_X, "3DS_AMX", TI_OPTION, SCR_3DS_STICK_MAP, 0, 57, 110, {MENU_ALIGN_LEFT, 0}},
+          {MENUOPT_3DS_AXIS_MOVE_Y, "3DS_AMY", TI_OPTION, SCR_3DS_STICK_MAP, 0, 57, 138, {MENU_ALIGN_LEFT, 0}},
+          {MENUOPT_3DS_AXIS_CAMERA_X, "3DS_ACX", TI_OPTION, SCR_3DS_STICK_MAP, 0, 57, 166, {MENU_ALIGN_LEFT, 0}},
+          {MENUOPT_3DS_AXIS_CAMERA_Y, "3DS_ACY", TI_OPTION, SCR_3DS_STICK_MAP, 0, 57, 194, {MENU_ALIGN_LEFT, 0}},
+          {MENUOPT_3DS_INVERT_MOVE_X, "3DS_IMX", TI_OPTION, SCR_3DS_STICK_MAP, 0, 57, 222, {MENU_ALIGN_LEFT, 0}},
+          {MENUOPT_3DS_INVERT_MOVE_Y, "3DS_IMY", TI_OPTION, SCR_3DS_STICK_MAP, 0, 57, 250, {MENU_ALIGN_LEFT, 0}},
+          {MENUOPT_3DS_INVERT_CAMERA_X, "3DS_ICX", TI_OPTION, SCR_3DS_STICK_MAP, 0, 57, 278, {MENU_ALIGN_LEFT, 0}},
+          {MENUOPT_3DS_INVERT_CAMERA_Y, "3DS_ICY", TI_OPTION, SCR_3DS_STICK_MAP, 0, 57, 306, {MENU_ALIGN_LEFT, 0}},
+          {MENUOPT_3DS_STICK_DEFAULTS, "FET_DEF", TI_ENTER, SCR_3DS_STICK_MAP, 0, 320, 348, {MENU_ALIGN_CENTRE, 0}},
+          {MENUOPT_BACK, "FEDS_TB", TI_ENTER, SCR_CONTROLLER_CONFIG_PC, 0, 320, 382, {MENU_ALIGN_CENTRE, 0}},
+      }}},
+    {SCR_3DS_BUTTON_MAP,
+     {"3DS_BTM",
+      SCR_CONTROLLER_CONFIG_PC,
+      1,
+      {
+          {MENUOPT_NONE, "", TI_ENTER, 0, 0, 0, 0, {0, 0}},
       }}},
     {SCR_3DS_CHEATS,
      {"3DS_CHT",
@@ -705,7 +737,6 @@ int32 GetCStickSensitivity()
         else
             value = PORT_3DS_CSTICK_SENS_DEFAULT;
         gChosenCStickSensitivity = value;
-        Port3dsSetCStickCameraSensitivity(gChosenCStickSensitivity);
     }
     return gChosenCStickSensitivity;
 }
@@ -717,7 +748,6 @@ void SetCStickSensitivity(int32 pct)
     char value[16];
     sprintf(value, "%d", (int)clamped);
     WriteRegistryString("CStickSensitivity", value);
-    Port3dsSetCStickCameraSensitivity(clamped);
 }
 
 int32 GetCStickDeadzone()
@@ -816,6 +846,103 @@ void SetGyroSensitivity(int32 level)
     PortGyroSetSensitivity(clamped);
 }
 
+const Port3dsControlMap &PortControlMap()
+{
+    if (!gControlMapLoaded)
+    {
+        gControlMapLoaded = true;
+        char text[64] = "";
+        gControlMapStored = ReadRegistryValue("ControlMap", text, NULL, sizeof(text) - 1) == 0 && text[0] != '\0';
+        const bool valid = Port3dsDecodeControlMap(gControlMapStored ? text : NULL, &gControlMap);
+        if (gControlMapStored && !valid)
+            PortDiagEvent("control map", "stored mapping is invalid, using defaults");
+    }
+    return gControlMap;
+}
+
+void PortSetControlMap(const Port3dsControlMap &map)
+{
+    char text[PORT3DS_CONTROL_MAP_TEXT];
+    if (!Port3dsEncodeControlMap(map, text, sizeof(text)))
+        return;
+    gControlMap = map;
+    gControlMapLoaded = true;
+    gControlMapStored = true;
+    WriteRegistryString("ControlMap", text);
+    PortDiagEvent("control map", text);
+    PortBottomUiMarkDirty();
+}
+
+void PortControlCaptureFeed(unsigned held, bool startHeld)
+{
+    gHeldMapInputs = held | (startHeld ? 1u << PORT3DS_MAP_INPUTS : 0u);
+    Port3dsCaptureFeed(&gButtonCapture, held, startHeld);
+}
+
+// Move separately stored pad inversions into the control map, which replaces them.
+static void ImportLegacyInversions(CMenuManager *menu)
+{
+    const bool flags[6] = {menu->m_PrefsJoyLeftXInvert,  menu->m_PrefsJoyLeftYInvert,
+                           menu->m_PrefsJoyRightXInvert, menu->m_PrefsJoyRightYInvert,
+                           menu->m_PrefsJoyLeftAxisInvert, menu->m_PrefsJoyRightAxisInvert};
+    bool any = false;
+    for (int i = 0; i < 6; i++)
+        any = any || flags[i];
+
+    Port3dsControlMap map = PortControlMap();
+    if (any && !gControlMapStored)
+    {
+        Port3dsImportStickInversions(&map, flags);
+        PortSetControlMap(map);
+    }
+    menu->m_PrefsJoyLeftXInvert = false;
+    menu->m_PrefsJoyLeftYInvert = false;
+    menu->m_PrefsJoyRightXInvert = false;
+    menu->m_PrefsJoyRightYInvert = false;
+    menu->m_PrefsJoyLeftAxisInvert = false;
+    menu->m_PrefsJoyRightAxisInvert = false;
+}
+
+void PortFrontendDescribeControlMap(int selection, PortControlMapCard *card)
+{
+    const Port3dsControlMap &map = PortControlMap();
+    card->title = NULL;
+    card->body[0] = '\0';
+    card->warning[0] = '\0';
+    if (selection < 0)
+    {
+        size_t used = 0;
+        static const char *const kAxes[PORT3DS_AXES] = {"Move X", "Move Y", "Camera X", "Camera Y"};
+        for (int i = 0; i < PORT3DS_AXES && used < sizeof(card->body); i++)
+            used += snprintf(card->body + used, sizeof(card->body) - used, "%s%s: %s%s", i ? ", " : "Active: ",
+                             kAxes[i], Port3dsAxisSourceName(map.axes[i]), map.inverted[i] ? " inverted" : "");
+        return;
+    }
+    if (selection >= PORT3DS_MAP_INPUTS)
+    {
+        card->title = "RESTORE DEFAULT BUTTONS";
+        snprintf(card->body, sizeof(card->body),
+                 "Returns every button and Select chord to its default function. Stick mapping is kept.");
+        return;
+    }
+
+    const Port3dsFunctionInfo &info = Port3dsMapFunctionInfo(selection);
+    const int input = map.buttons[selection];
+    card->title = info.label;
+    snprintf(card->body, sizeof(card->body), "Input: %s (default: %s). On foot: %s. In vehicle: %s.",
+             Port3dsMapInputName(input), Port3dsMapInputName(selection), info.onFoot, info.inVehicle);
+    if (gButtonCapture.active)
+        snprintf(card->warning, sizeof(card->warning),
+                 "Press the new button, or hold Select and press L, R, or D-Pad Up or Down. Start cancels.");
+    else if (gButtonMapExchanged >= 0)
+        snprintf(card->warning, sizeof(card->warning), "Exchanged: %s is now on %s.",
+                 Port3dsMapFunctionInfo(gButtonMapExchanged).label,
+                 Port3dsMapInputName(map.buttons[gButtonMapExchanged]));
+    else if (input == PORT3DS_MAP_SELECT)
+        snprintf(card->warning, sizeof(card->warning),
+                 "Select acts as a short tap on release, because it also starts the chords. It cannot be held.");
+}
+
 void PortFrontendResetControlsDefaults()
 {
     SetCirclePadSensitivity(PORT_3DS_CPAD_SENS_DEFAULT);
@@ -824,6 +951,7 @@ void PortFrontendResetControlsDefaults()
     SetStickCurve(PORT_3DS_STICK_CURVE_DEFAULT);
     SetGyroAimMode(PORT_GYRO_OFF);
     SetGyroSensitivity(PORT_GYRO_SENS_DEFAULT);
+    PortSetControlMap(Port3dsDefaultControlMap());
 }
 
 void PortFrontendResetDisplayHudDefaults()
@@ -898,7 +1026,7 @@ void PortFrontendInitScreens()
     aScreensPC[SCR_MISSIONPACKLIST].m_aEntries[1].m_nY = 140;
 
     aScreensPC[SCR_DEFAULT_AUDIO].m_nParentOption = 6;
-    aScreensPC[SCR_DEFAULT_CONTROLS].m_nParentOption = 2;
+    aScreensPC[SCR_DEFAULT_CONTROLS].m_nParentOption = 4;
 
     aScreensPC[SCR_LANGUAGE].m_nParentScreen = SCR_OPTIONS;
     aScreensPC[SCR_LANGUAGE].m_nParentOption = 4;
@@ -935,11 +1063,12 @@ void PortFrontendOnLoadSettings(CMenuManager *menu)
     GetTop2DMode();
     GetBottomBrightness();
     GetCirclePadSensitivity();
-    Port3dsSetCStickCameraSensitivity(GetCStickSensitivity());
+    GetCStickSensitivity();
     GetCStickDeadzone();
     GetStickCurve();
     PortGyroSetMode(GetGyroAimMode());
     PortGyroSetSensitivity(GetGyroSensitivity());
+    ImportLegacyInversions(menu);
 }
 
 bool PortFrontendHandleOption(CMenuManager *menu, uint8 action, int8 leftRight)
@@ -1011,6 +1140,55 @@ bool PortFrontendHandleOption(CMenuManager *menu, uint8 action, int8 leftRight)
         if (leftRight == 0)
             return false;
         SetGyroSensitivity(GetGyroSensitivity() + leftRight);
+        return true;
+    case MENUOPT_3DS_BUTTON_MAP:
+        if (leftRight != 0)
+            return true;
+        menu->SwitchToNewScreen(SCR_3DS_BUTTON_MAP);
+        menu->ListSelection = 0;
+        gButtonMapFirstRow = 0;
+        gButtonMapExchanged = -1;
+        gButtonCaptureSettling = false;
+        Port3dsCaptureCancel(&gButtonCapture);
+        PortBottomUiMarkDirty();
+        return true;
+    case MENUOPT_3DS_STICK_PRESET:
+    {
+        Port3dsControlMap map = PortControlMap();
+        Port3dsSetStickPreset(&map, Port3dsGetStickPreset(map) == PORT3DS_STICKS_DEFAULT ? PORT3DS_STICKS_SWAPPED
+                                                                                         : PORT3DS_STICKS_DEFAULT);
+        PortSetControlMap(map);
+        return true;
+    }
+    case MENUOPT_3DS_AXIS_MOVE_X:
+    case MENUOPT_3DS_AXIS_MOVE_Y:
+    case MENUOPT_3DS_AXIS_CAMERA_X:
+    case MENUOPT_3DS_AXIS_CAMERA_Y:
+    {
+        Port3dsControlMap map = PortControlMap();
+        Port3dsCycleAxis(&gAxisCycle, &map, action - MENUOPT_3DS_AXIS_MOVE_X, leftRight < 0 ? -1 : 1);
+        PortSetControlMap(map);
+        return true;
+    }
+    case MENUOPT_3DS_INVERT_MOVE_X:
+    case MENUOPT_3DS_INVERT_MOVE_Y:
+    case MENUOPT_3DS_INVERT_CAMERA_X:
+    case MENUOPT_3DS_INVERT_CAMERA_Y:
+    {
+        Port3dsControlMap map = PortControlMap();
+        unsigned char &inverted = map.inverted[action - MENUOPT_3DS_INVERT_MOVE_X];
+        inverted = inverted ? 0 : 1;
+        PortSetControlMap(map);
+        return true;
+    }
+    case MENUOPT_3DS_STICK_DEFAULTS:
+        if (leftRight == 0)
+        {
+            Port3dsControlMap map = PortControlMap();
+            Port3dsResetSticks(&map);
+            PortSetControlMap(map);
+            menu->SetHelperText(HELPER_DEFAULTS);
+        }
         return true;
     case MENUOPT_UPDATE_OPEN:
         if (menu->m_MainMenu)
@@ -1197,6 +1375,15 @@ bool PortFrontendDrawHelperText(CMenuManager *menu, char *passedHelper)
             case MENUOPT_3DS_TOP_2D:
                 hint = "A/L/R: CYCLE 2D MODE   B: BACK";
                 break;
+            case MENUOPT_3DS_STICK_PRESET:
+            case MENUOPT_3DS_AXIS_MOVE_X:
+            case MENUOPT_3DS_AXIS_MOVE_Y:
+            case MENUOPT_3DS_AXIS_CAMERA_X:
+            case MENUOPT_3DS_AXIS_CAMERA_Y:
+                hint = "A/LEFT/RIGHT: CHANGE   B: BACK";
+                break;
+            case MENUOPT_3DS_BUTTON_MAP:
+            case MENUOPT_3DS_STICK_DEFAULTS:
             case MENUOPT_JUMP:
             case MENUOPT_JUMP_MOUSEJOYPAD:
             case MENUOPT_JUMP_CONTROLS_FOOT:
@@ -1438,7 +1625,7 @@ char *PortFrontendGetScreenTitle(const char *titleKey)
         {"3DS_DSH", "Display and HUD"},
         {"3DS_GFX", "Graphics"},
         {"3DS_VFX", "Advanced Effects"},
-        {"3DS_AXI", "Axis Inversions"},
+        {"3DS_STM", "Stick Mapping"},
         {"3DS_CHT", "Cheats"},
     };
     for (size_t i = 0; i < sizeof(kScreenTitles) / sizeof(kScreenTitles[0]); i++)
@@ -1541,7 +1728,17 @@ bool PortFrontendGetEntryLabel(const CMenuManager *menu, Int32 optionIndex, char
         {"3DS_SCV", "STICK CURVE"},
         {"3DS_GYR", "GYRO AIM"},
         {"3DS_GYS", "GYRO SENSITIVITY"},
-        {"3DS_AXI", "AXIS INVERSIONS"},
+        {"3DS_BTM", "BUTTON MAPPING"},
+        {"3DS_STM", "STICK MAPPING"},
+        {"3DS_SPR", "STICK LAYOUT"},
+        {"3DS_AMX", "MOVE / STEER X"},
+        {"3DS_AMY", "MOVE / LEAN Y"},
+        {"3DS_ACX", "CAMERA / AIM X"},
+        {"3DS_ACY", "CAMERA / AIM Y"},
+        {"3DS_IMX", "INVERT MOVE X"},
+        {"3DS_IMY", "INVERT MOVE Y"},
+        {"3DS_ICX", "INVERT CAMERA X"},
+        {"3DS_ICY", "INVERT CAMERA Y"},
     };
     for (size_t i = 0; i < sizeof(kEntryLabels) / sizeof(kEntryLabels[0]); i++)
     {
@@ -1639,6 +1836,23 @@ char *PortFrontendGetOptionValue(uint8 action, char *printBuf)
         AsciiToGxtChar(kStickCurveLabels[mode], printBuf);
         return printBuf;
     }
+    case MENUOPT_3DS_STICK_PRESET:
+    {
+        static const char *const kPresetLabels[3] = {"DEFAULT", "SWAPPED", "CUSTOM"};
+        AsciiToGxtChar(kPresetLabels[Port3dsGetStickPreset(PortControlMap())], printBuf);
+        return printBuf;
+    }
+    case MENUOPT_3DS_AXIS_MOVE_X:
+    case MENUOPT_3DS_AXIS_MOVE_Y:
+    case MENUOPT_3DS_AXIS_CAMERA_X:
+    case MENUOPT_3DS_AXIS_CAMERA_Y:
+        AsciiToGxtChar(Port3dsAxisSourceName(PortControlMap().axes[action - MENUOPT_3DS_AXIS_MOVE_X]), printBuf);
+        return printBuf;
+    case MENUOPT_3DS_INVERT_MOVE_X:
+    case MENUOPT_3DS_INVERT_MOVE_Y:
+    case MENUOPT_3DS_INVERT_CAMERA_X:
+    case MENUOPT_3DS_INVERT_CAMERA_Y:
+        return TheText.Get(PortControlMap().inverted[action - MENUOPT_3DS_INVERT_MOVE_X] ? "FEM_ON" : "FEM_OFF");
     case MENUOPT_GYRO_AIM:
         AsciiToGxtChar(GetGyroAimMode() == PORT_GYRO_AIMING ? "AIMING" : "OFF", printBuf);
         return printBuf;
@@ -2456,6 +2670,138 @@ void CMenuManager::ProcessCheatsScreenInput(bool8 GoDownMenu, bool8 GoUpMenu, bo
         PortCheatKbTouchCancel(&gCheatKbState);
         SwitchToNewScreen(aScreens[SCR_3DS_CHEATS].m_nParentScreen);
         CurrentOption = aScreens[SCR_3DS_CHEATS].m_nParentOption;
+        PortBottomUiMarkDirty();
+    }
+}
+
+void CMenuManager::DrawButtonMapScreen()
+{
+    const Port3dsControlMap &map = PortControlMap();
+    const int selection = ListSelection;
+    if (selection < gButtonMapFirstRow)
+        gButtonMapFirstRow = selection;
+    if (selection >= gButtonMapFirstRow + kButtonMapVisible)
+        gButtonMapFirstRow = selection - kButtonMapVisible + 1;
+
+    CFont::SetBackground(false, false);
+    CFont::SetProportional(true);
+    CFont::SetWrapx(RsGlobal.screenWidth);
+    CFont::SetRightJustifyWrap(0.0f);
+    CFont::SetCentreSize(RsGlobal.screenWidth);
+
+    CFont::SetOrientation(FO_LEFT);
+    CFont::SetFontStyle(FO_FONT_STYLE_BANK);
+    PortSetMenuTierScale(PORT_UI_TIER_TITLE, false);
+    CFont::SetEdge(1);
+    CFont::SetColor(HudColour.GetRGBA(HUD_COLOUR_LIGHTBLUE));
+    CFont::SetDropColor(HudColour.GetRGBA(HUD_COLOUR_BLACK));
+    PrintAsciiLine(StretchX(MENU_TITLE_X), StretchY(MENU_TITLE_Y), "Button Mapping");
+
+    CFont::SetFontStyle(FO_FONT_STYLE_SPACEAGE);
+    CFont::SetEdge(1);
+    CFont::SetDropColor(CRGBA(0, 0, 0, 255));
+    for (int i = 0; i < kButtonMapVisible && gButtonMapFirstRow + i < kButtonMapRows; i++)
+    {
+        const int row = gButtonMapFirstRow + i;
+        const bool selected = row == selection;
+        const float y = kButtonMapTop + i * kButtonMapPitch;
+        const CRGBA textColour = selected ? CRGBA(172, 203, 241, 255) : CRGBA(74, 90, 107, 255);
+        if (selected)
+            DrawTopSolidRect(StretchX(34.0f), StretchY(y - 2.0f), StretchX(600.0f),
+                             StretchY(y + kButtonMapPitch - 3.0f), CRGBA(49, 101, 148, 100));
+
+        char gxt[64];
+        const bool restoreRow = row >= PORT3DS_MAP_INPUTS;
+        AsciiToGxtChar(restoreRow ? "RESTORE DEFAULT BUTTONS" : Port3dsMapFunctionInfo(row).label, gxt);
+        CFont::SetOrientation(FO_LEFT);
+        CFont::SetColor(textColour);
+        PortPrintFitInBox(StretchX(42.0f), StretchY(y), gxt, PORT_UI_TIER_MENU_COMPACT, StretchX(320.0f));
+        if (restoreRow)
+            continue;
+
+        const bool capturing = selected && gButtonCapture.active;
+        AsciiToGxtChar(capturing ? "PRESS A BUTTON" : Port3dsMapInputName(map.buttons[row]), gxt);
+        CFont::SetOrientation(FO_RIGHT);
+        // Gold marks the capture prompt and every binding that differs from the default.
+        CFont::SetColor(capturing || map.buttons[row] != row ? CRGBA(226, 192, 99, 255) : textColour);
+        PortPrintFitInBox(StretchX(594.0f), StretchY(y), gxt, PORT_UI_TIER_MENU_COMPACT, StretchX(220.0f));
+    }
+
+    const float height = kButtonMapVisible * kButtonMapPitch;
+    const float thumbTop = kButtonMapTop + height * gButtonMapFirstRow / kButtonMapRows;
+    DrawTopSolidRect(StretchX(PORT_REDEFINE_SCROLL_X), StretchY(kButtonMapTop), StretchX(PORT_REDEFINE_SCROLL_X + 6.0f),
+                     StretchY(kButtonMapTop + height), CRGBA(74, 90, 107, 255));
+    DrawTopSolidRect(StretchX(PORT_REDEFINE_SCROLL_X), StretchY(thumbTop), StretchX(PORT_REDEFINE_SCROLL_X + 6.0f),
+                     StretchY(thumbTop + height * kButtonMapVisible / kButtonMapRows), CRGBA(172, 203, 241, 255));
+
+    float hintSx = 0.0f;
+    float hintSy = 0.0f;
+    PortUiFrontendFontScale(PORT_UI_TIER_HINT_FOOTER, (float)RsGlobal.screenWidth, (float)RsGlobal.screenHeight,
+                            &hintSx, &hintSy);
+    CFont::SetFontStyle(FO_FONT_STYLE_STANDARD);
+    CFont::SetOrientation(FO_RIGHT);
+    CFont::SetRightJustifyWrap(StretchX(12.0f));
+    CFont::SetColor(CRGBA(172, 203, 241, 255));
+    char help[64];
+    AsciiToGxtChar(gButtonCapture.active ? "START: CANCEL" : "U/D: SCROLL   A: SELECT   B: BACK", help);
+    PrintHelperFooter(help, hintSx, hintSy, StretchX(HELPER_TEXT_X - 16.0f), StretchX(HELPER_TEXT_X),
+                      RsGlobal.screenHeight - StretchY(HELPER_TEXT_BOTTOM));
+}
+
+void CMenuManager::ProcessButtonMapInput(bool8 GoDownMenu, bool8 GoUpMenu, bool8 EnterMenuOption, bool8 GoBackOneMenu)
+{
+    if (gButtonCaptureSettling)
+    {
+        gButtonCaptureSettling = gHeldMapInputs != 0;
+        return;
+    }
+    const int captured = Port3dsCaptureTake(&gButtonCapture);
+    if (captured == PORT3DS_CAPTURE_WAITING)
+        return;
+    if (captured != PORT3DS_CAPTURE_IDLE)
+    {
+        gButtonCaptureSettling = true;
+        if (captured >= 0)
+        {
+            Port3dsControlMap map = PortControlMap();
+            gButtonMapExchanged = Port3dsAssignButton(&map, ListSelection, captured);
+            if (gButtonMapExchanged >= 0)
+                PortSetControlMap(map);
+        }
+        AudioEngine.ReportFrontendAudioEvent(captured >= 0 ? AUDIO_EVENT_FRONTEND_SELECT : AUDIO_EVENT_FRONTEND_BACK,
+                                             0.0f, 1.0f);
+        PortBottomUiMarkDirty();
+        return;
+    }
+
+    if (GoDownMenu || GoUpMenu)
+    {
+        ListSelection = (ListSelection + (GoDownMenu ? 1 : kButtonMapRows - 1)) % kButtonMapRows;
+        gButtonMapExchanged = -1;
+        AudioEngine.ReportFrontendAudioEvent(AUDIO_EVENT_FRONTEND_HIGHLIGHT, 0.0f, 1.0f);
+        PortBottomUiMarkDirty();
+    }
+    if (EnterMenuOption)
+    {
+        gButtonMapExchanged = -1;
+        if (ListSelection < PORT3DS_MAP_INPUTS)
+        {
+            Port3dsCaptureBegin(&gButtonCapture);
+        }
+        else
+        {
+            Port3dsControlMap map = PortControlMap();
+            Port3dsResetButtons(&map);
+            PortSetControlMap(map);
+        }
+        AudioEngine.ReportFrontendAudioEvent(AUDIO_EVENT_FRONTEND_SELECT, 0.0f, 1.0f);
+        PortBottomUiMarkDirty();
+    }
+    else if (GoBackOneMenu)
+    {
+        AudioEngine.ReportFrontendAudioEvent(AUDIO_EVENT_FRONTEND_BACK, 0.0f, 1.0f);
+        SwitchToNewScreen(aScreens[SCR_3DS_BUTTON_MAP].m_nParentScreen);
+        CurrentOption = aScreens[SCR_3DS_BUTTON_MAP].m_nParentOption;
         PortBottomUiMarkDirty();
     }
 }

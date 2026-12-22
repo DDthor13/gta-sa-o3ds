@@ -88,7 +88,7 @@ const CommandName commandNames[] = {
     {"enex", PORT3DS_SCRIPT_ENEX}, {"endmission", PORT3DS_SCRIPT_END_MISSION},
     {"opaque_sort", PORT3DS_SCRIPT_OPAQUE_SORT}, {"early_depth", PORT3DS_SCRIPT_EARLY_DEPTH},
     {"bike", PORT3DS_SCRIPT_BIKE}, {"photo", PORT3DS_SCRIPT_PHOTO},
-    {"firetest", PORT3DS_SCRIPT_FIRE_TEST},
+    {"firetest", PORT3DS_SCRIPT_FIRE_TEST}, {"remap", PORT3DS_SCRIPT_REMAP},
 };
 
 struct ButtonName
@@ -415,6 +415,7 @@ bool ParseCommand(int command, char **fields, int count, Port3dsScriptStep *step
     case PORT3DS_SCRIPT_VEH_BATCH:
     case PORT3DS_SCRIPT_OPAQUE_SORT:
     case PORT3DS_SCRIPT_EARLY_DEPTH:
+    case PORT3DS_SCRIPT_REMAP:
         if (count != 1 || !ParseNumber(fields[0], 0, 1, &value[0]))
             return false;
         break;

@@ -7506,11 +7506,12 @@ void CAutomobile::TankControl()
             else
             {
 #ifdef PLATFORM_3DS
-                const float cstickSens = Port3dsCStickCameraScale();
+                const float cameraSensX = Port3dsCameraScaleX();
+                const float cameraSensY = Port3dsCameraScaleY();
                 GunOrientation += -TANK_ROTATE_RATE * CTimer::GetTimeStep() * pPad->GetCarGunLeftRight() /
-                                  PAD_STICK_RANGE * cstickSens;
+                                  PAD_STICK_RANGE * cameraSensX;
                 GunElevation +=
-                    TANK_ELEVATE_RATE * CTimer::GetTimeStep() * pPad->GetCarGunUpDown() / PAD_STICK_RANGE * cstickSens;
+                    TANK_ELEVATE_RATE * CTimer::GetTimeStep() * pPad->GetCarGunUpDown() / PAD_STICK_RANGE * cameraSensY;
                 if (!CPad::GetPad(0)->DisablePlayerControls && !pPad->DisablePlayerControls)
                 {
                     float gyroYaw = 0.0f;
