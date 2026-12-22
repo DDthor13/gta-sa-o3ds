@@ -241,6 +241,23 @@ RwBool RasterRenderFast(void *srcIn, void *rectIn, RwInt32)
 
 }  // namespace Render3ds
 
+namespace {
+
+// Return the CPU-readable top framebuffer, or NULL for an unexpected size or format.
+u8 *PresentedTopFrame(u16 *fbW, u16 *fbH)
+{
+    // Drain queued GX transfers before reading the framebuffer directly.
+    DrainGxQueueNow();
+    u8 *fb = gfxGetFramebuffer(GFX_TOP, GFX_LEFT, fbW, fbH);
+    if (!fb || *fbW != DISPLAY_HEIGHT || (*fbH != DISPLAY_WIDTH && *fbH != DISPLAY_WIDTH * 2) ||
+        gfxGetScreenFormat(GFX_TOP) != GSP_BGR8_OES)
+        return NULL;
+    GSPGPU_InvalidateDataCache(fb, (size_t)*fbW * *fbH * 3);
+    return fb;
+}
+
+}  // namespace
+
 void PortRenderSetCameraCopy(bool enabled)
 {
     cameraCopyEnabled = enabled;
@@ -294,17 +311,30 @@ bool PortRenderGrabTopScreen(RwUInt8 *rgbxOut, int width, int height)
         }
         PortDiagEvent("screen grab", "linearAlloc failed; using framebuffer fallback");
     }
-    // Drain queued GX transfers before reading the framebuffer directly.
-    DrainGxQueueNow();
     u16 fbW = 0, fbH = 0;
-    u8 *fb = gfxGetFramebuffer(GFX_TOP, GFX_LEFT, &fbW, &fbH);
-    if (!fb || fbW != DISPLAY_HEIGHT || (fbH != DISPLAY_WIDTH && fbH != DISPLAY_WIDTH * 2) ||
-        gfxGetScreenFormat(GFX_TOP) != GSP_BGR8_OES)
+    u8 *fb = PresentedTopFrame(&fbW, &fbH);
+    if (!fb)
         return false;
-    GSPGPU_InvalidateDataCache(fb, (size_t)fbW * fbH * 3);
     PortScreenGrabUnrotateBgr8ToRgbx(fb, fbW, fbH, rgbxOut, width, height);
     return true;
 }
+
+#ifdef GTASA_3DS_TEST_HARNESS
+bool PortRenderCopyTopFrame(void *out, size_t outBytes, int *fbWidth, int *fbHeight)
+{
+    if (!out || !graphicsOpen || frameActive || !gspHasGpuRight() || PortSuspendExiting())
+        return false;
+    u16 fbW = 0, fbH = 0;
+    u8 *fb = PresentedTopFrame(&fbW, &fbH);
+    const size_t bytes = (size_t)fbW * fbH * 3;
+    if (!fb || bytes > outBytes)
+        return false;
+    memcpy(out, fb, bytes);
+    *fbWidth = fbW;
+    *fbHeight = fbH;
+    return true;
+}
+#endif
 
 bool PortRenderPostBeginEye(int eye)
 {

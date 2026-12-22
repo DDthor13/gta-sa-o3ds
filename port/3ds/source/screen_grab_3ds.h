@@ -2,70 +2,63 @@
 #define GTASA_3DS_SCREEN_GRAB_H
 
 #include <stddef.h>
+#include <stdio.h>
+
+// Unrotate picture row y of a BGR8 framebuffer, averaging column pairs when wide.
+inline void PortScreenGrabBgr8Row(const unsigned char *src, int srcFbW, bool wide, int y, unsigned char *dst, int dstW)
+{
+    int srcRow = srcFbW - 1 - y;
+    for (int x = 0; x < dstW; x++) {
+        if (wide) {
+            const unsigned char *p0 = src + ((size_t)(x * 2) * (size_t)srcFbW + (size_t)srcRow) * 3u;
+            const unsigned char *p1 = src + ((size_t)(x * 2 + 1) * (size_t)srcFbW + (size_t)srcRow) * 3u;
+            dst[0] = (unsigned char)(((unsigned)p0[2] + (unsigned)p1[2] + 1u) >> 1);
+            dst[1] = (unsigned char)(((unsigned)p0[1] + (unsigned)p1[1] + 1u) >> 1);
+            dst[2] = (unsigned char)(((unsigned)p0[0] + (unsigned)p1[0] + 1u) >> 1);
+        } else {
+            const unsigned char *p = src + ((size_t)x * (size_t)srcFbW + (size_t)srcRow) * 3u;
+            dst[0] = p[2];
+            dst[1] = p[1];
+            dst[2] = p[0];
+        }
+        dst[3] = 255;
+        dst += 4;
+    }
+}
 
 // Unrotate a 3DS BGR8 top framebuffer into row-major RGBX8, downscaling wide 2:1 columns.
 inline bool PortScreenGrabUnrotateBgr8ToRgbx(const unsigned char *src, int srcFbW, int srcFbH,
                                              unsigned char *rgbxOut, int dstW, int dstH)
 {
-    if (!src || !rgbxOut || dstW <= 0 || dstH <= 0 || srcFbW != dstH)
+    if (!src || !rgbxOut || dstW <= 0 || dstH <= 0 || srcFbW != dstH || (srcFbH != dstW && srcFbH != dstW * 2))
         return false;
-    bool wide = false;
-    if (srcFbH != dstW) {
-        if ((srcFbH & 1) != 0 || srcFbH / 2 != dstW)
-            return false;
-        wide = true;
-    }
-    for (int y = 0; y < dstH; y++) {
-        int srcRow = srcFbW - 1 - y;
-        unsigned char *dst = rgbxOut + (size_t)y * (size_t)dstW * 4u;
-        for (int x = 0; x < dstW; x++) {
-            if (wide) {
-                const unsigned char *p0 = src + ((size_t)(x * 2) * (size_t)srcFbW + (size_t)srcRow) * 3u;
-                const unsigned char *p1 = src + ((size_t)(x * 2 + 1) * (size_t)srcFbW + (size_t)srcRow) * 3u;
-                dst[0] = (unsigned char)(((unsigned)p0[2] + (unsigned)p1[2] + 1u) >> 1);
-                dst[1] = (unsigned char)(((unsigned)p0[1] + (unsigned)p1[1] + 1u) >> 1);
-                dst[2] = (unsigned char)(((unsigned)p0[0] + (unsigned)p1[0] + 1u) >> 1);
-            } else {
-                const unsigned char *p = src + ((size_t)x * (size_t)srcFbW + (size_t)srcRow) * 3u;
-                dst[0] = p[2];
-                dst[1] = p[1];
-                dst[2] = p[0];
-            }
-            dst[3] = 255;
-            dst += 4;
-        }
-    }
+    for (int y = 0; y < dstH; y++)
+        PortScreenGrabBgr8Row(src, srcFbW, srcFbH != dstW, y, rgbxOut + (size_t)y * (size_t)dstW * 4u, dstW);
     return true;
 }
 
-// Unrotate a 3DS RGB565 framebuffer into row-major RGBX8 of the same size.
-inline bool PortScreenGrabUnrotateRgb565ToRgbx(const unsigned short *src, int srcFbW, int srcFbH,
-                                               unsigned char *rgbxOut, int dstW, int dstH)
+// Unrotate picture row y of an RGB565 framebuffer into RGBX8.
+inline void PortScreenGrabRgb565Row(const unsigned short *src, int srcFbW, int y, unsigned char *dst, int dstW)
 {
-    if (!src || !rgbxOut || dstW <= 0 || dstH <= 0 || srcFbW != dstH || srcFbH != dstW)
-        return false;
-    for (int y = 0; y < dstH; y++) {
-        int srcRow = srcFbW - 1 - y;
-        unsigned char *dst = rgbxOut + (size_t)y * (size_t)dstW * 4u;
-        for (int x = 0; x < dstW; x++) {
-            unsigned p = src[(size_t)x * (size_t)srcFbW + (size_t)srcRow];
-            unsigned r = (p >> 11) & 31u;
-            unsigned g = (p >> 5) & 63u;
-            unsigned b = p & 31u;
-            // Repeat the high bits in the low ones so full white stays 255.
-            dst[0] = (unsigned char)((r << 3) | (r >> 2));
-            dst[1] = (unsigned char)((g << 2) | (g >> 4));
-            dst[2] = (unsigned char)((b << 3) | (b >> 2));
-            dst[3] = 255;
-            dst += 4;
-        }
+    int srcRow = srcFbW - 1 - y;
+    for (int x = 0; x < dstW; x++) {
+        unsigned p = src[(size_t)x * (size_t)srcFbW + (size_t)srcRow];
+        unsigned r = (p >> 11) & 31u;
+        unsigned g = (p >> 5) & 63u;
+        unsigned b = p & 31u;
+        // Repeat the high bits in the low ones so full white stays 255.
+        dst[0] = (unsigned char)((r << 3) | (r >> 2));
+        dst[1] = (unsigned char)((g << 2) | (g >> 4));
+        dst[2] = (unsigned char)((b << 3) | (b >> 2));
+        dst[3] = 255;
+        dst += 4;
     }
-    return true;
 }
 
 enum
 {
     PORT_SCREEN_GRAB_BMP_HEADER = 54,
+    PORT_SCREEN_GRAB_MAX_WIDTH = 400,
 };
 
 // Bytes in one 24-bit BMP pixel row, padded to a multiple of four.
@@ -113,6 +106,31 @@ inline void PortScreenGrabBmpRow(const unsigned char *rgbxRow, int width, unsign
     }
     for (size_t i = (size_t)width * 3u; i < bytes; i++)
         out[i] = 0;
+}
+
+// Write a framebuffer as an upright 24-bit BMP, one row at a time.
+inline bool PortScreenGrabWriteBmp(FILE *file, const void *fb, bool rgb565, int fbW, int fbH, int width, int height)
+{
+    unsigned char header[PORT_SCREEN_GRAB_BMP_HEADER];
+    unsigned char rgbx[PORT_SCREEN_GRAB_MAX_WIDTH * 4];
+    unsigned char row[PORT_SCREEN_GRAB_MAX_WIDTH * 3 + 3];
+    const bool wide = !rgb565 && fbH == width * 2;
+    if (!file || !fb || width > PORT_SCREEN_GRAB_MAX_WIDTH || fbW != height || (fbH != width && !wide) ||
+        !PortScreenGrabBmpHeader(header, width, height))
+        return false;
+    if (fwrite(header, 1, sizeof(header), file) != sizeof(header))
+        return false;
+    const size_t rowBytes = PortScreenGrabBmpRowBytes(width);
+    for (int y = height - 1; y >= 0; y--) {
+        if (rgb565)
+            PortScreenGrabRgb565Row((const unsigned short *)fb, fbW, y, rgbx, width);
+        else
+            PortScreenGrabBgr8Row((const unsigned char *)fb, fbW, wide, y, rgbx, width);
+        PortScreenGrabBmpRow(rgbx, width, row);
+        if (fwrite(row, 1, rowBytes, file) != rowBytes)
+            return false;
+    }
+    return true;
 }
 
 #endif

@@ -30,8 +30,8 @@
 #include "paths_3ds.h"
 #include "paths_public_3ds.h"
 #include "render_3ds.h"
-#include "screen_grab_3ds.h"
 #include "repeatable_3ds.h"
+#include "shot_writer_3ds.h"
 #include "sound_dump_3ds.h"
 #include "startup_3ds.h"
 #include "stream_counters_3ds.h"
@@ -2017,52 +2017,6 @@ void TestInputSweepMove(CPlayerPed *ped)
     }
 }
 
-// Emit both the snap diagnostic line and performance counters for a step.
-// Write one RGBX8 picture as a 24-bit BMP file.
-bool TestInputShotWrite(const char *path, const RwUInt8 *rgbx, int width, int height)
-{
-    unsigned char header[PORT_SCREEN_GRAB_BMP_HEADER];
-    unsigned char row[400 * 3];
-    size_t rowBytes = PortScreenGrabBmpRowBytes(width);
-    if (rowBytes > sizeof(row) || !PortScreenGrabBmpHeader(header, width, height))
-        return false;
-    FILE *file = fopen(path, "wb");
-    if (!file)
-        return false;
-    bool ok = fwrite(header, 1, sizeof(header), file) == sizeof(header);
-    for (int y = height - 1; ok && y >= 0; y--) {
-        PortScreenGrabBmpRow(rgbx + (size_t)y * (size_t)width * 4u, width, row);
-        ok = fwrite(row, 1, rowBytes, file) == rowBytes;
-    }
-    return fclose(file) == 0 && ok;
-}
-
-// Save the last presented frame of both screens, with HUD and bottom UI.
-void TestInputShot(const char *label)
-{
-    static const char dir[] = "sdmc:/3ds/gtasa/user/Shots";
-    const int topWidth = 400;
-    const int bottomWidth = 320;
-    const int height = 240;
-    bool top = false;
-    bool bottom = false;
-    RwUInt8 *pixels = (RwUInt8 *)malloc((size_t)topWidth * height * 4u);
-    if (pixels) {
-        char path[96];
-        const char *name = testInputName[0] ? testInputName : "run";
-        mkdir(dir, 0777);
-        snprintf(path, sizeof(path), "%s/%s-%s-top.bmp", dir, name, label);
-        top = PortRenderGrabTopScreen(pixels, topWidth, height) && TestInputShotWrite(path, pixels, topWidth, height);
-        snprintf(path, sizeof(path), "%s/%s-%s-bottom.bmp", dir, name, label);
-        bottom = PortRenderGrabBottomScreen(pixels, bottomWidth, height) &&
-                 TestInputShotWrite(path, pixels, bottomWidth, height);
-        free(pixels);
-    }
-    char detail[64];
-    snprintf(detail, sizeof(detail), "%s top=%d bottom=%d", label, top ? 1 : 0, bottom ? 1 : 0);
-    PortDiagEvent("test input: shot", detail);
-}
-
 // Path of the running sound file, empty while none is written.
 char testSoundPath[64];
 // A file opened by the last step, whose sound starts with the next frame.
@@ -2122,6 +2076,7 @@ void TestInputSoundFile(const char *label)
     }
 }
 
+// Emit both the snap diagnostic line and performance counters for a step.
 void TestInputSnapReport(const Port3dsScriptStep &step)
 {
     TestInputSnapLine(step);
@@ -4126,7 +4081,7 @@ void TestInputCommandUpdate()
                 TestInputFireTestClear(ped);
             break;
         case PORT3DS_SCRIPT_SHOT:
-            TestInputShot(step.label);
+            PortShotTake(testInputName[0] ? testInputName : "run", step.label);
             break;
         case PORT3DS_SCRIPT_GYRO_LOG:
             PortGyroCaptureStart(step.args[0]);
@@ -4640,6 +4595,7 @@ void PortTestHarnessTickPlaying()
     if (testSkip)
         TestSkipUpdate();
     TestInputSoundStart();
+    PortShotPoll();
     // Run scripted warp and snap commands before the idle step.
     if (testInputActive)
         TestInputCommandUpdate();
@@ -4722,6 +4678,7 @@ bool PortTestSkipEnabled()
 
 void PortTestHarnessShutdown()
 {
+    PortShotShutdown();
     TestInputSoundStop();
     TestInputLocalLightClear();
     TestLoadSaveVerify();

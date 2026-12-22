@@ -179,18 +179,14 @@ void CheckRgb565Bottom()
     src[(size_t)(dstW - 1) * srcFbW + 0] = 0xffff;
     src[(size_t)10 * srcFbW + (srcFbW - 1 - 20)] = (unsigned short)((16u << 11) | (32u << 5) | 8u);
 
-    CHECK(PortScreenGrabUnrotateRgb565ToRgbx(&src[0], srcFbW, srcFbH, &dst[0], dstW, dstH));
+    for (int y = 0; y < dstH; y++)
+        PortScreenGrabRgb565Row(&src[0], srcFbW, y, &dst[(size_t)y * dstW * 4u], dstW);
     CHECK(PixelMatches(dst, dstW, 0, 0, 255, 0, 0));
     CHECK(PixelMatches(dst, dstW, dstW - 1, 0, 0, 255, 0));
     CHECK(PixelMatches(dst, dstW, 0, dstH - 1, 0, 0, 255));
     CHECK(PixelMatches(dst, dstW, dstW - 1, dstH - 1, 255, 255, 255));
     CHECK(PixelMatches(dst, dstW, 10, 20, 132, 130, 66));
     CHECK(PixelMatches(dst, dstW, 11, 20, 0, 0, 0));
-
-    CHECK(!PortScreenGrabUnrotateRgb565ToRgbx(NULL, srcFbW, srcFbH, &dst[0], dstW, dstH));
-    CHECK(!PortScreenGrabUnrotateRgb565ToRgbx(&src[0], srcFbW, srcFbH, NULL, dstW, dstH));
-    CHECK(!PortScreenGrabUnrotateRgb565ToRgbx(&src[0], srcFbW, srcFbH, &dst[0], dstW, dstH - 1));
-    CHECK(!PortScreenGrabUnrotateRgb565ToRgbx(&src[0], srcFbW, srcFbH * 2, &dst[0], dstW, dstH));
 }
 
 unsigned long ReadLe32(const unsigned char *p)
@@ -232,6 +228,61 @@ void CheckBmp()
     CHECK(memcmp(row, expected, sizeof(expected)) == 0);
 }
 
+// Compare a written picture file with the header and rows of the RGBX8 picture.
+bool BmpFileMatches(const void *fb, bool rgb565, int fbW, int fbH, const std::vector<unsigned char> &rgbx, int width,
+                    int height)
+{
+    const size_t rowBytes = PortScreenGrabBmpRowBytes(width);
+    std::vector<unsigned char> expected(PORT_SCREEN_GRAB_BMP_HEADER + rowBytes * height);
+    PortScreenGrabBmpHeader(&expected[0], width, height);
+    for (int y = 0; y < height; y++)
+        PortScreenGrabBmpRow(&rgbx[(size_t)(height - 1 - y) * width * 4u], width,
+                             &expected[PORT_SCREEN_GRAB_BMP_HEADER + rowBytes * y]);
+    FILE *file = tmpfile();
+    if (!file)
+        return false;
+    std::vector<unsigned char> read(expected.size() + 1);
+    bool ok = PortScreenGrabWriteBmp(file, fb, rgb565, fbW, fbH, width, height);
+    rewind(file);
+    ok = fread(&read[0], 1, read.size(), file) == expected.size() && ok;
+    fclose(file);
+    return ok && memcmp(&read[0], &expected[0], expected.size()) == 0;
+}
+
+// Verify picture files of both top modes and the bottom screen, and refused sizes.
+void CheckBmpFile()
+{
+    std::vector<unsigned char> top(800 * 240 * 3);
+    for (size_t i = 0; i < top.size(); i++)
+        top[i] = (unsigned char)(i * 31u + (i >> 8) * 7u);
+    std::vector<unsigned char> rgbx(400 * 240 * 4);
+    CHECK(PortScreenGrabUnrotateBgr8ToRgbx(&top[0], 240, 400, &rgbx[0], 400, 240));
+    CHECK(BmpFileMatches(&top[0], false, 240, 400, rgbx, 400, 240));
+    CHECK(PortScreenGrabUnrotateBgr8ToRgbx(&top[0], 240, 800, &rgbx[0], 400, 240));
+    CHECK(BmpFileMatches(&top[0], false, 240, 800, rgbx, 400, 240));
+
+    std::vector<unsigned short> bottom(320 * 240);
+    for (size_t i = 0; i < bottom.size(); i++)
+        bottom[i] = (unsigned short)(i * 257u + 13u);
+    rgbx.assign(320 * 240 * 4, 0);
+    for (int y = 0; y < 240; y++)
+        PortScreenGrabRgb565Row(&bottom[0], 240, y, &rgbx[(size_t)y * 320 * 4u], 320);
+    CHECK(BmpFileMatches(&bottom[0], true, 240, 320, rgbx, 320, 240));
+
+    FILE *file = tmpfile();
+    CHECK(file != NULL);
+    if (!file)
+        return;
+    CHECK(!PortScreenGrabWriteBmp(NULL, &top[0], false, 240, 400, 400, 240));
+    CHECK(!PortScreenGrabWriteBmp(file, NULL, false, 240, 400, 400, 240));
+    CHECK(!PortScreenGrabWriteBmp(file, &top[0], false, 240, 320, 400, 240));
+    CHECK(!PortScreenGrabWriteBmp(file, &top[0], false, 200, 400, 400, 240));
+    CHECK(!PortScreenGrabWriteBmp(file, &bottom[0], true, 240, 640, 320, 240));
+    CHECK(!PortScreenGrabWriteBmp(file, &top[0], false, 240, 800, 800, 240));
+    CHECK(ftell(file) == 0);
+    fclose(file);
+}
+
 int main()
 {
     CheckRejections();
@@ -239,6 +290,7 @@ int main()
     CheckWide800x240();
     CheckRgb565Bottom();
     CheckBmp();
+    CheckBmpFile();
     if (failures)
         fprintf(stderr, "%d failure(s)\n", failures);
     return failures ? 1 : 0;

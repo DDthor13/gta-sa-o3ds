@@ -229,8 +229,11 @@ void PortRenderSetColorWriteMask(RwUInt32 mask);
 void PortRenderGetViewBasis(PortIm3DViewBasis *out);
 bool PortRenderGrabTopScreen(RwUInt8 *rgbxOut, int width, int height);
 #ifdef GTASA_3DS_TEST_HARNESS
-// Copy the last presented bottom screen as 320x240 RGBX8, between frames only.
-bool PortRenderGrabBottomScreen(RwUInt8 *rgbxOut, int width, int height);
+// Copy a screen's presented framebuffer as it is, between frames only:
+// - top: BGR8, 240x400 or 240x800
+// - bottom: RGB565, 240x320
+bool PortRenderCopyTopFrame(void *out, size_t outBytes, int *fbWidth, int *fbHeight);
+bool PortRenderCopyBottomFrame(void *out, size_t outBytes, int *fbWidth, int *fbHeight);
 #endif
 
 // Four-weight GPU vertex-shader skinning mesh draw descriptor:

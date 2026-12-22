@@ -533,7 +533,7 @@ set_property(TARGET stencil_shadow_3ds_test PROPERTY CXX_STANDARD 98)
 target_include_directories(stencil_shadow_3ds_test PRIVATE ../include)
 add_test(NAME stencil_shadow_3ds COMMAND stencil_shadow_3ds_test)
 
-# Verify top-screen BGR8 framebuffer unrotation and wide 2:1 downscaling for Gallery photos
+# Verify framebuffer unrotation, wide 2:1 downscaling, and picture files of both screens
 add_executable(screen_grab_3ds_test screen_grab_3ds.cpp)
 set_property(TARGET screen_grab_3ds_test PROPERTY CXX_STANDARD 98)
 target_include_directories(screen_grab_3ds_test PRIVATE ../source)
