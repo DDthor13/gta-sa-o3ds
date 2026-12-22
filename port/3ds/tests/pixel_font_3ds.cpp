@@ -53,6 +53,537 @@ static void BuildSyntheticFont1(uint8_t *srcAlpha, int width, int height, uint8_
     }
 }
 
+// Add the coverage of a rectangle given in fractional texels of one cell.
+static void DrawCoverageBox(uint8_t *srcAlpha, int width, int cellX, int cellY, float x0, float y0, float x1, float y1)
+{
+    for (int py = (int)floorf(y0); py < (int)ceilf(y1); py++) {
+        for (int px = (int)floorf(x0); px < (int)ceilf(x1); px++) {
+            const float left = x0 > (float)px ? x0 : (float)px;
+            const float right = x1 < (float)(px + 1) ? x1 : (float)(px + 1);
+            const float top = y0 > (float)py ? y0 : (float)py;
+            const float bottom = y1 < (float)(py + 1) ? y1 : (float)(py + 1);
+            const int alpha = (int)floorf((right - left) * (bottom - top) * 255.0f + 0.5f);
+            uint8_t *texel = srcAlpha + (size_t)(cellY + py) * (size_t)width + (size_t)(cellX + px);
+            if (alpha > (int)*texel)
+                *texel = (uint8_t)alpha;
+        }
+    }
+}
+
+// Add the coverage of a ring, four by four samples per texel.
+static void DrawCoverageRing(uint8_t *srcAlpha, int width, int cellX, int cellY, float cx, float cy, float outer,
+                             float inner)
+{
+    for (int py = 0; py < 40; py++) {
+        for (int px = 0; px < 32; px++) {
+            int hits = 0;
+            for (int sy = 0; sy < 4; sy++) {
+                for (int sx = 0; sx < 4; sx++) {
+                    const float dx = (float)px + ((float)sx + 0.5f) * 0.25f - cx;
+                    const float dy = (float)py + ((float)sy + 0.5f) * 0.25f - cy;
+                    const float d2 = dx * dx + dy * dy;
+                    if (d2 <= outer * outer && d2 >= inner * inner)
+                        hits++;
+                }
+            }
+            if (hits)
+                srcAlpha[(size_t)(cellY + py) * (size_t)width + (size_t)(cellX + px)] = (uint8_t)(hits * 255 / 16);
+        }
+    }
+}
+
+static bool IsLowercaseForm(int slot)
+{
+    return slot == 'x' - ' ' || slot == 'z' - ' ' || slot == 'v' - ' ' || slot == 'n' - ' ' || slot == 'u' - ' ';
+}
+
+static bool IsDescenderForm(int slot)
+{
+    return slot == 'p' - ' ' || slot == 'q' - ' ' || slot == 'g' - ' ';
+}
+
+// The slots of e and its four accented forms cover every phase.
+static bool IsApertureForm(int slot)
+{
+    return slot == 'e' - ' ' || (slot >= 125 && slot <= 128);
+}
+
+// The slots of a and its four accented forms cover every phase.
+static bool IsStoreyForm(int slot)
+{
+    return slot == 'a' - ' ' || (slot >= 119 && slot <= 122);
+}
+
+// The slots of four dotted letters cover every phase.
+static bool IsDottedForm(int slot)
+{
+    return slot >= 136 && slot <= 139;
+}
+
+// Draw a lowercase form of five stacked parts between two stems.
+// - an 'e': top bar, eye, crossbar, a gap open to the right, bottom bar
+// - turned half a turn it is a two storey 'a', open to the left
+// - the mouth of the gap is 1.25 texels high, the pocket behind it 3
+static void DrawStackedForm(uint8_t *srcAlpha, int width, int cellX, int cellY, float left, float right, bool storey)
+{
+    const float top = 15.4f;
+    const float bottom = 30.0f;
+    const float end = right + 5.5f;
+    // The boxes of the 'e': closed stem, three bars, open stem above and below the mouth.
+    const float boxes[6][4] = {{left, top, left + 5.5f, bottom}, {left, top, end, top + 3.0f},
+                               {left, 21.0f, end, 24.0f},        {left, bottom - 3.0f, end, bottom},
+                               {right, top, end, 24.0f},         {right, 25.25f, end, bottom}};
+    for (int k = 0; k < 6; k++) {
+        if (storey)
+            DrawCoverageBox(srcAlpha, width, cellX, cellY, left + end - boxes[k][2], top + bottom - boxes[k][3],
+                            left + end - boxes[k][0], top + bottom - boxes[k][1]);
+        else
+            DrawCoverageBox(srcAlpha, width, cellX, cellY, boxes[k][0], boxes[k][1], boxes[k][2], boxes[k][3]);
+    }
+}
+
+// Synthesize a font of straight strokes whose cells sit at four sub-texel phases.
+// - capitals: two 5.5 texel stems from row 9 to row 30 and a crossbar
+// - lowercase: the same stems from row 15.4 with a top bar; descenders reach row 36
+// - 'l' is one stem, 'o' a ring between the lowercase rows
+// - 'e' and 'a' forms stack an eye and an open gap between the lowercase rows
+// - a dotted form is a lowercase form under two round dots
+static void BuildPhasedFont1(uint8_t *srcAlpha, int width, int height, uint8_t propWidths[PORT_PIXEL_FONT_GLYPH_COUNT])
+{
+    memset(srcAlpha, 0, (size_t)width * (size_t)height);
+    for (int slot = 0; slot < PORT_PIXEL_FONT_GLYPH_COUNT; slot++) {
+        propWidths[slot] = (slot == 0) ? 12u : 24u;
+        if (slot == 0)
+            continue;
+        const int cellX = (slot & 15) * 32;
+        const int cellY = (slot >> 4) * 40;
+        const float phase = (float)(slot & 3) * 0.25f;
+        const float left = 4.0f + phase;
+        const float right = 15.0f + phase;
+        if (slot == 'o' - ' ') {
+            DrawCoverageRing(srcAlpha, width, cellX, cellY, 12.0f + phase, 22.7f, 7.3f, 2.0f);
+        } else if (slot == 'l' - ' ') {
+            DrawCoverageBox(srcAlpha, width, cellX, cellY, left, 9.0f, left + 5.5f, 30.0f);
+        } else if (IsApertureForm(slot) || IsStoreyForm(slot)) {
+            DrawStackedForm(srcAlpha, width, cellX, cellY, left, right, IsStoreyForm(slot));
+        } else if (IsLowercaseForm(slot) || IsDescenderForm(slot) || IsDottedForm(slot)) {
+            const float bottom = IsDescenderForm(slot) ? 36.0f : 30.0f;
+            DrawCoverageBox(srcAlpha, width, cellX, cellY, left, 15.4f, left + 5.5f, bottom);
+            DrawCoverageBox(srcAlpha, width, cellX, cellY, right, 15.4f, right + 5.5f, 30.0f);
+            DrawCoverageBox(srcAlpha, width, cellX, cellY, left, 15.4f, right + 5.5f, 20.4f);
+            if (IsDescenderForm(slot))
+                DrawCoverageBox(srcAlpha, width, cellX, cellY, left, 25.0f, right + 5.5f, 30.0f);
+            if (IsDottedForm(slot)) {
+                DrawCoverageRing(srcAlpha, width, cellX, cellY, left + 4.75f, 11.5f, 2.0f, 0.0f);
+                DrawCoverageRing(srcAlpha, width, cellX, cellY, left + 11.75f, 11.5f, 2.0f, 0.0f);
+            }
+        } else {
+            DrawCoverageBox(srcAlpha, width, cellX, cellY, left, 9.0f, left + 5.5f, 30.0f);
+            DrawCoverageBox(srcAlpha, width, cellX, cellY, right, 9.0f, right + 5.5f, 30.0f);
+            DrawCoverageBox(srcAlpha, width, cellX, cellY, left, 17.0f, right + 5.5f, 22.0f);
+        }
+    }
+}
+
+static uint8_t GlyphPixel(const uint8_t *atlas, const PortPixelFontGlyph &g, int x, int y)
+{
+    return atlas[(size_t)((int)g.atlasY + y) * (size_t)PORT_PIXEL_FONT_ATLAS_WIDTH + (size_t)((int)g.atlasX + x)];
+}
+
+// Measure the runs of one glyph row: their count and common width, or 0.
+static int RowRunWidth(const uint8_t *atlas, const PortPixelFontGlyph &g, int y, int *runs)
+{
+    int width = -1;
+    *runs = 0;
+    for (int x = 0; x < (int)g.width;) {
+        if (GlyphPixel(atlas, g, x, y) == 0u) {
+            x++;
+            continue;
+        }
+        int length = 0;
+        while (x < (int)g.width && GlyphPixel(atlas, g, x, y) != 0u) {
+            length++;
+            x++;
+        }
+        (*runs)++;
+        if (width < 0)
+            width = length;
+        else if (width != length)
+            width = 0;
+    }
+    return width < 0 ? 0 : width;
+}
+
+// Prove the fit: one stem width per tier, hard shared rows, no phase trace.
+static void CheckGridFit()
+{
+    const int srcW = 512;
+    const int srcH = 512;
+    uint8_t *srcAlpha = (uint8_t *)malloc((size_t)srcW * (size_t)srcH);
+    uint8_t *atlas = (uint8_t *)malloc((size_t)PORT_PIXEL_FONT_ATLAS_WIDTH * (size_t)PORT_PIXEL_FONT_ATLAS_HEIGHT);
+    uint8_t propWidths[PORT_PIXEL_FONT_GLYPH_COUNT];
+    PortPixelFontTier tiers[PORT_PIXEL_FONT_TIER_COUNT];
+    CHECK(srcAlpha != NULL && atlas != NULL);
+
+    BuildPhasedFont1(srcAlpha, srcW, srcH, propWidths);
+    CHECK(PortPixelFontBakeFromFont1(srcAlpha, srcW, srcH, propWidths, PORT_PIXEL_FONT_GLYPH_COUNT, 24u, atlas,
+                                     (size_t)PORT_PIXEL_FONT_ATLAS_WIDTH * (size_t)PORT_PIXEL_FONT_ATLAS_HEIGHT,
+                                     tiers));
+
+    const int slotH = 'H' - ' ';
+    const int slotX = 'x' - ' ';
+    const int slotP = 'p' - ' ';
+    const int slotO = 'o' - ' ';
+    int baseStem[PORT_PIXEL_FONT_BASE_TIER_COUNT];
+    for (int t = 0; t < PORT_PIXEL_FONT_TIER_COUNT; t++) {
+        const PortPixelFontTier &tier = tiers[t];
+        const int capRow = (int)tier.capTop;
+        const int baseRow = (int)tier.capTop + (int)tier.capHeight;
+        const PortPixelFontGlyph &refH = tier.glyphs[slotH];
+        const PortPixelFontGlyph &refX = tier.glyphs[slotX];
+        const PortPixelFontGlyph &refP = tier.glyphs[slotP];
+        CHECK(refH.width > 0 && refX.width > 0 && refP.width > 0);
+
+        // The stem width is whole, and a wide tier has its own finer grid.
+        int runs = 0;
+        const int stem = RowRunWidth(atlas, refH, 0, &runs);
+        CHECK(runs == 2 && stem >= 1);
+        if (t < PORT_PIXEL_FONT_BASE_TIER_COUNT) {
+            baseStem[t] = stem;
+        } else {
+            const int base = baseStem[t - PORT_PIXEL_FONT_BASE_TIER_COUNT];
+            CHECK(stem > base && stem <= 2 * base + 1);
+        }
+
+        // The lowercase row lies between the cap row and the baseline; descenders end below it.
+        const int xRow = (int)refX.offsetY;
+        const int descRow = (int)refP.offsetY + (int)refP.height;
+        CHECK(xRow > capRow && xRow < baseRow - 1);
+        CHECK(descRow > baseRow && descRow <= (int)tier.cellHeight);
+
+        int barRows = -1;
+        for (int slot = 1; slot < PORT_PIXEL_FONT_GLYPH_COUNT; slot++) {
+            const PortPixelFontGlyph &g = tier.glyphs[slot];
+            CHECK(g.width > 0 && g.height > 0);
+            if (slot == slotO) {
+                // A ring keeps soft pixels on its curve and still sits on the shared rows.
+                int soft = 0;
+                for (int y = 0; y < (int)g.height; y++)
+                    for (int x = 0; x < (int)g.width; x++)
+                        if (GlyphPixel(atlas, g, x, y) != 0u && GlyphPixel(atlas, g, x, y) != 255u)
+                            soft++;
+                CHECK(soft > 0);
+                CHECK((int)g.offsetY == xRow && (int)g.offsetY + (int)g.height == baseRow);
+                continue;
+            }
+            if (IsDottedForm(slot)) {
+                // The dots rise above the lowercase row and are checked apart.
+                CHECK((int)g.offsetY < xRow && (int)g.offsetY + (int)g.height == baseRow);
+                continue;
+            }
+            if (IsApertureForm(slot) || IsStoreyForm(slot)) {
+                // A stacked form sits on the lowercase rows; its shape is checked apart.
+                CHECK((int)g.offsetY == xRow && (int)g.offsetY + (int)g.height == baseRow);
+                CHECK((int)g.offsetX + (int)g.width + (int)tier.horizScale <= (int)g.advance);
+                continue;
+            }
+
+            // Straight strokes bake to solid pixels only.
+            bool hard = true;
+            for (int y = 0; y < (int)g.height; y++)
+                for (int x = 0; x < (int)g.width; x++)
+                    if (GlyphPixel(atlas, g, x, y) != 0u && GlyphPixel(atlas, g, x, y) != 255u)
+                        hard = false;
+            CHECK(hard);
+
+            // One free column separates the last stroke from the next glyph.
+            CHECK((int)g.offsetX + (int)g.width + (int)tier.horizScale <= (int)g.advance);
+
+            if (slot == 'l' - ' ') {
+                CHECK((int)g.width == stem && (int)g.offsetY == capRow && (int)g.offsetY + (int)g.height == baseRow);
+                continue;
+            }
+
+            // Every form starts and ends on its shared rows whatever the phase of its cell.
+            const bool lower = IsLowercaseForm(slot) || IsDescenderForm(slot);
+            CHECK((int)g.offsetY == (lower ? xRow : capRow));
+            CHECK((int)g.offsetY + (int)g.height == (IsDescenderForm(slot) ? descRow : baseRow));
+
+            // Each row is either a bar across the glyph or stems of the tier width.
+            int bars = 0;
+            for (int y = 0; y < (int)g.height; y++) {
+                const int width = RowRunWidth(atlas, g, y, &runs);
+                if (runs == 1 && width == (int)g.width) {
+                    bars++;
+                    continue;
+                }
+                const bool tail = IsDescenderForm(slot) && (int)g.offsetY + y >= baseRow;
+                CHECK(runs == (tail ? 1 : 2) && width == stem);
+            }
+            // Bars are one whole thickness in every form; a descender form has two.
+            if (barRows < 0)
+                barRows = bars;
+            CHECK(barRows >= 1 && bars == (IsDescenderForm(slot) ? 2 * barRows : barRows));
+
+            // Capitals are one bitmap: the source phase moves the glyph origin only.
+            if (lower)
+                continue;
+            CHECK(g.width == refH.width && g.height == refH.height);
+            for (int y = 0; y < (int)g.height && g.width == refH.width && g.height == refH.height; y++)
+                for (int x = 0; x < (int)g.width; x++)
+                    CHECK(GlyphPixel(atlas, g, x, y) == GlyphPixel(atlas, refH, x, y));
+        }
+    }
+
+    free(atlas);
+    free(srcAlpha);
+}
+
+// One bitmap with a clear border, for counting the parts of its background.
+const int SHAPE_W = 32 + 2;
+const int SHAPE_H = 40 + 2;
+const uint8_t SHAPE_CLEAR = 0u;
+const uint8_t SHAPE_INK = 1u;
+const uint8_t SHAPE_OUTSIDE = 2u;
+const uint8_t SHAPE_HOLE = 3u;
+
+struct Shape {
+    int width;
+    int height;
+    uint8_t at[SHAPE_W * SHAPE_H];
+};
+
+// Flood the clear entries joined to a start entry, side to side.
+static void FloodShape(Shape *shape, int start, uint8_t to)
+{
+    static int stack[SHAPE_W * SHAPE_H];
+    int top = 0;
+    shape->at[start] = to;
+    stack[top++] = start;
+    while (top > 0) {
+        const int at = stack[--top];
+        const int x = at % SHAPE_W;
+        const int y = at / SHAPE_W;
+        for (int k = 0; k < 4; k++) {
+            const int nx = x + (k == 0) - (k == 1);
+            const int ny = y + (k == 2) - (k == 3);
+            if (nx < 0 || nx > shape->width + 1 || ny < 0 || ny > shape->height + 1)
+                continue;
+            const int next = ny * SHAPE_W + nx;
+            if (shape->at[next] != SHAPE_CLEAR)
+                continue;
+            shape->at[next] = to;
+            stack[top++] = next;
+        }
+    }
+}
+
+// Mark the background that reaches the border, then count the parts that do not.
+static int CountHoles(Shape *shape)
+{
+    FloodShape(shape, 0, SHAPE_OUTSIDE);
+    int holes = 0;
+    for (int y = 1; y <= shape->height; y++) {
+        for (int x = 1; x <= shape->width; x++) {
+            if (shape->at[y * SHAPE_W + x] != SHAPE_CLEAR)
+                continue;
+            holes++;
+            FloodShape(shape, y * SHAPE_W + x, SHAPE_HOLE);
+        }
+    }
+    return holes;
+}
+
+// The mask of a source cell: a texel is ink from half coverage up.
+static int SourceHoles(const uint8_t *srcAlpha, int width, int slot, Shape *shape)
+{
+    const int cellX = (slot & 15) * 32;
+    const int cellY = (slot >> 4) * 40;
+    shape->width = 32;
+    shape->height = 40;
+    memset(shape->at, SHAPE_CLEAR, sizeof(shape->at));
+    for (int y = 0; y < 40; y++)
+        for (int x = 0; x < 32; x++)
+            if (srcAlpha[(size_t)(cellY + y) * (size_t)width + (size_t)(cellX + x)] >= 128u)
+                shape->at[(y + 1) * SHAPE_W + x + 1] = SHAPE_INK;
+    return CountHoles(shape);
+}
+
+// The fitted bitmap of a glyph: a pixel is ink from the wall alpha up.
+static int GlyphHoles(const uint8_t *atlas, const PortPixelFontGlyph &g, int wall, Shape *shape)
+{
+    shape->width = (int)g.width;
+    shape->height = (int)g.height;
+    memset(shape->at, SHAPE_CLEAR, sizeof(shape->at));
+    for (int y = 0; y < (int)g.height; y++)
+        for (int x = 0; x < (int)g.width; x++)
+            if ((int)GlyphPixel(atlas, g, x, y) >= wall)
+                shape->at[(y + 1) * SHAPE_W + x + 1] = SHAPE_INK;
+    return CountHoles(shape);
+}
+
+// Tell whether a gap inside the letter reaches the outside through background.
+// - the gap has ink above, below and on the closed side
+// - the shape must hold the marks left by a count of its holes
+static bool GapOpen(const Shape &shape, bool closedLeft)
+{
+    for (int y = 1; y <= shape.height; y++) {
+        for (int x = 1; x <= shape.width; x++) {
+            if (shape.at[y * SHAPE_W + x] != SHAPE_OUTSIDE)
+                continue;
+            bool above = false;
+            bool below = false;
+            bool beside = false;
+            for (int k = 1; k <= shape.height; k++) {
+                if (shape.at[k * SHAPE_W + x] == SHAPE_INK)
+                    (k < y ? above : below) = true;
+            }
+            for (int k = 1; k <= shape.width; k++) {
+                if (shape.at[y * SHAPE_W + k] == SHAPE_INK && (closedLeft ? k < x : k > x))
+                    beside = true;
+            }
+            if (above && below && beside)
+                return true;
+        }
+    }
+    return false;
+}
+
+// Prove the fit keeps the shape: no counter lost, no open gap sealed or filled.
+// - a glyph holds as many enclosed background parts as its source mask
+// - the gap of an 'e' or 'a' form stays clear and reaches the outside
+// - ink is taken at half tone, at quarter tone and at any alpha
+static void CheckShapesKept()
+{
+    static const int kWalls[3] = {128, 64, 1};
+    const int srcW = 512;
+    const int srcH = 512;
+    uint8_t *srcAlpha = (uint8_t *)malloc((size_t)srcW * (size_t)srcH);
+    uint8_t *atlas = (uint8_t *)malloc((size_t)PORT_PIXEL_FONT_ATLAS_WIDTH * (size_t)PORT_PIXEL_FONT_ATLAS_HEIGHT);
+    uint8_t propWidths[PORT_PIXEL_FONT_GLYPH_COUNT];
+    PortPixelFontTier tiers[PORT_PIXEL_FONT_TIER_COUNT];
+    CHECK(srcAlpha != NULL && atlas != NULL);
+
+    BuildPhasedFont1(srcAlpha, srcW, srcH, propWidths);
+    CHECK(PortPixelFontBakeFromFont1(srcAlpha, srcW, srcH, propWidths, PORT_PIXEL_FONT_GLYPH_COUNT, 24u, atlas,
+                                     (size_t)PORT_PIXEL_FONT_ATLAS_WIDTH * (size_t)PORT_PIXEL_FONT_ATLAS_HEIGHT,
+                                     tiers));
+
+    static Shape shape;
+    for (int slot = 1; slot < PORT_PIXEL_FONT_GLYPH_COUNT; slot++) {
+        const bool stacked = IsApertureForm(slot) || IsStoreyForm(slot);
+        const int sourceHoles = SourceHoles(srcAlpha, srcW, slot, &shape);
+        const bool ring = slot == 'o' - ' ';
+        CHECK(sourceHoles == ((stacked || ring || IsDescenderForm(slot)) ? 1 : 0));
+        if (stacked)
+            CHECK(GapOpen(shape, IsApertureForm(slot)));
+
+        for (int t = 0; t < PORT_PIXEL_FONT_TIER_COUNT; t++) {
+            const PortPixelFontTier &tier = tiers[t];
+            const PortPixelFontGlyph &g = tier.glyphs[slot];
+            CHECK(g.width > 0 && (int)g.width <= 32 && g.height > 0 && (int)g.height <= 40);
+            if (g.width == 0 || (int)g.width > 32 || g.height == 0 || (int)g.height > 40)
+                continue;
+            // Five stacked parts need five rows; with fewer the eye gives way to the gap.
+            const bool cramped = stacked && (int)g.height < 5;
+            for (int w = 0; w < 3; w++) {
+                const int holes = GlyphHoles(atlas, g, kWalls[w], &shape);
+                if (holes != sourceHoles && !(cramped && holes < sourceHoles)) {
+                    fprintf(stderr, "slot %d tier %d ink from %d: %d enclosed parts, source has %d\n", slot, t,
+                            kWalls[w], holes, sourceHoles);
+                    failures++;
+                }
+                if (stacked && !GapOpen(shape, IsApertureForm(slot))) {
+                    fprintf(stderr, "slot %d tier %d ink from %d: the open gap is sealed or filled\n", slot, t,
+                            kWalls[w]);
+                    failures++;
+                }
+            }
+        }
+    }
+
+    free(atlas);
+    free(srcAlpha);
+}
+
+// Count the ink runs in the rows above the letter of a dotted form.
+// - a column holds ink when a pixel of those rows reaches the wall alpha
+// - solidRuns counts the runs that hold a pixel of at least half tone
+static int CountDotRuns(const uint8_t *atlas, const PortPixelFontGlyph &g, int rows, int wall, int *solidRuns)
+{
+    int runs = 0;
+    bool inRun = false;
+    bool solid = false;
+    *solidRuns = 0;
+    for (int x = 0; x <= (int)g.width; x++) {
+        int strength = 0;
+        for (int y = 0; y < rows && x < (int)g.width; y++) {
+            if ((int)GlyphPixel(atlas, g, x, y) > strength)
+                strength = (int)GlyphPixel(atlas, g, x, y);
+        }
+        if (strength >= wall) {
+            inRun = true;
+            solid = solid || strength >= 128;
+            continue;
+        }
+        if (inRun) {
+            runs++;
+            *solidRuns += solid ? 1 : 0;
+        }
+        inRun = false;
+        solid = false;
+    }
+    return runs;
+}
+
+// Prove that two dots above a letter stay two dots, clear of the letter.
+// - each dot shows as an ink run of its own that holds a solid pixel
+// - a clear row parts the dots from the letter below them
+static void CheckDotsKept()
+{
+    const int srcW = 512;
+    const int srcH = 512;
+    uint8_t *srcAlpha = (uint8_t *)malloc((size_t)srcW * (size_t)srcH);
+    uint8_t *atlas = (uint8_t *)malloc((size_t)PORT_PIXEL_FONT_ATLAS_WIDTH * (size_t)PORT_PIXEL_FONT_ATLAS_HEIGHT);
+    uint8_t propWidths[PORT_PIXEL_FONT_GLYPH_COUNT];
+    PortPixelFontTier tiers[PORT_PIXEL_FONT_TIER_COUNT];
+    CHECK(srcAlpha != NULL && atlas != NULL);
+
+    BuildPhasedFont1(srcAlpha, srcW, srcH, propWidths);
+    CHECK(PortPixelFontBakeFromFont1(srcAlpha, srcW, srcH, propWidths, PORT_PIXEL_FONT_GLYPH_COUNT, 24u, atlas,
+                                     (size_t)PORT_PIXEL_FONT_ATLAS_WIDTH * (size_t)PORT_PIXEL_FONT_ATLAS_HEIGHT,
+                                     tiers));
+
+    for (int t = 0; t < PORT_PIXEL_FONT_TIER_COUNT; t++) {
+        const PortPixelFontTier &tier = tiers[t];
+        const int xRow = (int)tier.glyphs['x' - ' '].offsetY;
+        for (int slot = 1; slot < PORT_PIXEL_FONT_GLYPH_COUNT; slot++) {
+            if (!IsDottedForm(slot))
+                continue;
+            const PortPixelFontGlyph &g = tier.glyphs[slot];
+            const int rows = xRow - (int)g.offsetY;
+            CHECK(rows >= 2 && rows < (int)g.height);
+            if (rows < 2 || rows >= (int)g.height)
+                continue;
+            int solidRuns = 0;
+            int gapRuns = 0;
+            const int runs = CountDotRuns(atlas, g, rows - 1, 64, &solidRuns);
+            if (runs != 2 || solidRuns != 2) {
+                fprintf(stderr, "slot %d tier %d: %d dot runs, %d of them solid, source has 2 dots\n", slot, t, runs,
+                        solidRuns);
+                failures++;
+            }
+            // The last row above the letter holds no ink at all.
+            for (int x = 0; x < (int)g.width; x++)
+                gapRuns += GlyphPixel(atlas, g, x, rows - 1) != 0u ? 1 : 0;
+            CHECK(gapRuns == 0);
+        }
+    }
+
+    free(atlas);
+    free(srcAlpha);
+}
+
 static void CheckTierSelection()
 {
     // Non-STANDARD styles and slanted text must stay on fonts.txd.
@@ -126,7 +657,6 @@ static void CheckRuntimeBakeAndAtlasPacking()
     CHECK(occupied != NULL);
 
     int peakAlpha = 0;
-    int midAlphaCount = 0;
     int prevNormalCapH = 0;
     int prevWideCapH = 0;
     for (int t = 0; t < PORT_PIXEL_FONT_TIER_COUNT; t++) {
@@ -172,8 +702,6 @@ static void CheckRuntimeBakeAndAtlasPacking()
                     uint8_t a = atlas[idx];
                     if (a > peakAlpha)
                         peakAlpha = a;
-                    if (a > 0u && a < 255u)
-                        midAlphaCount++;
                     if (a >= 200u)
                         glyphLit++;
                 }
@@ -187,9 +715,8 @@ static void CheckRuntimeBakeAndAtlasPacking()
         CHECK(PortPixelFontAdvancePx(t, 33, false, 0) == (int)tier->monoAdvance);
     }
 
-    // Verify full peak white on bold stems plus smooth 8-bit grayscale edge pixels.
+    // Stems bake to full white whatever the tier is.
     CHECK(peakAlpha == 255);
-    CHECK(midAlphaCount > 0);
     CHECK(PortPixelFontGetTier(-1) == NULL);
     CHECK(PortPixelFontGetTier(PORT_PIXEL_FONT_TIER_COUNT) == NULL);
 
@@ -422,6 +949,9 @@ int main()
     CheckTierSelection();
     CheckRuntimeBakeAndAtlasPacking();
     CheckFreeColumnAfterStrokes();
+    CheckGridFit();
+    CheckShapesKept();
+    CheckDotsKept();
     CheckExactPixelQuadsAcrossModes();
     CheckEuropeanScalingAndFallback();
     if (failures)
