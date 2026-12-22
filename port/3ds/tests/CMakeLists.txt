@@ -6,6 +6,8 @@ enable_testing()
 if(NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(i[3-6]86|x86)$")
   add_compile_definitions(__stdcall=)
 endif()
+# Tests model development builds, where run statistics are on
+add_compile_definitions(GTASA_3DS_RUN_REPORTS=1)
 add_executable(input_3ds_test input_3ds.cpp ../source/input_3ds.cpp)
 set_property(TARGET input_3ds_test PROPERTY CXX_STANDARD 98)
 # Include port headers for special-vehicle C-Stick axis filter
@@ -212,6 +214,7 @@ add_executable(diagnostics_3ds_test diagnostics_3ds.cpp ../source/diagnostics_3d
 target_compile_features(diagnostics_3ds_test PRIVATE cxx_std_98)
 target_compile_definitions(diagnostics_3ds_test PRIVATE GTASA_3DS_LOG_SIZE_LIMIT=32768 GTASA_3DS_TEST_HARNESS=1)
 target_include_directories(diagnostics_3ds_test PRIVATE stubs ../include ../source ../../linux)
+target_link_libraries(diagnostics_3ds_test PRIVATE ${CMAKE_DL_LIBS})
 add_test(NAME diagnostics_3ds COMMAND diagnostics_3ds_test)
 
 # Test Win32 thread emulation behavior on a libctru model

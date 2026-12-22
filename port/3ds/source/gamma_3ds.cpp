@@ -105,12 +105,16 @@ void Load(bool verifyHeld)
     loaded = R_SUCCEEDED(result);
     if (loaded)
         reloadPending = false;
+#ifdef GTASA_3DS_RUN_REPORTS
     if (!verifyHeld)
         return;
     char detail[96];
     snprintf(detail, sizeof(detail), "exponent=%.3f result=%08lx held=%d/%d", wantedExponent, (unsigned long)result,
              loaded ? CountHeld(TOP_TABLE_INDEX, TOP_TABLE_ELEMENT, ownTable) : 0, ENTRIES);
     PortDiagReport("gamma", detail);
+#else
+    (void)verifyHeld;
+#endif
 }
 
 void Restore()
@@ -230,6 +234,7 @@ void LoadBottom(bool verifyHeld, bool forceReload)
         bottomForceReload = false;
     }
 
+#ifdef GTASA_3DS_RUN_REPORTS
     if (!verifyHeld || (!lutWritten && !lcdTouched))
         return;
     char detail[128];
@@ -238,6 +243,9 @@ void LoadBottom(bool verifyHeld, bool forceReload)
              lutWritten ? CountHeld(BOTTOM_TABLE_INDEX, BOTTOM_TABLE_ELEMENT, bottomOwnTable) : 0, ENTRIES,
              (unsigned long)lcdResult, (unsigned long)appliedBacklight, (unsigned long)savedBottomBacklight);
     PortDiagReport("bottom_brightness", detail);
+#else
+    (void)verifyHeld;
+#endif
 }
 
 void RestoreBottom()
@@ -312,7 +320,7 @@ void PortGammaStart()
     if (!haveFound) {
         char detail[48];
         snprintf(detail, sizeof(detail), "table read result=%08lx", (unsigned long)result);
-        PortDiagReport("gamma", detail);
+        PortDiagEvent("gamma", detail);
     }
 
     Result bottomResult = ReadTable(BOTTOM_TABLE_INDEX, BOTTOM_TABLE_ELEMENT, bottomFoundTable);
@@ -320,7 +328,7 @@ void PortGammaStart()
     if (!bottomHaveFound) {
         char detail[56];
         snprintf(detail, sizeof(detail), "bottom table read result=%08lx", (unsigned long)bottomResult);
-        PortDiagReport("bottom_brightness", detail);
+        PortDiagEvent("bottom_brightness", detail);
     }
 
     lcdInitialized = false;
@@ -342,12 +350,12 @@ void PortGammaStart()
             char detail[64];
             snprintf(detail, sizeof(detail), "lcd get result=%08lx value=%lu", (unsigned long)getResult,
                      (unsigned long)current);
-            PortDiagReport("bottom_brightness", detail);
+            PortDiagEvent("bottom_brightness", detail);
         }
     } else {
         char detail[48];
         snprintf(detail, sizeof(detail), "lcd init result=%08lx", (unsigned long)lcdResult);
-        PortDiagReport("bottom_brightness", detail);
+        PortDiagEvent("bottom_brightness", detail);
     }
 
     Load(true);

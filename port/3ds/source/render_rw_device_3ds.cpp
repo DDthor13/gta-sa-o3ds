@@ -653,9 +653,11 @@ void ShutdownGraphics()
     // Synchronize direct state back into citro3d before freeing targets and shaders
     ExitDirect(mainContext);
     PortTexCacheReport("shutdown", false);
+#ifdef GTASA_3DS_RUN_REPORTS
     char vramDetail[128];
     FormatVramTexReport(vramDetail, sizeof(vramDetail));
     PortDiagEvent("renderer", vramDetail);
+#endif
     ClearVramPendingQueue();
     if (decodedMipSkipped || decodedMipDropped) {
         char detail[96];
@@ -1186,6 +1188,7 @@ RwBool RasterUnlockPalette(void *, void *rasterIn, RwInt32)
     return TRUE;
 }
 
+#ifdef GTASA_3DS_RUN_REPORTS
 void FormatLinear(char *detail, size_t size)
 {
     snprintf(detail, size,
@@ -1219,6 +1222,7 @@ void ReportCommandBuffer(RenderContext &c)
     FormatVramTexReport(detail, sizeof(detail));
     PortDiagReport("renderer", detail);
 }
+#endif
 
 // Return system ARM11 tick timestamp for the next scheduled vertical blank
 s64 SlotDeadlineTick()
@@ -1636,7 +1640,9 @@ RwBool RasterShow(void *, void *, RwInt32)
         }
         if (presentedFrames == 1)
             PortDiagEvent("renderer", "frame presented");
+#ifdef GTASA_3DS_RUN_REPORTS
         ReportCommandBuffer(mainContext);
+#endif
     }
     return TRUE;
 }
@@ -2387,6 +2393,7 @@ RwBool PortRenderRegisterPlugins(void)
     return rasterPluginOffset >= 0;
 }
 
+#ifdef GTASA_3DS_RUN_REPORTS
 void PortRenderLinearSnap(const char *label)
 {
     char detail[192];
@@ -2395,6 +2402,7 @@ void PortRenderLinearSnap(const char *label)
         FormatLinear(detail + used, sizeof(detail) - used);
     PortDiagReport("renderer linear snap", detail);
 }
+#endif
 
 extern "C" RwDevice *_rwDeviceGetHandle(void)
 {

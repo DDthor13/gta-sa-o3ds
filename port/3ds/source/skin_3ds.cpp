@@ -430,6 +430,7 @@ void *RingAlloc(size_t bytes, int *outBlock = NULL, size_t *outOffset = NULL, si
     return memory;
 }
 
+#ifdef GTASA_3DS_RUN_REPORTS
 void CloseFrame()
 {
     if (!frame.atomics)
@@ -454,12 +455,14 @@ void CloseFrame()
 }
 
 void ReportJobs();
+#endif
 
 unsigned long TicksToUs(u64 ticks)
 {
     return (unsigned long)(ticks / (SYSCLOCK_ARM11 / 1000000));
 }
 
+#ifdef GTASA_3DS_RUN_REPORTS
 // Per camera pass: averages and peaks every 10 s
 void Report()
 {
@@ -490,6 +493,9 @@ void Report()
     memset(&intervalPeak, 0, sizeof(intervalPeak));
     intervalFrames = 0;
 }
+#else
+void Report() {}
+#endif
 
 // Capture immutable geometry and skin source pointers for a job.
 void SourceOf(SkinSource &source, RpGeometry *geometry, RpSkin *skin)
@@ -1147,6 +1153,7 @@ void UseJob(SkinJob &job, RpAtomic *atomic, RpGeometry *geometry, RpSkin *skin)
 #endif
 }
 
+#ifdef GTASA_3DS_RUN_REPORTS
 unsigned long PerFrameUs(u64 ticks, unsigned frames)
 {
     return frames ? TicksToUs(ticks / frames) : 0;
@@ -1184,6 +1191,7 @@ void ReportJobs()
     PortDiagReport("skin jobs", detail);
     memset(&core0Jobs.jobLog, 0, sizeof(core0Jobs.jobLog));
 }
+#endif
 
 }  // namespace
 
