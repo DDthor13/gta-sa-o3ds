@@ -647,9 +647,10 @@ sdmc_directory=/private/assets/
         self.assertEqual(emulator_run.game_left(tail), "HOME menu")
 
     def run_scripted_attempt(self, steps, hold, limit=160, extra=None, stale=None, capture_error=None,
-                             expect_error=False, launch_error=None, homes=None):
+                             expect_error=False, launch_error=None, homes=None, configure=None):
         # launch_error: raised by the launch, as when no new instance is detected
         # homes: pid -> HOME of the Azahar processes running beside the run
+        # configure: called in place of the profile configuration, which is skipped otherwise
         profile = Path(self.temporary.name) / "profile"
         sdmc = profile / emulator_run.AZAHAR_DATA / "sdmc" / emulator_run.NATIVE_LOG.parent
         sdmc.mkdir(parents=True)
@@ -664,8 +665,10 @@ sdmc_directory=/private/assets/
                                   marker="test switch: player control", timeout=60, hold=hold, new_game=True)
         options.__dict__.update(extra or {})
         self.launch_calls = []
+        self.launch_keywords = []
         self.capture = mock.Mock(side_effect=capture_error)
         self.close = mock.Mock()
+        self.configure = mock.Mock(side_effect=configure)
 
         class Clock:
             def __init__(self):
@@ -683,15 +686,16 @@ sdmc_directory=/private/assets/
 
         clock = Clock()
 
-        def launch(*arguments):
+        def launch(*arguments, **keywords):
             self.launch_calls.append(arguments)
+            self.launch_keywords.append(keywords)
             if launch_error is not None:
                 raise launch_error
             clock.game = GameLog(sdmc, limit)
             return 4242
 
         with mock.patch.object(emulator_run, "time", clock), \
-                mock.patch.object(emulator_run, "configure_profile"), \
+                mock.patch.object(emulator_run, "configure_profile", self.configure), \
                 mock.patch.object(emulator_run, "launch_azahar", launch), \
                 mock.patch.object(emulator_run, "azahar_processes", lambda: {4242: "azahar"}), \
                 mock.patch.object(emulator_run, "azahar_homes", lambda: dict(homes or {})), \
@@ -847,6 +851,450 @@ sdmc_directory=/private/assets/
         with mock.patch.object(sys, "argv", base + ["--capture-on", "snap: (night"]), \
                 mock.patch("sys.stderr"), self.assertRaises(SystemExit):
             emulator_run.parse_args()
+
+    def test_present_option_takes_a_multiple_or_auto_and_needs_macos(self):
+        self.assertEqual(emulator_run.parse_multiple("auto"), 0)
+        self.assertEqual(emulator_run.parse_multiple("3"), 3)
+        for text in ("0", "17", "-1", "2.5", "three", ""):
+            with self.assertRaises(emulator_run.argparse.ArgumentTypeError):
+                emulator_run.parse_multiple(text)
+        elf = Path(self.temporary.name) / "game.elf"
+        rom = Path(self.temporary.name) / "game.3dsx"
+        for path in (elf, rom):
+            path.write_text("", encoding="utf-8")
+        app = Path(self.temporary.name) / "Azahar.app" / "Contents" / "MacOS"
+        app.mkdir(parents=True)
+        (app / "azahar").write_text("", encoding="utf-8")
+        base = ["emulator-run.py", "--profile", self.temporary.name, "--elf", str(elf), "--app",
+                str(app.parent.parent), "--output", str(emulator_run.ROOT / "build" / "3ds" / "emulator" / "unit")]
+
+        def parse(*extra, linux=False):
+            # The package comes last, as the callers of the runner place it
+            with mock.patch.object(sys, "argv", base + list(extra) + [str(rom)]), \
+                    mock.patch.object(emulator_run, "is_linux", lambda: linux), \
+                    mock.patch.object(emulator_run, "is_valid_app", lambda app: True):
+                return emulator_run.parse_args()
+
+        self.assertIsNone(parse().present)
+        self.assertFalse(parse().sound)
+        self.assertEqual(parse("--present", "auto").present, 0)
+        self.assertEqual(parse("--present", "4", "--sound").present, 4)
+        self.assertTrue(parse("--present", "4", "--sound").sound)
+        self.assertEqual((parse("--present", "4").top_only, parse("--present", "4").behind), (False, False))
+        both = parse("--present", "4", "--top-only", "--behind")
+        self.assertEqual((both.top_only, both.behind), (True, True))
+        refused = ((("--sound",), False), (("--top-only",), False), (("--behind",), False), (("--present", "3"), True),
+                   (("--present",), False))
+        for extra, linux in refused:
+            with mock.patch("sys.stderr"), self.assertRaises(SystemExit):
+                parse(*extra, linux=linux)
+
+    def test_presentation_takes_the_largest_multiple_that_fits_the_display(self):
+        display = {"scale": 2, "width": 1728, "left": 0, "top": 33, "free_width": 1728, "free_height": 1024}
+        plan = emulator_run.plan_presentation(None, display)
+        self.assertEqual(plan["multiple"], 4)
+        self.assertEqual(plan["top"], [0, 0, 1600, 960])
+        self.assertEqual(plan["bottom"], [160, 960, 1280, 960])
+        # 800x960 points of content below the menu bar and room for the title bar
+        self.assertEqual(plan["content"], [0, 73, 800, 960])
+        self.assertEqual(plan["pixels_per_point"], 2)
+        three = emulator_run.plan_presentation(3, display)
+        self.assertEqual((three["top"], three["bottom"], three["content"]),
+                         ([0, 0, 1200, 720], [120, 720, 960, 720], [0, 73, 600, 720]))
+        with self.assertRaisesRegex(emulator_run.RunnerError, "--present 5 needs 1000x1240 points"):
+            emulator_run.plan_presentation(5, display)
+        plain = dict(display, scale=1)
+        self.assertEqual(emulator_run.plan_presentation(None, plain)["multiple"], 2)
+        self.assertEqual(emulator_run.plan_presentation(2, plain)["content"], [0, 73, 800, 960])
+        with self.assertRaisesRegex(emulator_run.RunnerError, "too small to present both screens"):
+            emulator_run.plan_presentation(None, dict(display, free_height=250))
+        # Azahar would enlarge a smaller window, so the plan would not hold
+        with self.assertRaisesRegex(emulator_run.RunnerError, "window of 200x240 points, and Azahar keeps"):
+            emulator_run.plan_presentation(1, display)
+        self.assertEqual(emulator_run.plan_presentation(1, plain)["content"], [0, 73, 400, 480])
+
+    def test_presentation_of_the_top_screen_alone_ends_the_window_below_it(self):
+        display = {"scale": 2, "width": 1728, "left": 0, "top": 33, "free_width": 1728, "free_height": 1024}
+        plan = emulator_run.plan_presentation(4, display, top_only=True)
+        self.assertTrue(plan["top_only"])
+        self.assertFalse(emulator_run.plan_presentation(4, display)["top_only"])
+        self.assertEqual(plan["top"], [0, 0, 1600, 960])
+        # The window is as high as the top screen, so the bottom screen starts at its lower edge
+        self.assertEqual(plan["content"], [0, 73, 800, 480])
+        self.assertEqual(plan["bottom"][1], plan["content"][3] * plan["pixels_per_point"])
+        largest = emulator_run.plan_presentation(None, display, top_only=True)
+        self.assertEqual((largest["multiple"], largest["top"], largest["content"]),
+                         (8, [0, 0, 3200, 1920], [0, 73, 1600, 960]))
+        # A lower window would be enlarged and show part of the bottom screen
+        with self.assertRaisesRegex(emulator_run.RunnerError, "the top screen a window of 600x360 points"):
+            emulator_run.plan_presentation(3, display, top_only=True)
+        with self.assertRaisesRegex(emulator_run.RunnerError, "--present 9 needs 1800x1120 points for the top screen"):
+            emulator_run.plan_presentation(9, display, top_only=True)
+        with self.assertRaisesRegex(emulator_run.RunnerError, "too small to present the top screen"):
+            emulator_run.plan_presentation(None, dict(display, free_height=500), top_only=True)
+        settings = emulator_run.presentation_settings(plan)
+        self.assertEqual((settings[("Layout", "custom_bottom_y")], settings[("Layout", "custom_top_height")]), ("960", "960"))
+        geometry = settings[("UI", "UILayout\\geometry")]
+        data = bytes(int(part, 16) for part in geometry[len("@ByteArray("):-1].split("\\x")[1:])
+        self.assertEqual(struct.unpack(">4i", data[50:66]), (0, 73, 799, 552))
+
+    def test_presented_run_gets_the_game_settings_with_the_400_pixel_mode(self):
+        profile = Path(self.temporary.name) / "profile"
+        user = profile / emulator_run.AZAHAR_DATA / "sdmc" / emulator_run.USER_DIRECTORY
+        output = Path(self.temporary.name) / "output"
+        user.mkdir(parents=True)
+        output.mkdir()
+        marker = ("repeatable", None)
+        # No settings file: the game starts in the 400x240 mode by itself
+        self.assertEqual(emulator_run.presented_files(profile, [marker], output), [marker])
+        self.assertFalse((output / "sa.ini").exists())
+        original = b"[Display]\r\nFrameLimit=30\r\n[Port]\r\nBottomScreen=0\r\n  Top2DMode = 2\r\nTopHud=1\r\n"
+        (user / "sa.ini").write_bytes(original)
+        files = emulator_run.presented_files(profile, [marker], output)
+        self.assertEqual(files, [marker, ("sa.ini", output / "sa.ini")])
+        self.assertEqual((output / "sa.ini").read_bytes(), original.replace(b"Top2DMode = 2", b"Top2DMode =0"))
+        self.assertEqual((user / "sa.ini").read_bytes(), original)
+        # A settings file given for the run is the one that is changed
+        given = Path(self.temporary.name) / "given.ini"
+        given.write_bytes(b"[Port]\nTop2DMode=1\nOther=7\n")
+        files = emulator_run.presented_files(profile, [("sa.ini", given), marker], output)
+        self.assertEqual(files, [("sa.ini", output / "sa.ini"), marker])
+        self.assertEqual((output / "sa.ini").read_bytes(), b"[Port]\nTop2DMode=0\nOther=7\n")
+        self.assertEqual(given.read_bytes(), b"[Port]\nTop2DMode=1\nOther=7\n")
+        # An empty file given for the run already means the 400x240 mode
+        self.assertEqual(emulator_run.presented_files(profile, [("sa.ini", None)], output), [("sa.ini", None)])
+
+    def test_presented_run_is_checked_for_a_top_screen_the_window_shows_whole(self):
+        narrow = "[1] top2d: mode=400x240 target=240x400 wide=0 wideSupported=1 vramFree=1KiB\n"
+        smooth = "[2] test input: top2d 1\n[2] top2d: mode=2xAA target=240x800 wide=0 right=1 vramFree=1KiB\n"
+        wide = "[3] top2d: mode=800x240 target=240x800 wide=1 right=0 vramFree=1KiB\n"
+        for text, booted in ((narrow, True), (narrow, False), (narrow + smooth, True), ("[1] no mode yet\n", False)):
+            emulator_run.check_top_mode(text, booted)
+        with self.assertRaisesRegex(emulator_run.RunnerError, "booted with the top screen in the 800x240 mode"):
+            emulator_run.check_top_mode(wide, False)
+        with self.assertRaisesRegex(emulator_run.RunnerError, "booted with the top screen in the 2xAA mode"):
+            emulator_run.check_top_mode(smooth, True)
+        with self.assertRaisesRegex(emulator_run.RunnerError, "changed the top screen to the 800x240 mode"):
+            emulator_run.check_top_mode(narrow + wide, True)
+        with self.assertRaisesRegex(emulator_run.RunnerError, "did not log its top screen mode"):
+            emulator_run.check_top_mode("[1] no mode at all\n", True)
+
+    def test_main_display_reads_scale_and_free_area_from_the_top_left(self):
+        answer = "[2,1728,1117,0,60,1728,1024]\n"
+        with mock.patch.object(emulator_run.subprocess, "check_output", return_value=answer) as asked:
+            display = emulator_run.main_display()
+        self.assertEqual(display, {"scale": 2, "width": 1728, "left": 0, "top": 33, "free_width": 1728, "free_height": 1024})
+        self.assertEqual(asked.call_args.args[0][:3], ["osascript", "-l", "JavaScript"])
+        with mock.patch.object(emulator_run.subprocess, "check_output", return_value="no display"), \
+                self.assertRaisesRegex(emulator_run.RunnerError, "cannot read the size of the main display"):
+            emulator_run.main_display()
+
+    def test_presentation_settings_draw_whole_pixel_blocks_at_a_known_place(self):
+        plan = emulator_run.plan_presentation(3, {"scale": 2, "width": 1728, "left": 0, "top": 33, "free_width": 1728, "free_height": 1024})
+        values = emulator_run.presentation_settings(plan)
+        expected = {
+            "layout_option": "6", "filter_mode": "false", "custom_second_layer_opacity": "100",
+            "custom_top_x": "0", "custom_top_y": "0", "custom_top_width": "1200", "custom_top_height": "720",
+            "custom_bottom_x": "120", "custom_bottom_y": "720", "custom_bottom_width": "960",
+            "custom_bottom_height": "720",
+        }
+        for key, value in expected.items():
+            self.assertEqual(values[("Layout", key)], value)
+            self.assertEqual(values[("Layout", key + "\\default")], "false")
+        for key, value in (("fullscreen", "false"), ("singleWindowMode", "true"), ("showStatusBar", "false")):
+            self.assertEqual(values[("UI", key)], value)
+            self.assertEqual(values[("UI", key + "\\default")], "false")
+        # Muted unless sound is asked for
+        self.assertEqual(values[("Audio", "volume")], "0")
+        self.assertEqual(values[("Audio", "volume\\default")], "false")
+        self.assertEqual(emulator_run.presentation_settings(plan, sound=True)[("Audio", "volume")], "1")
+        # The window place as Qt reads it back: content of 600x720 points at 0,73
+        geometry = values[("UI", "UILayout\\geometry")]
+        self.assertTrue(geometry.startswith("@ByteArray(\\x") and geometry.endswith(")"))
+        data = bytes(int(part, 16) for part in geometry[len("@ByteArray("):-1].split("\\x")[1:])
+        self.assertEqual(struct.unpack(">IHH", data[:8]), (0x1D9D0CB, 3, 0))
+        self.assertEqual(struct.unpack(">4i", data[8:24]), (0, 33, 599, 792))
+        self.assertEqual(struct.unpack(">4i", data[24:40]), (0, 73, 599, 792))
+        self.assertEqual(struct.unpack(">iBBi", data[40:50]), (0, 0, 0, 1728))
+        self.assertEqual(struct.unpack(">4i", data[50:66]), (0, 73, 599, 792))
+        self.assertEqual(len(data), 66)
+
+    def test_configure_profile_applies_the_presentation_over_the_default_layout(self):
+        profile = Path(self.temporary.name)
+        config = profile / emulator_run.AZAHAR_CONFIG / "qt-config.ini"
+        plan = emulator_run.plan_presentation(3, {"scale": 2, "width": 1728, "left": 0, "top": 33, "free_width": 1728, "free_height": 1024})
+        emulator_run.configure_profile(profile, "jit", presented=emulator_run.presentation_settings(plan))
+        text = config.read_text(encoding="utf-8")
+        for line in ("layout_option=6\n", "filter_mode=false\n", "custom_bottom_x=120\n", "showStatusBar=false\n",
+                     "volume=0\n", "use_cpu_jit=true\n"):
+            self.assertIn(line, text)
+        self.assertNotIn("layout_option=0\n", text)
+        emulator_run.configure_profile(profile, "jit")
+        self.assertIn("layout_option=0\n", config.read_text(encoding="utf-8"))
+
+    def test_settings_a_run_replaces_are_put_back_and_new_keys_removed(self):
+        profile = Path(self.temporary.name)
+        config = profile / emulator_run.AZAHAR_CONFIG / "qt-config.ini"
+        config.parent.mkdir(parents=True)
+        before = ("[Layout]\nfilter_mode=true\nfilter_mode\\default=true\nlayout_option=0\n\n"
+                  "[UI]\nUILayout\\geometry=@ByteArray(\\x1\\xd9)\nshowStatusBar=true\n\n[Audio]\nvolume=0.5\n")
+        config.write_text(before, encoding="utf-8")
+        plan = emulator_run.plan_presentation(3, {"scale": 2, "width": 1728, "left": 0, "top": 33, "free_width": 1728, "free_height": 1024})
+        presented = emulator_run.presentation_settings(plan, sound=True)
+        emulator_run.keep_settings(profile, presented)
+        emulator_run.configure_profile(profile, "jit", presented=presented)
+        changed = config.read_text(encoding="utf-8")
+        for line in ("filter_mode=false\n", "layout_option=6\n", "showStatusBar=false\n", "volume=1\n",
+                     "custom_top_width=1200\n"):
+            self.assertIn(line, changed)
+        self.assertEqual(emulator_run.restore_settings(profile), len(presented))
+        after = config.read_text(encoding="utf-8")
+        for line in ("filter_mode=true\n", "filter_mode\\default=true\n", "layout_option=0\n", "showStatusBar=true\n",
+                     "volume=0.5\n", "UILayout\\geometry=@ByteArray(\\x1\\xd9)\n", "use_cpu_jit=true\n"):
+            self.assertIn(line, after)
+        # Keys the profile did not have are gone again
+        for key in ("custom_top_width", "custom_bottom_x", "showStatusBar\\default", "volume\\default", "fullscreen"):
+            self.assertNotIn(key + "=", after)
+        # Nothing is left to put back a second time
+        self.assertEqual(emulator_run.restore_settings(profile), 0)
+
+    def test_settings_of_a_killed_presented_run_are_put_back_by_the_next_run(self):
+        profile = Path(self.temporary.name)
+        config = profile / emulator_run.AZAHAR_CONFIG / "qt-config.ini"
+        config.parent.mkdir(parents=True)
+        config.write_text("[Layout]\nfilter_mode=true\n", encoding="utf-8")
+        presented = {("Layout", "filter_mode"): "false", ("Layout", "custom_top_x"): "0"}
+        emulator_run.keep_settings(profile, presented)
+        emulator_run.set_ini_values(config, presented)
+        log = io.StringIO()
+        with mock.patch.object(emulator_run, "azahar_homes", lambda: {}):
+            emulator_run.recover_slot(profile, log)
+        self.assertEqual(config.read_text(encoding="utf-8"), "[Layout]\nfilter_mode=true\n")
+        self.assertIn("put back the settings an earlier run changed", log.getvalue())
+        self.assertFalse((profile / emulator_run.RUN_RECORD).exists())
+
+    def test_presented_launch_brings_the_window_to_the_front(self):
+        commands = []
+
+        def run(command, **_):
+            commands.append(command)
+            return SimpleNamespace(returncode=0)
+
+        homes = iter([{}, {77: "/profile"}, {}, {78: "/profile"}])
+        with mock.patch.object(emulator_run, "is_linux", lambda: False), \
+                mock.patch.object(emulator_run.subprocess, "run", run), \
+                mock.patch.object(emulator_run, "azahar_processes", lambda: {}), \
+                mock.patch.object(emulator_run, "azahar_homes", lambda: next(homes)):
+            emulator_run.launch_azahar(Path("/Azahar.app"), Path("/profile"), Path("/game.3dsx"), io.StringIO(),
+                                       shown=True)
+            emulator_run.launch_azahar(Path("/Azahar.app"), Path("/profile"), Path("/game.3dsx"), io.StringIO())
+        self.assertEqual(commands[0], ["open", "-n", "-F", "-a", "/Azahar.app", "--env", "HOME=/profile",
+                                       "--args", "/game.3dsx"])
+        self.assertEqual(commands[1], ["open", "-g", "-n", "-F", "-a", "/Azahar.app", "--env", "HOME=/profile",
+                                       "--args", "/game.3dsx"])
+
+    def test_capture_of_a_presented_run_keeps_one_pixel_of_each_block(self):
+        plain = bytearray()
+        for y in range(480):
+            for x in range(400):
+                plain.extend((x % 256, y % 256, (x * 7 + y) % 256) if y < 240 or 40 <= x < 360 else (0, 0, 0))
+        blocks = bytearray()
+        for y in range(480 * 3):
+            row = plain[(y // 3) * 1200:(y // 3 + 1) * 1200]
+            blocks.extend(b"".join(row[x * 3:x * 3 + 3] * 3 for x in range(400)))
+        first, second = Path(self.temporary.name) / "plain", Path(self.temporary.name) / "blocks"
+        first.mkdir()
+        second.mkdir()
+        emulator_run.save_screenshots(first, 400, 480, bytes(plain))
+        emulator_run.save_screenshots(second, 1200, 1440, bytes(blocks))
+        for name in ("screens.png", "top.png", "bottom.png"):
+            self.assertEqual(read_png(second / name), read_png(first / name))
+        with self.assertRaisesRegex(emulator_run.RunnerError, "whole multiple of 400x480"):
+            emulator_run.save_screenshots(second, 1200, 1400, bytes(1200 * 1400 * 3))
+
+    def test_timeline_moves_game_log_times_to_the_host_clock(self):
+        lines = [
+            b"[1000] boot",
+            b"[5000] test switch: player control",
+            b"[5000] test input: step: 0 t=33 f=265 pos=1,2,3",
+            b"[9000] test input: step: 1 t=4000 f=384 pos=1,2,3",
+            b"[9100] test input: snap: wide-a clock=12:00",
+            b"[9100] counters snap: label=wide-a n=1",
+            b"[15000] test input: step: 2 t=9000 f=714 pos=1,2,3",
+            b"[19000] filler",
+            b"[21000] test input: step: 3 t=13000 f=834 pos=1,2,3",
+        ]
+        stream = b"".join(line + b"\n" for line in lines)
+        ends = [sum(len(line) + 1 for line in lines[:count]) for count in range(len(lines) + 1)]
+        # The game clock reads 1000 at host 100.0 and keeps pace until 9100 ms,
+        # then the emulator falls 2 s behind by 19000 ms and keeps pace again
+        sightings = [(ends[1], 100.0), (ends[6], 108.1), (ends[8], 120.0), (ends[9], 122.0)]
+        events = emulator_run.run_timeline(bytearray(stream), sightings, "test switch: player control", 95.5, 130.25)
+        self.assertEqual([event["event"] for event in events],
+                         ["launch", "marker", "step", "step", "snap", "step", "step", "end"])
+        self.assertEqual([event["seconds"] for event in events], [0.0, 8.5, 8.5, 12.5, 12.6, 19.692, 26.5, 34.75])
+        self.assertEqual(events[1]["text"], "test switch: player control")
+        self.assertEqual([(event["step"], event["script_ms"]) for event in events if event["event"] == "step"],
+                         [(0, 33), (1, 4000), (2, 9000), (3, 13000)])
+        self.assertEqual(events[4]["label"], "wide-a")
+        moment = emulator_run.datetime.datetime.fromisoformat(events[3]["time"])
+        self.assertAlmostEqual(moment.timestamp(), 108.0, places=3)
+        self.assertIsNotNone(moment.utcoffset())
+
+    def test_timeline_takes_the_earliest_bound_of_a_late_sighting(self):
+        stream = bytearray(b"[1000] test switch: player control\n[2000] test input: step: 0 t=33 f=1\n")
+        # The first read came 3 s late; the second shows the true pace
+        sightings = [(35, 104.0), (len(stream), 102.0)]
+        events = emulator_run.run_timeline(stream, sightings, "test switch: player control", 100.0, 103.0)
+        self.assertEqual([event["seconds"] for event in events], [0.0, 1.0, 2.0, 3.0])
+        # Without a stamped line only the launch and the end are known
+        events = emulator_run.run_timeline(bytearray(b"no stamp\n"), [(9, 101.0)], "marker", 100.0, 103.0)
+        self.assertEqual([event["event"] for event in events], ["launch", "end"])
+
+    def test_log_tail_dates_new_lines_by_the_change_of_the_file(self):
+        directory = Path(self.temporary.name)
+        current, previous = directory / "headless.log", directory / "headless.prev.log"
+        tail = emulator_run.NativeLogTail(current, previous)
+        with mock.patch.object(emulator_run, "wall_clock", lambda: 500.0):
+            tail.poll()
+            self.assertEqual(tail.sightings, [])
+            current.write_bytes(b"[1] one\n")
+            os.utime(current, (480.0, 480.0))
+            tail.poll()
+            tail.poll()
+            current.write_bytes(b"[1] one\n[2] two\n")
+            # A change time ahead of the clock cannot date a line
+            os.utime(current, (600.0, 600.0))
+            tail.poll()
+        self.assertEqual(tail.sightings, [(8, 480.0), (16, 500.0)])
+
+    def test_presented_run_shows_the_window_and_writes_the_timeline(self):
+        def marker(game):
+            game.write("[1000] top2d: mode=400x240 target=240x400 wide=0 wideSupported=1 vramFree=1KiB")
+            game.write("[5000] test switch: player control")
+            game.write("[5000] test input: step: 0 t=33 f=265 pos=1,2,3")
+
+        def snap(game):
+            game.write("[9000] test input: snap: here clock=12:00")
+
+        plan = emulator_run.plan_presentation(3, {"scale": 2, "width": 1728, "left": 0, "top": 33, "free_width": 1728, "free_height": 1024})
+        ticks = itertools.count(1000)
+        with mock.patch.object(emulator_run, "wall_clock", lambda: float(next(ticks))), \
+                mock.patch.object(emulator_run, "keep_settings") as keep:
+            result, _, _ = self.run_scripted_attempt([marker, snap], hold=2, limit=4000,
+                                                     extra={"presentation": plan, "sound": False})
+        profile = Path(self.temporary.name) / "profile"
+        presented = emulator_run.presentation_settings(plan)
+        keep.assert_called_once_with(profile, presented)
+        self.configure.assert_called_once_with(profile, "jit", presented=presented)
+        self.assertEqual(self.launch_keywords, [{"shown": True}])
+        self.assertEqual(result["presentation"], {"multiple": 3, "top": [0, 0, 1200, 720], "bottom": [120, 720, 960, 720],
+                                                  "content": [0, 73, 600, 720], "pixels_per_point": 2})
+        events = result["timeline"]
+        self.assertEqual([event["event"] for event in events], ["launch", "marker", "step", "snap", "end"])
+        self.assertEqual(events[0]["seconds"], 0.0)
+        self.assertEqual(events[3]["label"], "here")
+        # The snap came 4 s of game time after the marker
+        self.assertAlmostEqual(events[3]["seconds"] - events[1]["seconds"], 4.0, places=3)
+        self.assertGreater(events[-1]["seconds"], events[3]["seconds"])
+        for event in events:
+            self.assertRegex(event["time"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}[+-]\d\d:\d\d$")
+
+    def test_presented_run_changes_the_profile_for_the_run_only(self):
+        profile = Path(self.temporary.name) / "profile"
+        config = profile / emulator_run.AZAHAR_CONFIG / "qt-config.ini"
+        config.parent.mkdir(parents=True)
+        before = "[Layout]\nfilter_mode=true\nlayout_option=2\n\n[UI]\nshowStatusBar=true\n\n[Audio]\nvolume=0.5\n"
+        config.write_text(before, encoding="utf-8")
+        settings = "[Port]\nTop2DMode=2\nTopHud=1\n"
+        game_settings = profile / emulator_run.AZAHAR_DATA / "sdmc" / emulator_run.USER_DIRECTORY / "sa.ini"
+        seen = {}
+
+        def marker(game):
+            seen["settings"] = game_settings.read_text(encoding="utf-8")
+            seen["config"] = config.read_text(encoding="utf-8")
+            seen["record"] = emulator_run.read_run_record(profile)
+            game.write("[1000] top2d: mode=400x240 target=240x400 wide=0 wideSupported=1 vramFree=1KiB")
+            game.write("[5000] test switch: player control")
+
+        plan = emulator_run.plan_presentation(4, {"scale": 2, "width": 1728, "left": 0, "top": 33, "free_width": 1728, "free_height": 1024}, top_only=True)
+        result, _, _ = self.run_scripted_attempt([marker], hold=0, stale={"sa.ini": settings},
+                                                 extra={"presentation": plan, "sound": False, "behind": True},
+                                                 configure=emulator_run.configure_profile)
+        # During the run: the 400x240 mode, the layout, and a record of what to put back
+        self.assertEqual(seen["settings"], "[Port]\nTop2DMode=0\nTopHud=1\n")
+        for line in ("layout_option=6\n", "filter_mode=false\n", "custom_top_width=1600\n", "custom_bottom_y=960\n",
+                     "showStatusBar=false\n", "volume=0\n"):
+            self.assertIn(line, seen["config"])
+        self.assertEqual(seen["record"]["files"], ["sa.ini"])
+        self.assertEqual(len(seen["record"]["settings"]), len(emulator_run.presentation_settings(plan)))
+        # After the run: both files as they were, apart from what every run sets
+        self.assertEqual(game_settings.read_text(encoding="utf-8"), settings)
+        after = config.read_text(encoding="utf-8")
+        for line in ("filter_mode=true\n", "layout_option=2\n", "showStatusBar=true\n", "volume=0.5\n", "use_cpu_jit=true\n"):
+            self.assertIn(line, after)
+        for key in ("custom_top_width", "custom_bottom_y", "filter_mode\\default", "UILayout\\geometry"):
+            self.assertNotIn(key + "=", after)
+        self.assertFalse((profile / emulator_run.RUN_RECORD).exists())
+        self.assertFalse(emulator_run.saved_original(game_settings).exists())
+        # The run kept its own copy of the settings it played with
+        self.assertEqual((Path(self.temporary.name) / "output" / "jit" / "sa.ini").read_text(encoding="utf-8"),
+                         "[Port]\nTop2DMode=0\nTopHud=1\n")
+        # Behind the others, the window does not take the front
+        self.assertEqual(self.launch_keywords, [{}])
+        self.assertIsNone(result["presentation"]["bottom"])
+        self.assertEqual(result["presentation"]["content"], [0, 73, 800, 480])
+
+    def run_presented_attempt(self, steps, hold):
+        plan = emulator_run.plan_presentation(4, {"scale": 2, "width": 1728, "left": 0, "top": 33, "free_width": 1728, "free_height": 1024})
+        result, _, _ = self.run_scripted_attempt(steps, hold=hold, extra={"presentation": plan, "sound": False},
+                                                 expect_error=True)
+        return result
+
+    def test_presented_run_fails_at_once_when_the_game_boots_in_the_wide_mode(self):
+        def wide_boot(game):
+            game.write("[1000] top2d: mode=800x240 target=240x800 wide=1 wideSupported=1 vramFree=1KiB")
+
+        result = self.run_presented_attempt([wide_boot], 0)
+        self.assertIn("booted with the top screen in the 800x240 mode", result["error"])
+        self.assertFalse(result["marker_seen"])
+        self.close.assert_called_once()
+
+    def test_presented_run_fails_when_the_game_does_not_log_its_top_screen_mode(self):
+        def silent_boot(game):
+            game.write("[5000] test switch: player control")
+
+        result = self.run_presented_attempt([silent_boot], 0)
+        self.assertIn("did not log its top screen mode", result["error"])
+        self.capture.assert_not_called()
+
+    def test_presented_run_fails_when_a_script_step_changes_to_the_wide_mode(self):
+        def narrow_boot(game):
+            game.write("[1000] top2d: mode=400x240 target=240x400 wide=0 wideSupported=1 vramFree=1KiB")
+            game.write("[5000] test switch: player control")
+
+        def wide_step(game):
+            game.write("[6000] test input: top2d 2")
+            game.write("[6000] top2d: mode=800x240 target=240x800 wide=1 right=0 vramFree=1KiB")
+
+        result = self.run_presented_attempt([narrow_boot, wide_step], 2)
+        self.assertTrue(result["marker_seen"])
+        self.assertIn("changed the top screen to the 800x240 mode", result["error"])
+        self.capture.assert_not_called()
+        options = SimpleNamespace(mode="jit", marker="test switch: player control")
+        self.assertEqual(emulator_run.summarize(options, [result])[0], "fail")
+
+    def test_run_without_the_option_stays_in_the_background_and_has_no_timeline(self):
+        def marker(game):
+            game.write("[5000] test switch: player control")
+
+        with mock.patch.object(emulator_run, "keep_settings") as keep:
+            result, _, _ = self.run_scripted_attempt([marker], hold=0)
+        keep.assert_not_called()
+        self.configure.assert_called_once_with(Path(self.temporary.name) / "profile", "jit")
+        self.assertEqual(self.launch_keywords, [{}])
+        self.assertNotIn("timeline", result)
+        self.assertNotIn("presentation", result)
 
     def test_help_names_the_pattern_that_matches_only_the_snap_line(self):
         named = re.findall(r"--capture-on\s+'([^']+)'", emulator_run.__doc__)
