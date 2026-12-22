@@ -1230,6 +1230,19 @@ static void CheckPhoto()
     CHECK(Port3dsParseInputScript("0 photo 1 2\n", &script) == 1);
 }
 
+void CheckTouch()
+{
+    CHECK(Port3dsParseInputScript("0 touch 0 0\n100 touch 319 239\n200 touch -\n", &script) == 0);
+    CHECK(script.steps[0].command == PORT3DS_SCRIPT_TOUCH && script.steps[0].args[2] == 1);
+    CHECK(script.steps[1].args[0] == 319 && script.steps[1].args[1] == 239 && script.steps[1].args[2] == 1);
+    CHECK(script.steps[2].command == PORT3DS_SCRIPT_TOUCH && script.steps[2].args[2] == 0);
+    CHECK(Port3dsParseInputScript("0 touch\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 touch 10\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 touch 320 0\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 touch 0 240\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 touch 1 2 3\n", &script) == 1);
+}
+
 int main()
 {
     CheckCommands();
@@ -1272,6 +1285,7 @@ int main()
     CheckOpaqueSortAndEarlyDepth();
     CheckBike();
     CheckPhoto();
+    CheckTouch();
     CheckSteer();
     CheckPace();
     CheckParse();

@@ -89,6 +89,7 @@ const CommandName commandNames[] = {
     {"opaque_sort", PORT3DS_SCRIPT_OPAQUE_SORT}, {"early_depth", PORT3DS_SCRIPT_EARLY_DEPTH},
     {"bike", PORT3DS_SCRIPT_BIKE}, {"photo", PORT3DS_SCRIPT_PHOTO},
     {"firetest", PORT3DS_SCRIPT_FIRE_TEST},
+    {"touch", PORT3DS_SCRIPT_TOUCH},
 };
 
 struct ButtonName
@@ -593,6 +594,13 @@ bool ParseCommand(int command, char **fields, int count, Port3dsScriptStep *step
             value[0] = PORT3DS_FIRE_TEST_CJBURN;
         else
             return false;
+        break;
+    case PORT3DS_SCRIPT_TOUCH:
+        if (count == 1 && strcmp(fields[0], "-") == 0)
+            break;
+        if (count != 2 || !ParseNumber(fields[0], 0, 319, &value[0]) || !ParseNumber(fields[1], 0, 239, &value[1]))
+            return false;
+        value[2] = 1;
         break;
     }
     step->command = command;

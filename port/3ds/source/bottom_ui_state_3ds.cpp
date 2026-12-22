@@ -147,6 +147,7 @@ void PortBottomStateInit(PortBottomUiState &state, bool diagCompiled)
     state.gameplayStarted = false;
     state.inMenu = false;
     state.inGameplayScene = false;
+    state.poolActive = false;
     state.diagCompiled = diagCompiled;
     state.diagActive = false;
     state.fullMapOverride = false;
@@ -255,6 +256,8 @@ PortBottomUiView PortBottomResolveView(const PortBottomUiState &state)
         return PORT_BOTTOM_VIEW_NONE;
     if (!state.inGameplayScene)
         return PORT_BOTTOM_VIEW_IDLE;
+    if (state.poolActive)
+        return PORT_BOTTOM_VIEW_POOL;
     if (state.screenMode == PORT_BOTTOM_MODE_FULL_MAP)
         return PORT_BOTTOM_VIEW_FULL_MAP;
     if (state.fullMapOverride)
@@ -950,7 +953,8 @@ bool PortBottomFingerprintEqual(const PortBottomRenderFingerprint &a, const Port
            a.carriedWeaponMask == b.carriedWeaponMask && a.activeWeaponSlot == b.activeWeaponSlot &&
            a.activeRadioStation == b.activeRadioStation && a.hasUserTracks == b.hasUserTracks &&
            a.pressedPickerValue == b.pressedPickerValue &&
-           a.weaponInventoryHash == b.weaponInventoryHash && a.radioTunable == b.radioTunable;
+           a.weaponInventoryHash == b.weaponInventoryHash && a.radioTunable == b.radioTunable &&
+           a.poolHash == b.poolHash;
 }
 
 bool PortBottomShouldRender(PortBottomThrottleState &throttle, bool stereoActive,

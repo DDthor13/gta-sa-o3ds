@@ -289,6 +289,7 @@ set(PLATFORM_GAME_SOURCES
   source/progress_screen_3ds.cpp
   source/bottom_ui_3ds.cpp
   source/frontend_3ds.cpp
+  source/pool_ui_3ds.cpp
   source/vehicle_pipe_3ds.cpp
   source/matfx_3ds.cpp
   source/car_pipe_3ds.cpp
@@ -326,6 +327,7 @@ add_library(gtasa_platform OBJECT
   source/early_screen_3ds.cpp
   source/bottom_pickers_3ds.cpp
   source/bottom_ui_state_3ds.cpp
+  source/pool_touch_3ds.cpp
   source/cheat_keyboard_3ds.cpp
   source/audio_stats_3ds.cpp
   source/updater_core_3ds.cpp

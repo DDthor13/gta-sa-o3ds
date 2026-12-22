@@ -463,6 +463,13 @@ target_compile_definitions(bottom_pickers_3ds_test PRIVATE GTASA_3DS_HOST_TEST=1
 target_include_directories(bottom_pickers_3ds_test PRIVATE ../include)
 add_test(NAME bottom_pickers_3ds COMMAND bottom_pickers_3ds_test)
 
+# Verify pool game detection, touch layouts, cue-tip drive, cue stroke, and pad merging
+add_executable(pool_touch_3ds_test pool_touch_3ds.cpp ../source/pool_touch_3ds.cpp ../source/bottom_ui_state_3ds.cpp
+  ../source/bottom_pickers_3ds.cpp)
+set_property(TARGET pool_touch_3ds_test PROPERTY CXX_STANDARD 98)
+target_include_directories(pool_touch_3ds_test PRIVATE ../include)
+add_test(NAME pool_touch_3ds COMMAND pool_touch_3ds_test)
+
 # Verify top-screen 2D super-resolution mode resolution, target sizing, transfer flags, and scissor bounds
 add_executable(wide_aa_3ds_test wide_aa_3ds.cpp ../source/vfx_settings_3ds.cpp)
 set_property(TARGET wide_aa_3ds_test PROPERTY CXX_STANDARD 98)
