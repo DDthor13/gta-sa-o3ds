@@ -2,7 +2,8 @@
 # Use: emulator-run.py --until-control --hold 120 --hold-until "clean exit"
 #      --capture-on 'test input: snap: \S+ ' --input-script FILE
 # gyroaim switches the setting for the run; SELECT cycles the vehicle camera.
-# gyrorate turns the console; the emulator lies flat, so Y is yaw to the left and X pitches down.
+# gyrorate turns the console about its own axes: 0 30 52 turns it left about the upright of the top
+# screen, 0 52 -30 rolls it like a steering wheel, and X pitches down.
 # Each turn is 60 deg/s for half a second: 30 degrees at the default sensitivity.
 # Log: "test input: gun" lines give the vehicle model, gyro setting, camera mode, gun yaw and
 # pitch relative to the vehicle, camera direction and vehicle heading, all in degrees.
@@ -17,13 +18,16 @@
 40     top2d 0
 100    vehicle rhino 2490,-1668 90
 3000   gyroaim 0           # chase camera, setting off
-5000   gyrorate 0 60 0
+5000   gyrorate 0 30 52
 5500   gyrorate 0 0 0
 7500   gyroaim 1           # chase camera, setting on
 9000   snap chase.before
-11500  gyrorate 0 60 0
+11500  gyrorate 0 30 52
 12000  gyrorate 0 0 0
 14000  snap chase.after
+15200  gyrorate 0 52 -30   # a roll leaves the gun where it is
+15700  gyrorate 0 -52 30   # back upright, as the centre pose keeps its own axes
+16200  gyrorate 0 0 0
 16500  gyrorate -20 0 0    # upwards
 17000  gyrorate 0 0 0
 19000  SELECT              # near chase camera
@@ -31,13 +35,15 @@
 20000  SELECT              # first-person view
 20150  -
 22000  snap first.before
-24500  gyrorate 0 60 0
+24500  gyrorate 0 30 52
 25000  gyrorate 0 0 0
 27000  snap first.after
+28000  gyrorate 0 -30 -52  # back, to where the gun started
+28500  gyrorate 0 0 0
 29500  gyrorate -20 0 0
 30000  gyrorate 0 0 0
 32000  gyroaim 0           # first-person view, setting off
-33000  gyrorate 0 60 0
+33000  gyrorate 0 30 52
 33500  gyrorate 0 0 0
 35000  SELECT              # past the cinematic camera to the far chase camera
 35150  -
@@ -45,14 +51,14 @@
 35750  -
 36000  gyroaim 1
 36500  vehicle firetruk 2490,-1668 90
-39500  gyrorate 0 60 0
+39500  gyrorate 0 30 52
 40000  gyrorate 0 0 0
 42000  snap truck
 44500  vehicle swatvan 2490,-1668 90
-47500  gyrorate 0 60 0
+47500  gyrorate 0 30 52
 48000  gyrorate 0 0 0
 50000  vehicle admiral 2490,-1668 90
-53000  gyrorate 0 60 0
+53000  gyrorate 0 30 52
 53500  gyrorate 0 0 0
 55500  snap car
 58000  quit
