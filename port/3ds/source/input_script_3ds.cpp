@@ -38,6 +38,25 @@ const int DRIVE_TURN_STICK = 104;
 // Driven steering starts outside the Circle Pad deadzone and grows faster.
 const int DRIVE_STEER_MIN = 40;
 const int DRIVE_STEER_IDLE = 4;
+// Largest offsets in metres of a chase from its target's trail and place.
+const long CHASE_RIGHT_MAX = 50;
+const long CHASE_FRONT_MAX = 200;
+// Trail pieces searched ahead of the last passed point, and the distance at which its start counts as reached.
+const int CHASE_SEARCH = 20;
+const float CHASE_START_RANGE = 10.0f;
+// Distance steered to: its least and greatest value, and its growth per metre per second.
+const float CHASE_AHEAD_MIN = 8.0f;
+const float CHASE_AHEAD_MAX = 26.0f;
+const float CHASE_AHEAD_TIME = 0.6f;
+// Bearing error that takes the full stick, and the seconds of the present turn taken off it.
+const float CHASE_FULL_STEER = 22.0f;
+const float CHASE_TURN_TIME = 0.15f;
+const float CHASE_STEER_IDLE = 0.02f;
+// Speed added per metre short of the place, speed kept in sharp turns, and coasting margin.
+const float CHASE_GAP_GAIN = 0.4f;
+const float CHASE_TURN_DEGREES = 35.0f;
+const float CHASE_TURN_SPEED = 9.0f;
+const float CHASE_BRAKE_MARGIN = 3.0f;
 // Turn rate wanted per degree of error close to the target, and the share of the easing planned on.
 const float AIM_RATE_GAIN = 4.0f;
 const float AIM_EASE_SHARE = 0.8f;
@@ -152,6 +171,7 @@ const CommandName commandNames[] = {
     {"soundfile", PORT3DS_SCRIPT_SOUND_FILE},
     {"cutscene", PORT3DS_SCRIPT_CUTSCENE},
     {"hud", PORT3DS_SCRIPT_HUD},
+    {"chase", PORT3DS_SCRIPT_CHASE},
 };
 
 struct ButtonName
@@ -428,6 +448,7 @@ bool ParseTextureName(const char *field, long *value)
 
 // Largest starting speeds of a scripted vehicle and a scripted train, in metres per second.
 const long VEHICLE_SPEED_MAX = 100;
+const long VEHICLE_EXTRA_MAX = 5;
 const long TRAIN_SPEED_MAX = 40;
 const char *const trainKindNames[] = {"passenger", "freight"};
 
@@ -449,7 +470,7 @@ bool ParsePlace(char *field, long *value)
 
 bool ParseCommand(int command, char **fields, int count, Port3dsScriptStep *step)
 {
-    long value[5] = {0, 0, 0, 0, 0};
+    long value[6] = {0, 0, 0, 0, 0, 0};
     switch (command) {
     case PORT3DS_SCRIPT_WARP:
         if (count < 2 || count > 4 || !ParseNumber(fields[0], -MAP_MAX, MAP_MAX, &value[0]) ||
@@ -924,9 +945,11 @@ bool ParseCommand(int command, char **fields, int count, Port3dsScriptStep *step
         break;
     case PORT3DS_SCRIPT_VEHICLE:
     case PORT3DS_SCRIPT_TRAIN:
-        if (count < 3 || count > 4 || !ParsePlace(fields[1], value) ||
+        value[5] = PORT3DS_SCRIPT_ANY_EXTRA;
+        if (count < 3 || count > (command == PORT3DS_SCRIPT_VEHICLE ? 5 : 4) || !ParsePlace(fields[1], value) ||
             !ParseNumber(fields[2], -HEADING_MAX, HEADING_MAX, &value[2]) ||
-            (count == 4 &&
+            (count == 5 && !ParseNumber(fields[4], -1, VEHICLE_EXTRA_MAX, &value[5])) ||
+            (count >= 4 &&
              !ParseNumber(fields[3], 0, command == PORT3DS_SCRIPT_TRAIN ? TRAIN_SPEED_MAX : VEHICLE_SPEED_MAX,
                           &value[3])))
             return false;
@@ -955,9 +978,19 @@ bool ParseCommand(int command, char **fields, int count, Port3dsScriptStep *step
         if (count != 1 || !ParseNumber(fields[0], 0, 1, &value[0]))
             return false;
         break;
+    case PORT3DS_SCRIPT_CHASE:
+        if (count == 1 && strcmp(fields[0], "-") == 0)
+            break;
+        if (count != 4 || !ParseLabel(fields[0], step->label) || strcmp(fields[0], "-") == 0 ||
+            !ParseNumber(fields[1], -CHASE_RIGHT_MAX, CHASE_RIGHT_MAX, &value[0]) ||
+            !ParseNumber(fields[2], -CHASE_FRONT_MAX, CHASE_FRONT_MAX, &value[1]) ||
+            !ParseNumber(fields[3], 1, DRIVE_SPEED_MAX, &value[2]))
+            return false;
+        value[3] = 1;
+        break;
     }
     step->command = command;
-    for (int i = 0; i < 5; i++)
+    for (int i = 0; i < 6; i++)
         step->args[i] = (int)value[i];
     return true;
 }
@@ -1245,6 +1278,126 @@ bool Port3dsInputScriptPassed(const Port3dsScriptStep &step, float startX, float
     float along = ((x - step.targetX) * dx + (y - step.targetY) * dy) / length;
     float across = ((x - step.targetX) * dy - (y - step.targetY) * dx) / length;
     return along >= 0.0f && fabsf(across) < PORT3DS_SCRIPT_DRIVE_PASS_WIDTH;
+}
+
+void Port3dsChaseTrailAdd(Port3dsChaseTrail *trail, float x, float y)
+{
+    if (trail->count) {
+        int last = (trail->count - 1) % PORT3DS_CHASE_POINTS;
+        float dx = x - trail->x[last], dy = y - trail->y[last];
+        if (dx * dx + dy * dy < PORT3DS_CHASE_SPACING * PORT3DS_CHASE_SPACING)
+            return;
+    }
+    trail->x[trail->count % PORT3DS_CHASE_POINTS] = x;
+    trail->y[trail->count % PORT3DS_CHASE_POINTS] = y;
+    trail->count++;
+    if (trail->passed < trail->count - PORT3DS_CHASE_POINTS)
+        trail->passed = trail->count - PORT3DS_CHASE_POINTS;
+}
+
+namespace {
+
+// Return trail point i, or the target itself past the last one.
+void ChasePoint(const Port3dsChaseTrail &trail, int i, float targetX, float targetY, float *x, float *y)
+{
+    bool end = i >= trail.count;
+    *x = end ? targetX : trail.x[i % PORT3DS_CHASE_POINTS];
+    *y = end ? targetY : trail.y[i % PORT3DS_CHASE_POINTS];
+}
+
+}  // namespace
+
+void Port3dsChaseFollow(Port3dsChaseTrail *trail, float x, float y, float targetX, float targetY, float targetHeading,
+                        float ahead, float right, Port3dsChasePoint *point)
+{
+    // The nearest piece at or after the one last passed holds the follower.
+    int piece = trail->passed;
+    float part = 0.0f, best = -1.0f, fromX, fromY, toX, toY;
+    point->right = 0.0f;
+    for (int i = trail->passed; i < trail->count && i <= trail->passed + CHASE_SEARCH; i++) {
+        ChasePoint(*trail, i, targetX, targetY, &fromX, &fromY);
+        ChasePoint(*trail, i + 1, targetX, targetY, &toX, &toY);
+        float dx = toX - fromX, dy = toY - fromY;
+        float length = dx * dx + dy * dy;
+        float t = length > 0.0f ? ((x - fromX) * dx + (y - fromY) * dy) / length : 0.0f;
+        t = t < 0.0f ? 0.0f : t > 1.0f ? 1.0f : t;
+        float offX = x - fromX - t * dx, offY = y - fromY - t * dy;
+        float away = offX * offX + offY * offY;
+        if (best >= 0.0f && away >= best)
+            continue;
+        best = away;
+        piece = i;
+        part = t;
+        point->right = length > 0.0f ? (offX * dy - offY * dx) / sqrtf(length) : 0.0f;
+    }
+    trail->passed = piece;
+
+    ChasePoint(*trail, piece, targetX, targetY, &fromX, &fromY);
+    float lead = piece == 0 && part == 0.0f ? sqrtf(best > 0.0f ? best : 0.0f) : 0.0f;
+    bool approaching = lead > CHASE_START_RANGE;
+    if (approaching) {
+        // The start itself is the point, so its offset is dropped.
+        point->right = 0.0f;
+        point->x = fromX;
+        point->y = fromY;
+    } else {
+        lead = 0.0f;
+    }
+
+    float along = -part, dirX = -sinf(targetHeading / DEGREES), dirY = cosf(targetHeading / DEGREES);
+    bool found = approaching;
+    point->gap = lead;
+    for (int i = piece; i < trail->count; i++) {
+        ChasePoint(*trail, i, targetX, targetY, &fromX, &fromY);
+        ChasePoint(*trail, i + 1, targetX, targetY, &toX, &toY);
+        float dx = toX - fromX, dy = toY - fromY;
+        float length = sqrtf(dx * dx + dy * dy);
+        if (i == piece)
+            along *= length;
+        if (length > 0.0f && !found && along + length >= ahead) {
+            float t = (ahead - along) / length;
+            found = true;
+            point->x = fromX + t * dx + right * dy / length;
+            point->y = fromY + t * dy - right * dx / length;
+        }
+        along += length;
+    }
+    point->gap += along;
+    if (found)
+        return;
+    point->x = targetX + (ahead - along) * dirX + right * dirY;
+    point->y = targetY + (ahead - along) * dirY - right * dirX;
+}
+
+float Port3dsChaseAhead(float speed)
+{
+    float ahead = CHASE_AHEAD_MIN + speed * CHASE_AHEAD_TIME;
+    return ahead > CHASE_AHEAD_MAX ? CHASE_AHEAD_MAX : ahead;
+}
+
+void Port3dsChaseInput(float error, float turnRate, float speed, float targetSpeed, float shortBy, float limit,
+                       bool stalled, Port3dsInputState *input)
+{
+    error = Wrap(error);
+    float steer = (turnRate * CHASE_TURN_TIME - error) / CHASE_FULL_STEER;
+    steer = steer > 1.0f ? 1.0f : steer < -1.0f ? -1.0f : steer;
+    // Steering starts outside the Circle Pad deadzone and grows evenly from there.
+    float size = fabsf(steer) < CHASE_STEER_IDLE ? 0.0f : DRIVE_STEER_MIN + fabsf(steer) * (STICK_MAX - DRIVE_STEER_MIN);
+    input->circleX = (int)(steer < 0.0f ? -size - 0.5f : size + 0.5f);
+    if (stalled) {
+        // Reversing on opposite lock swings the nose toward the point.
+        input->buttons |= PORT3DS_BUTTON_X;
+        input->circleX = -input->circleX;
+        return;
+    }
+    float wanted = targetSpeed + shortBy * CHASE_GAP_GAIN;
+    wanted = wanted > limit ? limit : wanted < 0.0f ? 0.0f : wanted;
+    if (fabsf(error) > CHASE_TURN_DEGREES && wanted > CHASE_TURN_SPEED)
+        wanted = CHASE_TURN_SPEED;
+    if (speed < wanted)
+        input->buttons |= PORT3DS_BUTTON_A;
+    else if (speed > wanted + CHASE_BRAKE_MARGIN)
+        input->buttons |= PORT3DS_BUTTON_X;
 }
 
 void Port3dsAimSolve(float right, float forward, float up, Port3dsAimSolution *solution)
