@@ -1375,7 +1375,7 @@ static void CheckStripCommands()
     CHECK(Port3dsParseInputScript("0 wanted 4 3\n", &script) == 1);
     CHECK(Port3dsParseInputScript("0 wanted 4 7\n", &script) == 1);
     CHECK(Port3dsParseInputScript("0 wanted 4 4 4\n", &script) == 1);
-    CHECK(Port3dsParseInputScript("0 aimheli 1\n10 AIMHELI 0\n20 drive 2048 -1330 12\n30 drive 1 2 40 out.mid\n"
+    CHECK(Port3dsParseInputScript("0 aimheli 1\n10 AIMHELI 0\n20 drive 2048 -1330 12\n30 drive 1 2 60 out.mid\n"
                                   "40 drive 1 2 1 out.end leg\n50 roadblock 2038 1392 2076 -1396\n60 tally\n",
                                   &script) == 0);
     CHECK(script.count == 7);
@@ -1385,7 +1385,7 @@ static void CheckStripCommands()
     CHECK(script.steps[2].command == PORT3DS_SCRIPT_DRIVE && script.steps[2].steer &&
           script.steps[2].targetX == 2048 && script.steps[2].targetY == -1330 && script.steps[2].args[2] == 12 &&
           script.steps[2].args[3] == 0 && script.steps[2].label[0] == '\0');
-    CHECK(script.steps[3].args[2] == 40 && script.steps[3].args[3] == 0 &&
+    CHECK(script.steps[3].args[2] == 60 && script.steps[3].args[3] == 0 &&
           strcmp(script.steps[3].label, "out.mid") == 0);
     CHECK(script.steps[4].args[3] == 1 && strcmp(script.steps[4].label, "out.end") == 0);
     CHECK(script.steps[5].command == PORT3DS_SCRIPT_ROADBLOCK && !script.steps[5].steer &&
@@ -1396,7 +1396,7 @@ static void CheckStripCommands()
     CHECK(script.steps[0].args[1] == 0 && script.steps[1].args[0] == 1 && script.steps[1].args[1] == 20);
     static const char *const bad[] = {"0 aimheli",          "0 aimheli 2",          "0 aimheli 1 21",
                                       "0 aimheli 1 -1",     "0 aimheli 1 5 5",
-                                      "0 drive 1 2",        "0 drive 1 2 0",        "0 drive 1 2 41",
+                                      "0 drive 1 2",        "0 drive 1 2 0",        "0 drive 1 2 61",
                                       "0 drive 4001 2 10",  "0 drive 1 2 10 a/b",   "0 drive 1 2 10 a stop",
                                       "0 drive 1 2 10 a leg b", "0 roadblock 1 2 3", "0 roadblock 1 2 3 4 5",
                                       "0 roadblock 1 2 1 2", "0 roadblock 1 2 3 4001", "0 tally 1"};
