@@ -1,0 +1,14 @@
+# Test input script: a run that starts from a saved game and leaves it as it was.
+# The first step names the slot, 1 to 8: the game loads GTASAsf<slot>.b from its user
+# directory in place of starting a new game, and the script starts once the player
+# has control in the saved place. Such a run refuses to write or delete any saved
+# game. The log gives the file's size and hash as it is loaded ("slot N asked") and
+# says at the exit whether the file still holds the same bytes ("file unchanged").
+# Use: emulator-run.py --until-control --input-script FILE --sd-file GTASAsf1.b=HOSTFILE
+#      --capture-on 'test input: snap: \S+ ' --hold-until 'clean exit'
+0 loadsave 1
+100 name saveld
+# Captures hold 400 columns, so the 800-column mono picture would be cut
+150 top2d 0
+3000 snap loaded
+4000 quit

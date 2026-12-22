@@ -187,12 +187,24 @@ enum Port3dsScriptCommand
     PORT3DS_SCRIPT_MAP_ROADS,
     // mapupscale 0|1: toggle 2x upscaled map tiles and reload the resident tiles.
     PORT3DS_SCRIPT_MAP_UPSCALE,
+    // cutscenes 0|1: keep cutscenes and scripted scenes playing, or skip them as a run does at first.
+    PORT3DS_SCRIPT_CUTSCENES,
+    // loadsave SLOT: start the run from saved game SLOT (1..8) in place of a new game:
+    // - accepted only as the first step of a script
+    // - the run then refuses to write or delete any saved game
+    PORT3DS_SCRIPT_LOAD_SAVE,
 };
 
 // Cars that the carfires command can hold.
 enum
 {
     PORT3DS_CAR_FIRES_MAX = 12,
+};
+
+// Saved game slots that the loadsave command can name.
+enum
+{
+    PORT3DS_SAVE_SLOTS = 8,
 };
 
 // Subcommands accepted by the firetest script command.
@@ -233,6 +245,7 @@ struct Port3dsScriptStep
     // carfires: COUNT
     // gyrorate: X, Y, Z
     // locktest: lock release setting, or -1 to clear
+    // loadsave: SLOT
     int args[5];
     char label[PORT3DS_SCRIPT_LABEL];
 };

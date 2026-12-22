@@ -1,0 +1,29 @@
+# Test input script: the opening cutscene of the Burning Desire mission, kept playing.
+# A scripted run skips cutscenes; the cutscenes command keeps them from its step on.
+# Starts main.scm mission 22 and takes a picture of the doughnut shop scene every six
+# seconds, then one of the first moment of play after it.
+# The log names a kept cutscene as it starts ("test switch: kept cutscene") and gives
+# its length as it ends ("test switch: cutscene over").
+# Use: emulator-run.py --until-control --input-script FILE --capture-on 'test input: snap: \S+ '
+0 name cutscn
+100 traffic 0
+# Captures hold 400 columns, so the 800-column mono picture would be cut
+150 top2d 0
+300 endmission
+1000 cutscenes 1
+1500 mission 22
+8000 snap shop08
+14000 snap shop14
+20000 snap shop20
+26000 snap shop26
+32000 snap shop32
+38000 snap shop38
+44000 snap shop44
+50000 snap shop50
+56000 snap shop56
+62000 snap shop62
+68000 snap shop68
+74000 snap shop74
+84000 snap play
+85000 cutscenes 0
+86000 quit

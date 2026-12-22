@@ -36,6 +36,7 @@
 #include <stdio.h>
 #include <string.h>
 #ifdef PLATFORM_3DS
+#include "paths_public_3ds.h"
 #include <unistd.h>
 #endif
 
@@ -73,6 +74,12 @@ bool CGenericGameStorage::GenericSave(int SlotNum)
     CSimpleVariablesSaveStructure simpleVars;
 
     ms_bFailed = false;
+
+#if defined(PLATFORM_3DS) && defined(GTASA_3DS_TEST_HARNESS)
+    // Every save is written here, so this covers any caller.
+    if (PortTestSaveRefused("write", -1))
+        return false;
+#endif
 
     if (!OpenFileForWriting())
         return false;
