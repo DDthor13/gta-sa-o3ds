@@ -64,6 +64,7 @@ bool gCdBusyOnFail = false;
 int gCdStatus = 0;
 bool gCdPending = false;
 bool gCdNextReadError = false;
+bool gCdEveryReadFails = false;
 
 std::vector<std::string> gDiagEvents;
 
@@ -89,6 +90,7 @@ void ResetStubs()
     gCdStatus = 0;
     gCdPending = false;
     gCdNextReadError = false;
+    gCdEveryReadFails = false;
     gDiagEvents.clear();
 }
 
@@ -107,7 +109,7 @@ void CompletePendingCdRead()
     if (gCdPending)
     {
         gCdPending = false;
-        gCdStatus = gCdNextReadError ? CDSTREAM_STATUS_READ_ERROR : 0;
+        gCdStatus = gCdNextReadError || gCdEveryReadFails ? CDSTREAM_STATUS_READ_ERROR : 0;
         gCdNextReadError = false;
     }
 }
@@ -244,6 +246,7 @@ public:
     }
 
     tBankSlot *SlotPtr(int slot) { return &m_pBankSlotData[slot]; }
+    using CAEBankLoader::InitialiseBankRequests;
 };
 
 void StepLoader(TestBankLoader &loader)
@@ -636,6 +639,94 @@ void TestCdStreamReadFailureAndReadErrorRecovery()
     CHECK(gLiveAllocs == 2);
     CHECK(gMallocCalls == 0);
     CHECK(!loader.ScratchInUse());
+}
+
+// Wait as a mission script does: poll the loading status once per frame.
+int FramesUntilScriptGoesOn(TestBankLoader &loader, UInt16 bank, int sound, Int16 slot, bool askEveryFrame)
+{
+    const int FRAME_LIMIT = 3000;
+    for (int frame = 0; frame < FRAME_LIMIT; frame++)
+    {
+        if (askEveryFrame && sound >= 0)
+            loader.LoadSound(bank, (UInt16)sound, slot);
+        if (sound >= 0 ? loader.GetSoundLoadingStatus(bank, (UInt16)sound, slot) == 1
+                       : loader.GetSoundBankLoadingStatus(bank, slot))
+            return frame;
+        StepLoader(loader);
+    }
+    return -1;
+}
+
+void TestScriptGoesOnWithoutUnreadableSpeech()
+{
+    ResetStubs();
+    std::vector<unsigned char> s0(512, 0x1C);
+    std::vector<unsigned char> s1(512, 0x2D);
+    PopulateBank(gPackImage, 256, &s0[0], (UInt32)s0.size(), &s1[0], (UInt32)s1.size());
+    PopulateBank(gPackImage, 16384, &s1[0], (UInt32)s1.size(), &s0[0], (UInt32)s0.size());
+    SetupStandardConfig(256, 1024, 16384, 1024);
+
+    TestBankLoader loader;
+    CHECK(loader.Initialise() == true);
+
+    // A healthy card: the script waits exactly until the line is in memory.
+    loader.LoadSound(0, 0, 0);
+    int frames = FramesUntilScriptGoesOn(loader, 0, 0, 0, false);
+    CHECK(frames > 0 && frames <= 4);
+    CHECK(loader.IsSoundLoaded(0, 0, 0));
+
+    // Every read starts and then fails, as on a card with a bad sector.
+    gCdEveryReadFails = true;
+    loader.LoadSound(0, 1, 0);
+    CHECK(loader.GetSoundLoadingStatus(0, 1, 0) == 0);
+    frames = FramesUntilScriptGoesOn(loader, 0, 1, 0, false);
+    printf("line that cannot be read: script goes on after %d frames\n", frames);
+    CHECK(frames > 0);
+    CHECK(loader.PendingCount() == 0);
+    CHECK(!loader.IsSoundLoaded(0, 1, 0));
+
+    // A script asking again every frame goes on as well.
+    frames = FramesUntilScriptGoesOn(loader, 1, 0, 1, true);
+    printf("line asked for every frame: script goes on after %d frames\n", frames);
+    CHECK(frames > 0);
+
+    // A read refused before it starts, for a whole mission bank
+    gCdEveryReadFails = false;
+    gCdFailCountdown = 1000000;
+    loader.LoadSoundBank(1, 2);
+    CHECK(!loader.GetSoundBankLoadingStatus(1, 2));
+    frames = FramesUntilScriptGoesOn(loader, 1, -1, 2, false);
+    printf("bank that cannot be read: script goes on after %d frames\n", frames);
+    CHECK(frames > 0);
+    CHECK(!loader.IsSoundBankLoaded(1, 2));
+
+    // Failing requests fill the ring, so the next line is never queued.
+    for (int i = 0; loader.PendingCount() < BANK_MAX_REQUESTS && i < BANK_MAX_REQUESTS; i++)
+        loader.LoadSound(0, (UInt16)(2 + i), 3);
+    CHECK(loader.PendingCount() == BANK_MAX_REQUESTS);
+    loader.LoadSound(1, 1, 0);
+    CHECK(loader.FindRequest(1, 0, 1) < 0);
+    CHECK(loader.GetSoundLoadingStatus(1, 1, 0) == 1);
+
+    // The card recovers: other lines load, and the lost one loads when asked again.
+    gCdFailCountdown = 0;
+    loader.InitialiseBankRequests();
+    loader.LoadSound(0, 1, 0);
+    frames = FramesUntilScriptGoesOn(loader, 0, 1, 0, false);
+    CHECK(frames > 0 && frames <= 4);
+    CHECK(loader.IsSoundLoaded(0, 1, 0));
+    gCdEveryReadFails = true;
+    loader.LoadSound(0, 0, 0);
+    CHECK(FramesUntilScriptGoesOn(loader, 0, 0, 0, false) > 0);
+    gCdEveryReadFails = false;
+    loader.LoadSound(1, 0, 0);
+    CHECK(loader.GetSoundLoadingStatus(1, 0, 0) == 0);
+    CHECK(FramesUntilScriptGoesOn(loader, 1, 0, 0, false) > 0);
+    CHECK(loader.IsSoundLoaded(1, 0, 0));
+    loader.LoadSound(0, 0, 0);
+    CHECK(loader.GetSoundLoadingStatus(0, 0, 0) == 0);
+    CHECK(FramesUntilScriptGoesOn(loader, 0, 0, 0, false) > 0);
+    CHECK(loader.IsSoundLoaded(0, 0, 0));
 }
 
 void TestDefensiveCompletionGuards()
@@ -1108,6 +1199,7 @@ int main()
     TestOtherSlotsProceedWhileSameSlotPreservesOrder();
     TestSingleSoundPhase1AndPhase2OomRecovery();
     TestCdStreamReadFailureAndReadErrorRecovery();
+    TestScriptGoesOnWithoutUnreadableSpeech();
     TestDefensiveCompletionGuards();
     TestRingWraparoundAndInitOom();
     TestScratchBufferReuseAndDestructor();

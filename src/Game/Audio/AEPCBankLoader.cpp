@@ -128,6 +128,8 @@ void CAEBankLoader::InitialiseBankRequests()
     s_FailedRequestCount = 0;
 #ifdef PLATFORM_3DS
     m_bReadScratchInUse = false;
+    for (int i = 0; i < BANK_MAX_SLOTS; i++)
+        MarkSoundGivenUp(-1, -1, i);
 #endif
 }
 
@@ -163,6 +165,32 @@ void CAEBankLoader::ReleaseBankRequest(int Index)
     if (field_664 == Index)
         field_664 = (field_664 + 1) % BANK_MAX_REQUESTS;
 }
+
+// Drop a request for good after repeated read failures or invalid data.
+void CAEBankLoader::GiveUpBankRequest(int Index)
+{
+    s_FailedRequestCount++;
+#ifdef PLATFORM_3DS
+    MarkSoundGivenUp(field_24[Index].Bank, field_24[Index].Sound, field_24[Index].BankSlot);
+#endif
+    ReleaseBankRequest(Index);
+}
+
+#ifdef PLATFORM_3DS
+void CAEBankLoader::MarkSoundGivenUp(Int16 BankID, Int16 SoundID, Int16 BankSlotID)
+{
+    if (BankSlotID < 0 || BankSlotID >= BANK_MAX_SLOTS)
+        return;
+    m_GivenUpBank[BankSlotID] = BankID;
+    m_GivenUpSound[BankSlotID] = SoundID;
+}
+
+bool CAEBankLoader::IsSoundGivenUp(Int16 BankID, Int16 SoundID, Int16 BankSlotID) const
+{
+    return BankID >= 0 && BankSlotID >= 0 && BankSlotID < BANK_MAX_SLOTS && m_GivenUpBank[BankSlotID] == BankID &&
+           m_GivenUpSound[BankSlotID] == SoundID;
+}
+#endif
 
 int CAEBankLoader::FindFreeRequestSlot()
 {
@@ -217,7 +245,6 @@ void CAEBankLoader::HandleBankRequestFailure(int Index, int32 RetryStatus, Bool8
 
     if (m_RequestRetries[Index] >= BANK_REQUEST_MAX_RETRIES)
     {
-        s_FailedRequestCount++;
 #ifdef PLATFORM_3DS
         char Detail[128];
         snprintf(Detail, sizeof(Detail), "request cancelled bank=%d slot=%d sound=%d retries=%u",
@@ -225,7 +252,7 @@ void CAEBankLoader::HandleBankRequestFailure(int Index, int32 RetryStatus, Bool8
                  (unsigned int)m_RequestRetries[Index]);
         PortDiagEvent("audio bank", Detail);
 #endif
-        ReleaseBankRequest(Index);
+        GiveUpBankRequest(Index);
         return;
     }
 
@@ -242,14 +269,13 @@ Bool8 CAEBankLoader::StartBankRequestRead(int Index, UInt32 NumSectors, int32 Ne
         pRequest->BankSlot >= BANK_MAX_SLOTS || pRequest->PackFile >= m_nSfxPakCount || NumSectors == 0 ||
         NumSectors > (0x7fffffffu >> 11))
     {
-        s_FailedRequestCount++;
 #ifdef PLATFORM_3DS
         char Detail[128];
         snprintf(Detail, sizeof(Detail), "invalid request bank=%d slot=%d sound=%d sectors=%u",
                  (int)pRequest->Bank, (int)pRequest->BankSlot, (int)pRequest->Sound, (unsigned int)NumSectors);
         PortDiagEvent("audio bank", Detail);
 #endif
-        ReleaseBankRequest(Index);
+        GiveUpBankRequest(Index);
         return false;
     }
 
@@ -291,7 +317,7 @@ Bool8 CAEBankLoader::StartBankRequestRead(int Index, UInt32 NumSectors, int32 Ne
     pRequest->pBuffer = pBuffer;
     pRequest->pData = (char *)pBuffer + (pRequest->Offset - (Sector << 11));
     pRequest->Status = NextStatus;
-    m_RequestRetries[Index] = 0;
+    // Keep counting retries: a card reports most failures after the read has started.
     m_RequestCooldown[Index] = 0;
     ChannelStatus = CDSTREAM_STATUS_READING;
     return true;
@@ -471,14 +497,13 @@ void CAEBankLoader::readAudioStreams()
                     pRequest->Sound < 0 || pRequest->Sound >= SFX_BANK_MAX_SOUNDS ||
                     pRequest->NumBytes > field_18 || pRequest->pBankSlot->SRAMAddress > field_18 - pRequest->NumBytes)
                 {
-                    s_FailedRequestCount++;
 #ifdef PLATFORM_3DS
                     char Detail[128];
                     snprintf(Detail, sizeof(Detail), "guarded sound copy bank=%d slot=%d sound=%d",
                              (int)pRequest->Bank, (int)pRequest->BankSlot, (int)pRequest->Sound);
                     PortDiagEvent("audio bank", Detail);
 #endif
-                    ReleaseBankRequest(i);
+                    GiveUpBankRequest(i);
                     break;
                 }
 
@@ -488,6 +513,9 @@ void CAEBankLoader::readAudioStreams()
                 m_pBankSlotData[pRequest->BankSlot].Sounds[(pRequest->Sound + 1) % SFX_BANK_MAX_SOUNDS].BankOffset =
                     pRequest->NumBytes;
                 field_66c[pRequest->BankSlot] = pRequest->Sound;
+#ifdef PLATFORM_3DS
+                MarkSoundGivenUp(-1, -1, pRequest->BankSlot);
+#endif
                 ReleaseBankRequest(i);
             }
             else if (pRequest->BankSlot >= 0 && pRequest->BankSlot < BANK_MAX_SLOTS)
@@ -509,14 +537,13 @@ void CAEBankLoader::readAudioStreams()
                     pRequest->BankSlot < 0 || pRequest->BankSlot >= m_nBankSlotCount ||
                     pRequest->BankSlot >= BANK_MAX_SLOTS)
                 {
-                    s_FailedRequestCount++;
 #ifdef PLATFORM_3DS
                     char Detail[128];
                     snprintf(Detail, sizeof(Detail), "guarded bank copy bank=%d slot=%d sound=%d",
                              (int)pRequest->Bank, (int)pRequest->BankSlot, (int)pRequest->Sound);
                     PortDiagEvent("audio bank", Detail);
 #endif
-                    ReleaseBankRequest(i);
+                    GiveUpBankRequest(i);
                     break;
                 }
 
@@ -525,14 +552,13 @@ void CAEBankLoader::readAudioStreams()
                     if (pRequest->NumBytes > field_18 ||
                         pRequest->pBankSlot->SRAMAddress > field_18 - pRequest->NumBytes)
                     {
-                        s_FailedRequestCount++;
 #ifdef PLATFORM_3DS
                         char Detail[128];
                         snprintf(Detail, sizeof(Detail), "guarded bank size bank=%d slot=%d bytes=%u",
                                  (int)pRequest->Bank, (int)pRequest->BankSlot, (unsigned int)pRequest->NumBytes);
                         PortDiagEvent("audio bank", Detail);
 #endif
-                        ReleaseBankRequest(i);
+                        GiveUpBankRequest(i);
                         break;
                     }
                     memcpy(pRequest->pBankSlot->SRAMAddress + field_1c, pRequest->pData + sizeof(tBankHeader),
@@ -542,6 +568,9 @@ void CAEBankLoader::readAudioStreams()
                     m_pBankSlotData[pRequest->BankSlot].Bank = pRequest->Bank;
                     m_pBankSlotData[pRequest->BankSlot].NumSounds = ((tBankHeader *)pRequest->pData)->NumSounds;
                     field_66c[pRequest->BankSlot] = -1;
+#ifdef PLATFORM_3DS
+                    MarkSoundGivenUp(-1, -1, pRequest->BankSlot);
+#endif
                     ReleaseBankRequest(i);
                 }
                 else
@@ -550,8 +579,7 @@ void CAEBankLoader::readAudioStreams()
                         pRequest->Sound < 0 || pRequest->Sound >= SFX_BANK_MAX_SOUNDS ||
                         pRequest->PackFile >= m_nSfxPakCount)
                     {
-                        s_FailedRequestCount++;
-                        ReleaseBankRequest(i);
+                        GiveUpBankRequest(i);
                         break;
                     }
 
@@ -567,8 +595,7 @@ void CAEBankLoader::readAudioStreams()
 
                     if (pSound->BankOffset < 0 || EndOffset < (UInt32)pSound->BankOffset || EndOffset > BankNumBytes)
                     {
-                        s_FailedRequestCount++;
-                        ReleaseBankRequest(i);
+                        GiveUpBankRequest(i);
                         break;
                     }
 
@@ -684,6 +711,10 @@ bool CAEMP3BankLoader::GetSoundBankLoadingStatus(UInt16 BankID, Int16 BankSlotID
     if (!m_bInitialised)
         return false;
 
+#ifdef PLATFORM_3DS
+    if (IsSoundGivenUp(BankID, -1, BankSlotID))
+        return true;
+#endif
     return IsSoundBankLoaded(BankID, BankSlotID);
 }
 
@@ -732,6 +763,11 @@ UInt8 CAEMP3BankLoader::GetSoundLoadingStatus(UInt16 BankID, UInt16 SoundID, Int
 {
     if (IsSoundLoaded(BankID, SoundID, BankSlotID))
         return 1;
+#ifdef PLATFORM_3DS
+    // A waiting script goes on without a sound that cannot be read.
+    if (IsSoundGivenUp(BankID, SoundID, BankSlotID))
+        return 1;
+#endif
 
     return 0;
 }
@@ -1009,7 +1045,12 @@ void CAEMP3BankLoader::LoadSoundBank(UInt16 BankID, Int16 BankSlotID)
 
     int Slot = FindFreeRequestSlot();
     if (Slot < 0)
+    {
+#ifdef PLATFORM_3DS
+        MarkSoundGivenUp(BankID, -1, BankSlotID);
+#endif
         return;
+    }
 
     field_24[Slot].Bank = BankID;
     field_24[Slot].BankSlot = BankSlotID;
@@ -1053,7 +1094,12 @@ void CAEMP3BankLoader::LoadSound(UInt16 BankID, UInt16 SoundID, Int16 BankSlotID
 
     int Slot = FindFreeRequestSlot();
     if (Slot < 0)
+    {
+#ifdef PLATFORM_3DS
+        MarkSoundGivenUp(BankID, SoundID, BankSlotID);
+#endif
         return;
+    }
 
     field_24[Slot].Bank = BankID;
     field_24[Slot].BankSlot = BankSlotID;
