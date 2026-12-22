@@ -647,6 +647,111 @@ void TestHardwareTransitionPairing()
     CHECK(backend.accelEnableCalls == backend.accelDisableCalls);
 }
 
+// Run one frame as the platform loop does: advance time, sync power, then sample.
+void CaptureFrames(PortGyroHostBackend *backend, int frames, unsigned frameMs)
+{
+    for (int i = 0; i < frames; i++) {
+        backend->nowMs += frameMs;
+        PortGyroSyncActive(true);
+        PortGyroSample((float)frameMs * 0.001f);
+    }
+}
+
+void TestCapture()
+{
+    PortGyroHostBackend backend;
+    memset(&backend, 0, sizeof(backend));
+    backend.rawToDpsCoeff = 14.375f;
+    backend.hwGyroX = -24;
+    backend.hwGyroY = -17;
+    backend.hwGyroZ = 1024;
+    backend.hwAccelX = kAccelUprightX;
+    backend.hwAccelY = kAccelUprightY;
+    backend.hwAccelZ = kAccelUprightZ;
+
+    // With gyro aiming off, a capture powers both sensors but never moves the aim.
+    PortGyroHostResetForTest(&backend);
+    CaptureFrames(&backend, 5, 33);
+    CHECK(backend.enableCalls == 0 && backend.captureLines == 0);
+    PortGyroCaptureStart(2);
+    CHECK(PortGyroCaptureActive());
+    CaptureFrames(&backend, 30, 33);
+    CHECK(backend.enableCalls == 1 && backend.accelEnableCalls == 1 && backend.disableCalls == 0);
+    CHECK(backend.captureStarts == 1 && backend.captureLines == 30 && backend.captureSummaries == 0);
+    CHECK(strstr(backend.captureText, "gyro cap: t=990 dt=33 n=1 g=-24,-17,1024 ") != NULL);
+    CHECK(strstr(backend.captureText, " a=0,0,-512 dps=-1.67,-1.18,71.23 ") != NULL);
+    CHECK(PortGyroGetMode() == PORT_GYRO_OFF);
+    float beta = 1.0f;
+    float alpha = 1.0f;
+    CHECK(!PortGyroConsumeAimDelta(70.0f, false, false, &beta, &alpha));
+    CHECK(beta == 0.0f && alpha == 0.0f);
+
+    // The capture ends by itself, writes one summary, and powers both sensors down.
+    CaptureFrames(&backend, 60, 33);
+    CHECK(!PortGyroCaptureActive());
+    CHECK(backend.captureSummaries == 1);
+    CHECK(strstr(backend.captureText, "sensors=off") != NULL);
+    CHECK(backend.enableCalls == 1 && backend.disableCalls == 1);
+    CHECK(backend.accelEnableCalls == 1 && backend.accelDisableCalls == 1);
+    const int linesAfterEnd = backend.captureLines;
+    CaptureFrames(&backend, 10, 33);
+    CHECK(backend.captureLines == linesAfterEnd && backend.enableCalls == 1);
+    PortGyroCaptureStop();
+    CHECK(backend.captureSummaries == 1);
+
+    // With gyro aiming on, a capture restarts the filter and aim deltas still reach the camera.
+    PortGyroSetMode(PORT_GYRO_AIMING);
+    CaptureFrames(&backend, 10, 33);
+    CHECK(backend.enableCalls == 2);
+    PortGyroCaptureStart(1);
+    CHECK(backend.disableCalls == 2 && backend.accelDisableCalls == 2);
+    CaptureFrames(&backend, 5, 33);
+    CHECK(backend.enableCalls == 3 && strstr(backend.captureText, " b=0.00,0.00,0.00 ") != NULL);
+    CHECK(PortGyroConsumeAimDelta(70.0f, false, false, &beta, &alpha));
+    CaptureFrames(&backend, 40, 33);
+    CHECK(!PortGyroCaptureActive() && backend.captureSummaries == 2);
+    CHECK(strstr(backend.captureText, "sensors=kept") != NULL);
+    CHECK(backend.enableCalls == 3 && backend.disableCalls == 2);
+
+    // Suspending powers the sensors down during a capture, and resuming continues it.
+    PortGyroSetMode(PORT_GYRO_OFF);
+    PortGyroCaptureStart(10);
+    CaptureFrames(&backend, 5, 33);
+    CHECK(backend.enableCalls == 4 && backend.disableCalls == 3);
+    PortGyroSuspend();
+    CHECK(backend.disableCalls == 4 && backend.accelDisableCalls == 4);
+    PortGyroOnResumeFrame();
+    CaptureFrames(&backend, 5, 33);
+    CHECK(PortGyroCaptureActive() && backend.enableCalls == 5);
+
+    // Starting again closes the running capture with its own summary.
+    const int summaries = backend.captureSummaries;
+    PortGyroCaptureStart(10);
+    CHECK(PortGyroCaptureActive() && backend.captureSummaries == summaries + 1);
+    PortGyroCaptureStop();
+    CHECK(backend.disableCalls == 5 && backend.accelDisableCalls == 5);
+
+    // Fast frames share lines, and the longest capture stays inside the line limit.
+    backend.captureLines = 0;
+    PortGyroCaptureStart(100000);
+    CaptureFrames(&backend, 600, 10);
+    CHECK(backend.captureLines <= 201 && backend.captureLines >= 199);
+    CaptureFrames(&backend, 160 * 40, 25);
+    CHECK(!PortGyroCaptureActive());
+    CHECK(backend.captureLines == PORT_GYRO_CAPTURE_MAX_LINES);
+    PortGyroCaptureStart(0);
+    CHECK(!PortGyroCaptureActive());
+    PortGyroShutdown();
+    CHECK(backend.enableCalls == backend.disableCalls);
+    CHECK(backend.accelEnableCalls == backend.accelDisableCalls);
+
+    // Ring positions wrap at 32 entries; an unknown previous position yields one sample.
+    CHECK(PortGyroRingNewSamples(-1, 7) == 1);
+    CHECK(PortGyroRingNewSamples(7, 7) == 0);
+    CHECK(PortGyroRingNewSamples(7, 10) == 3);
+    CHECK(PortGyroRingNewSamples(30, 2) == 4);
+}
+
 }  // namespace
 
 int main()
@@ -660,6 +765,7 @@ int main()
     TestSensitivityScaling();
     TestRuntimeFovInvertOverwriteAndIdempotence();
     TestHardwareTransitionPairing();
+    TestCapture();
     if (failures) {
         printf("%d failure(s)\n", failures);
         return 1;

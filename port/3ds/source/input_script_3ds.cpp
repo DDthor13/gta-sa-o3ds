@@ -2,6 +2,7 @@
 
 #include "draw_passes_3ds.h"
 #include "fx_fill_3ds.h"
+#include "gyro_3ds.h"
 #include "vertex_path_3ds.h"
 #include "vfx_settings_3ds.h"
 #include "wide_aa_3ds.h"
@@ -89,6 +90,7 @@ const CommandName commandNames[] = {
     {"opaque_sort", PORT3DS_SCRIPT_OPAQUE_SORT}, {"early_depth", PORT3DS_SCRIPT_EARLY_DEPTH},
     {"bike", PORT3DS_SCRIPT_BIKE}, {"photo", PORT3DS_SCRIPT_PHOTO},
     {"firetest", PORT3DS_SCRIPT_FIRE_TEST},
+    {"gyrolog", PORT3DS_SCRIPT_GYRO_LOG},
 };
 
 struct ButtonName
@@ -592,6 +594,10 @@ bool ParseCommand(int command, char **fields, int count, Port3dsScriptStep *step
         else if (strcasecmp(fields[0], "cjburn") == 0)
             value[0] = PORT3DS_FIRE_TEST_CJBURN;
         else
+            return false;
+        break;
+    case PORT3DS_SCRIPT_GYRO_LOG:
+        if (count != 1 || !ParseNumber(fields[0], 1, PORT_GYRO_CAPTURE_MAX_SECONDS, &value[0]))
             return false;
         break;
     }

@@ -1230,6 +1230,23 @@ static void CheckPhoto()
     CHECK(Port3dsParseInputScript("0 photo 1 2\n", &script) == 1);
 }
 
+// Verify the motion sensor capture command takes one duration from 1 to 150 seconds
+static void CheckGyroLog()
+{
+    CHECK(Port3dsParseInputScript("0 gyrolog 1\n10 GYROLOG 120\n20 gyrolog 150 # longest\n", &script) == 0);
+    CHECK(script.count == 3);
+    CHECK(script.steps[0].command == PORT3DS_SCRIPT_GYRO_LOG && script.steps[0].args[0] == 1);
+    CHECK(script.steps[1].command == PORT3DS_SCRIPT_GYRO_LOG && script.steps[1].args[0] == 120);
+    CHECK(script.steps[2].command == PORT3DS_SCRIPT_GYRO_LOG && script.steps[2].args[0] == 150);
+    CHECK(Port3dsParseInputScript("0 gyrolog\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 gyrolog 0\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 gyrolog -5\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 gyrolog 151\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 gyrolog 2.5\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 gyrolog 5 1\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 gyrolog on\n", &script) == 1);
+}
+
 int main()
 {
     CheckCommands();
@@ -1272,6 +1289,7 @@ int main()
     CheckOpaqueSortAndEarlyDepth();
     CheckBike();
     CheckPhoto();
+    CheckGyroLog();
     CheckSteer();
     CheckPace();
     CheckParse();

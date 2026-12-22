@@ -1,0 +1,47 @@
+# Test input script: guided motion sensor capture, played by hand on the console.
+# Use: console-deploy.py --script FILE; the script name on the diagnostics view is the cue.
+# Tap DIAG on the bottom screen first, then follow each cue until the next one appears.
+# Buttons do not reach the game while the script runs, so any of them may be pressed.
+# Log: "gyro cap" lines, segmented by the "test input: step" lines.
+# Each gyrolog step restarts the filter: once at rest, once in the hands.
+0      name tapdiag     # tap DIAG, then lay the console flat on a table
+5      traffic 0
+8000   name table       # flat, screens up, untouched
+9000   gyrolog 60
+17000  name pickup      # take it up in the usual playing pose
+21000  name hold        # hold still as when aiming
+22000  gyrolog 118
+30000  name slow-l      # turn the console left about 30 degrees over 2 s
+33000  name slow-r      # and back right
+36000  name slow-l
+39000  name slow-r
+42000  name still
+45000  name fast-l      # one quick left turn of about 45 degrees
+47000  name fast-r      # one quick turn back
+49000  name fast-l
+51000  name fast-r
+53000  name still
+56000  name slow-u      # tilt to aim up: top edge towards the body, about 30 degrees
+59000  name slow-d      # and back down
+62000  name fast-u
+64000  name fast-d
+66000  name still
+69000  name roll-l      # turn like a steering wheel, left about 45 degrees
+72000  name roll-r      # and back right
+75000  name still
+78000  name lean        # turn like a steering wheel right about 30 degrees and stay there
+81000  name slow-u      # tilt up as before, still leaning
+84000  name slow-d
+87000  name level       # back to the usual pose
+90000  name creep-l     # very slow left turn, about 15 degrees over 6 s
+96000  name creep-r     # and as slowly back
+102000 name still
+105000 name press       # hold still and tap A, B, R and ZR about twice a second
+112000 name still
+114000 name lie         # lie back or recline, screens facing down at the face
+119000 name slow-l
+122000 name slow-r
+125000 name flat        # lay the console flat on the table again
+129000 name table       # untouched
+138000 name done
+143000 quit

@@ -146,6 +146,8 @@ enum Port3dsScriptCommand
     PORT3DS_SCRIPT_PHOTO,
     // firetest <corridor|cjburn|clear>: manage fire visibility smoke and flame fixtures.
     PORT3DS_SCRIPT_FIRE_TEST,
+    // gyrolog SECONDS: log raw motion sensor samples and aim filter output (1..150).
+    PORT3DS_SCRIPT_GYRO_LOG,
 };
 
 // Subcommands accepted by the firetest script command.

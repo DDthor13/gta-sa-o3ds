@@ -77,6 +77,25 @@ void PortGyroSuspend();
 void PortGyroOnResumeFrame();
 void PortGyroShutdown();
 
+#ifdef GTASA_3DS_TEST_HARNESS
+enum {
+    PORT_GYRO_CAPTURE_MAX_SECONDS = 150,
+    PORT_GYRO_CAPTURE_MAX_LINES = 4500,
+    PORT_GYRO_CAPTURE_LINE_MS = 25,
+    PORT_GYRO_RING_SIZE = 32
+};
+
+// Log raw samples and filter output for a bounded time, whatever the aiming mode is.
+// - powers both sensors afresh during gameplay and leaves the player's gyro setting unchanged
+// - starting again ends the running capture first
+void PortGyroCaptureStart(int seconds);
+// Write the capture summary and return the sensors to the state the setting asks for.
+void PortGyroCaptureStop();
+bool PortGyroCaptureActive();
+// Count ring entries written since the previous position; a negative position means none known.
+int PortGyroRingNewSamples(int previousIndex, int index);
+#endif
+
 #ifndef __3DS__
 struct PortGyroHostBackend {
     int enableCalls;
@@ -93,6 +112,13 @@ struct PortGyroHostBackend {
     int hwAccelX;
     int hwAccelY;
     int hwAccelZ;
+#ifdef GTASA_3DS_TEST_HARNESS
+    unsigned nowMs;
+    int captureStarts;
+    int captureLines;
+    int captureSummaries;
+    char captureText[320];
+#endif
 };
 
 // Reset runtime gyroscope state and attach an optional host test backend.
