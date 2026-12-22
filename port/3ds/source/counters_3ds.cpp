@@ -165,6 +165,7 @@ struct Totals {
     // Vehicle atomic and draw counts grouped by component part.
     unsigned long long partAtomics[PORT_VEHICLE_PARTS];
     unsigned long long partDraws[PORT_VEHICLE_PARTS];
+    unsigned long long vehicleSaved[PORT_VEHICLE_SAVINGS];
     // Uncategorized rest-class draws and primitives grouped by render stage.
     unsigned long long restDraws[PORT_RENDER_STAGES];
     unsigned long long restTriangles[PORT_RENDER_STAGES];
@@ -644,6 +645,8 @@ void Add(Totals &into, const Totals &from)
         into.partAtomics[i] += from.partAtomics[i];
         into.partDraws[i] += from.partDraws[i];
     }
+    for (int i = 0; i < PORT_VEHICLE_SAVINGS; i++)
+        into.vehicleSaved[i] += from.vehicleSaved[i];
     for (int i = 0; i < PORT_RENDER_STAGES; i++) {
         into.restDraws[i] += from.restDraws[i];
         into.restTriangles[i] += from.restTriangles[i];
@@ -1132,6 +1135,7 @@ void WriteVisibility(const Totals &t, const char *label = NULL)
 }
 
 // Reports per-frame vehicle atomic and draw counts grouped by component part.
+// - saved: meshes joined to the previous draw, repeated with its state, hidden
 // - snap reports append the eight nearest vehicles from the previous frame
 const char *const VEHICLE_PART_NAMES[PORT_VEHICLE_PARTS] = {"other", "body", "alpha", "low", "wheel", "crew"};
 const int SNAP_VEHICLES = 8;
@@ -1145,6 +1149,11 @@ void WriteVehicleParts(const Totals &t, const char *label)
         used += snprintf(detail + used, sizeof(detail) - used, "%s%s=%lu/%lu", i > 1 ? " " : "",
                          VEHICLE_PART_NAMES[part], PerFrame(t, t.partAtomics[part]), PerFrame(t, t.partDraws[part]));
     }
+    if (used < sizeof(detail))
+        snprintf(detail + used, sizeof(detail) - used, " saved=%lu/%lu/%lu",
+                 PerFrame(t, t.vehicleSaved[PORT_VEHICLE_SAVED_JOINED]),
+                 PerFrame(t, t.vehicleSaved[PORT_VEHICLE_SAVED_REPEATED]),
+                 PerFrame(t, t.vehicleSaved[PORT_VEHICLE_SAVED_HIDDEN]));
     PortDiagReport(label ? "vehicle parts snap" : "vehicle parts", detail);
     if (!label)
         return;
@@ -2723,6 +2732,11 @@ void PortVisibilityVehicleSetupEnd(unsigned long long start)
         return;
     unsigned long long ticks = Tick() - start;
     sample.totals.vehicleSetup += ticks > tickCost ? ticks - tickCost : 0;
+}
+
+void PortCountersVehicleSaved(PortVehicleSaved kind)
+{
+    sample.totals.vehicleSaved[kind]++;
 }
 
 void PortCountersSkin(unsigned vertices)

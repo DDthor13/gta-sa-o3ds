@@ -15,6 +15,7 @@
 
 #include "renderer/glue/custompipes.h"
 #include "command_parts_3ds.h"
+#include "counters_3ds.h"
 #include "vehicle_batch_3ds.h"
 #include "vehicle_pipe_3ds.h"
 #include "vfx_settings_3ds.h"
@@ -208,6 +209,7 @@ struct CustomCarRenderContext
     bool allowEnvMap1;
     bool allowEnvMap2;
     bool allowSpecMap;
+    bool hidesZeroAlpha;
     float fLightingMult;
     float envMap2Blend;
     const RwMatrix *atomicLtm;
@@ -238,7 +240,91 @@ struct CustomCarRenderContext
     RwReal env1Coeff;
 };
 
-void RenderCustomCarMesh(RwResEntry *repEntry, CustomCarRenderContext &ctx, RwInt32 mesh, RwUInt32 flags)
+// Colour a lit vehicle material is drawn with, and whether it is treated as glass.
+RwRGBA GetPaintColor(const CustomCarRenderContext &ctx, RwRGBA color, bool *isGlass)
+{
+    *isGlass = false;
+    if (!ctx.lighting)
+        return color;
+    if (IsVehicleMatColMarker(color))
+    {
+        color.red = color.green = color.blue = 0;
+    }
+    else if (!ctx.bScorched && color.alpha > 0 && color.alpha < 255)
+    {
+        *isGlass = true;
+        // Keep vehicle glass tinted cool sky-slate and cleanly translucent above exterior alpha ref 100.
+        if (color.red < 58)
+            color.red = 58;
+        if (color.green < 78)
+            color.green = 78;
+        if (color.blue < 104)
+            color.blue = 104;
+        if (color.alpha < 112)
+            color.alpha = 112;
+        else if (color.alpha > 144)
+            color.alpha = 144;
+    }
+    else if (!ctx.bScorched && color.alpha == 255)
+    {
+        // Lift near-black vehicle paints slightly so body panels hold shading detail.
+        if (color.red < 22)
+            color.red = 22;
+        if (color.green < 22)
+            color.green = 22;
+        if (color.blue < 22)
+            color.blue = 22;
+    }
+    return color;
+}
+
+void GetMeshLook(RwResEntry *repEntry, const CustomCarRenderContext &ctx, RwInt32 mesh, PortVehicleMeshLook *look)
+{
+    RpMaterial *pMaterial = PortPipeGetMeshMaterial(repEntry, mesh);
+    const uint32 passMask = CARFX_GET_PASS_CFG(pMaterial);
+    const RwRGBA color = GetPaintColor(ctx, pMaterial->color, &look->glass);
+    memcpy(&look->color, &color, sizeof(look->color));
+    look->texture = pMaterial->texture;
+    look->surfaceAmbient = pMaterial->surfaceProps.ambient;
+    look->surfaceDiffuse = pMaterial->surfaceProps.diffuse;
+    look->vertexAlpha = PortPipeGetMeshVertexAlpha(repEntry, mesh) != FALSE;
+    look->passMask = 0;
+    look->envTexture = NULL;
+    look->envScales = 0;
+    look->envShininess = 0;
+    look->envScrolled = false;
+    look->specularity = 0.0f;
+    if (ctx.allowEnvMap2 && (passMask & CARFX_ENVMAP2_PASS_BIT))
+    {
+        look->passMask |= CARFX_ENVMAP2_PASS_BIT;
+        const CustomEnvMapPipeMaterialData *pEnvMatData = ENVMAPPIPEDATAPTR(pMaterial);
+        look->envTexture = pEnvMatData->pEnvTexture;
+        look->envScales = (uint32)(uint8)pEnvMatData->cfEnvTransSclX << 16 |
+                          (uint32)(uint8)pEnvMatData->cfEnvTransSclY << 24;
+        look->envScrolled = pEnvMatData->nCurrentRenderFrame == (uint16)RWSRCGLOBAL(renderFrame);
+    }
+    else if (ctx.allowEnvMap1 && (passMask & CARFX_ENVMAP1_PASS_BIT))
+    {
+        const CustomEnvMapPipeMaterialData *pEnvMatData = ENVMAPPIPEDATAPTR(pMaterial);
+        look->passMask |= CARFX_ENVMAP1_PASS_BIT;
+        look->envTexture = pEnvMatData->pEnvTexture;
+        look->envScales = (uint32)(uint8)pEnvMatData->cfEnvScaleX | (uint32)(uint8)pEnvMatData->cfEnvScaleY << 8 |
+                          (uint32)(uint8)pEnvMatData->cfEnvTransSclX << 16 |
+                          (uint32)(uint8)pEnvMatData->cfEnvTransSclY << 24;
+        look->envShininess = pEnvMatData->cfShininess;
+    }
+    const CustomSpecMapPipeMaterialData *pSpecMatData =
+        ctx.applySpec && ctx.allowSpecMap && (passMask & CARFX_SPECMAP_PASS_BIT) ? SPECMAPPIPEDATAPTR(pMaterial) : NULL;
+    if (pSpecMatData)
+    {
+        look->passMask |= CARFX_SPECMAP_PASS_BIT;
+        look->specularity = pSpecMatData->fSpecularity;
+    }
+}
+
+// Draws count neighbouring meshes that share the look of the first.
+void RenderCustomCarMesh(RwResEntry *repEntry, CustomCarRenderContext &ctx, RwInt32 mesh, RwInt32 count,
+                         RwUInt32 flags)
 {
     RpMaterial *pMaterial = PortPipeGetMeshMaterial(repEntry, mesh);
     const uint32 passMask = CARFX_GET_PASS_CFG(pMaterial);
@@ -246,10 +332,9 @@ void RenderCustomCarMesh(RwResEntry *repEntry, CustomCarRenderContext &ctx, RwIn
     const bool bEnvMap2 = ctx.allowEnvMap2 && ((passMask & CARFX_ENVMAP2_PASS_BIT) != 0);
     const bool bSpecMap = ctx.allowSpecMap && ((passMask & CARFX_SPECMAP_PASS_BIT) != 0);
 
-    RwRGBA savedColor = pMaterial->color;
-    const bool isMatColMarker = ctx.lighting ? IsVehicleMatColMarker(savedColor) : false;
-    const bool isGlass =
-        ctx.lighting && !ctx.bScorched && !isMatColMarker && savedColor.alpha > 0 && savedColor.alpha < 255;
+    const RwRGBA savedColor = pMaterial->color;
+    bool isGlass;
+    const RwRGBA paintColor = GetPaintColor(ctx, savedColor, &isGlass);
 
     if (ctx.applySpec || bEnvMap1 || bEnvMap2)
     {
@@ -319,6 +404,9 @@ void RenderCustomCarMesh(RwResEntry *repEntry, CustomCarRenderContext &ctx, RwIn
                     ctx.env2RenderFrame = curFrame;
                     ctx.env2TransValid = true;
                 }
+                // The other meshes of the run would find the atomic moved already and add nothing.
+                for (RwInt32 i = 1; i < count; i++)
+                    ENVMAPPIPEDATAPTR(PortPipeGetMeshMaterial(repEntry, mesh + i))->nCurrentRenderFrame = curFrame;
             }
 
             envTex = pEnvMatData->pEnvTexture;
@@ -399,45 +487,75 @@ void RenderCustomCarMesh(RwResEntry *repEntry, CustomCarRenderContext &ctx, RwIn
         PortVehiclePipeClearPass(&ctx.passActive);
     }
 
-    if (ctx.lighting)
-    {
-        RwRGBA color = savedColor;
-
-        if (isMatColMarker)
-        {
-            color.red = color.green = color.blue = 0;
-        }
-        else if (isGlass)
-        {
-            // Keep vehicle glass tinted cool sky-slate and cleanly translucent above exterior alpha ref 100.
-            if (color.red < 58)
-                color.red = 58;
-            if (color.green < 78)
-                color.green = 78;
-            if (color.blue < 104)
-                color.blue = 104;
-            if (color.alpha < 112)
-                color.alpha = 112;
-            else if (color.alpha > 144)
-                color.alpha = 144;
-        }
-        else if (!ctx.bScorched && color.alpha == 255)
-        {
-            // Lift near-black vehicle paints slightly so body panels hold shading detail.
-            if (color.red < 22)
-                color.red = 22;
-            if (color.green < 22)
-                color.green = 22;
-            if (color.blue < 22)
-                color.blue = 22;
-        }
-
-        pMaterial->color = color;
-    }
-
-    PortPipeDrawMesh(repEntry, mesh, flags);
+    pMaterial->color = paintColor;
+    PortPipeDrawMeshRun(repEntry, mesh, count, flags);
 
     pMaterial->color = savedColor;
+}
+
+// Which meshes of an entry one pass over it draws, by material alpha.
+enum CarMeshFilter
+{
+    CAR_MESHES_ALL,
+    CAR_MESHES_OPAQUE,
+    CAR_MESHES_BLENDED
+};
+
+bool IsCarMeshDrawn(RwResEntry *repEntry, const CustomCarRenderContext &ctx, RwInt32 mesh, bool batched,
+                    CarMeshFilter filter)
+{
+    if (batched ? !PortVehiclePanelBatchBucketActive(repEntry, (int)mesh)
+                : PortVehiclePanelBatchShouldSkipMesh(ctx.atomic, (int)mesh))
+        return false;
+    const RpMaterial *pMaterial = PortPipeGetMeshMaterial(repEntry, mesh);
+    if (!pMaterial)
+        return false;
+    return filter == CAR_MESHES_ALL || (pMaterial->color.alpha == 255) == (filter == CAR_MESHES_OPAQUE);
+}
+
+void RenderCustomCarMeshes(RwResEntry *repEntry, CustomCarRenderContext &ctx, RwInt32 begin, RwInt32 end,
+                           RwUInt32 flags, bool batched, CarMeshFilter filter)
+{
+    PortVehicleMeshLook looks[2];
+    int current = 0;
+    bool known = false;
+    RwInt32 mesh = begin;
+    while (mesh < end)
+    {
+        PortVehicleMeshLook &look = looks[current];
+        if (!known)
+        {
+            if (!IsCarMeshDrawn(repEntry, ctx, mesh, batched, filter))
+            {
+                mesh++;
+                continue;
+            }
+            GetMeshLook(repEntry, ctx, mesh, &look);
+        }
+        known = false;
+        // Still rotors keep alpha 0. Scrolling maps advance when drawn, so those stay.
+        if (ctx.hidesZeroAlpha && PortVehicleBatchColorAlpha(look.color) == 0 &&
+            !(look.passMask & CARFX_ENVMAP2_PASS_BIT))
+        {
+            PortCountersVehicleSaved(PORT_VEHICLE_SAVED_HIDDEN);
+            mesh++;
+            continue;
+        }
+        RwInt32 count = 1;
+        while (mesh + count < end && IsCarMeshDrawn(repEntry, ctx, mesh + count, batched, filter))
+        {
+            GetMeshLook(repEntry, ctx, mesh + count, &looks[current ^ 1]);
+            known = !PortVehicleMeshLookEqual(look, looks[current ^ 1]);
+            if (known)
+                break;
+            count++;
+        }
+        RenderCustomCarMesh(repEntry, ctx, mesh, count, flags);
+        mesh += count;
+        // The mesh that ended the run starts the next one.
+        if (known)
+            current ^= 1;
+    }
 }
 
 RwTexture *GetFXMatEnvTexture(RpMaterial *pMaterial)
@@ -567,6 +685,8 @@ void CCustomCarEnvMapPipeline::CustomPipeRenderCB(RwResEntry *repEntry, void *ob
     ctx.allowEnvMap1 = !bNoExtraPasses && matfxEnvOn;
     ctx.allowEnvMap2 = ctx.allowEnvMap1 && ((geometryFlags & rpGEOMETRYTEXTURED2) != 0);
     ctx.allowSpecMap = !stereoActive && !ctx.bScorched && (!bNoExtraPasses || g_fx.GetFxQuality() >= FX_QUALITY_HIGH);
+    ctx.hidesZeroAlpha = PortRenderHidesZeroAlpha() && (flags & rpGEOMETRYMODULATEMATERIALCOLOR) != 0 &&
+                         (ctx.lighting || (flags & rpGEOMETRYPRELIT) != 0);
     int32 env2Shininess = (int32)(ctx.fLightingMult * 24.0f);
     if (env2Shininess > 255)
         env2Shininess = 255;
@@ -618,52 +738,19 @@ void CCustomCarEnvMapPipeline::CustomPipeRenderCB(RwResEntry *repEntry, void *ob
     if (batchEntry)
     {
         PortVehiclePanelBatchGetMeshRanges(ctx.atomic, &opaqueBegin, &opaqueEnd, &alphaBegin, &alphaEnd);
-        for (RwInt32 mesh = opaqueBegin; mesh < opaqueEnd; mesh++)
-        {
-            if (PortVehiclePanelBatchBucketActive(batchEntry, (int)mesh))
-                RenderCustomCarMesh(batchEntry, ctx, mesh, flags);
-        }
+        RenderCustomCarMeshes(batchEntry, ctx, opaqueBegin, opaqueEnd, flags, true, CAR_MESHES_ALL);
     }
 
     const bool drawRepEntry = !batchAlphaOnly && (!batchEntry || PortVehiclePanelBatchHasUnmergedMeshes(ctx.atomic));
     const bool splitRepAlpha = drawRepEntry && alphaEnd > alphaBegin;
+    const RwInt32 numMeshes = PortPipeGetNumMeshes(repEntry);
     if (drawRepEntry)
-    {
-        RwInt32 numMeshes = PortPipeGetNumMeshes(repEntry);
-        for (RwInt32 mesh = 0; mesh < numMeshes; mesh++)
-        {
-            if (PortVehiclePanelBatchShouldSkipMesh(ctx.atomic, (int)mesh))
-                continue;
-            if (splitRepAlpha)
-            {
-                RpMaterial *repMat = PortPipeGetMeshMaterial(repEntry, mesh);
-                if (!repMat || repMat->color.alpha != 255)
-                    continue;
-            }
-            RenderCustomCarMesh(repEntry, ctx, mesh, flags);
-        }
-    }
+        RenderCustomCarMeshes(repEntry, ctx, 0, numMeshes, flags, false,
+                              splitRepAlpha ? CAR_MESHES_OPAQUE : CAR_MESHES_ALL);
     if (batchEntry && alphaEnd > alphaBegin)
-    {
-        for (RwInt32 mesh = alphaBegin; mesh < alphaEnd; mesh++)
-        {
-            if (PortVehiclePanelBatchBucketActive(batchEntry, (int)mesh))
-                RenderCustomCarMesh(batchEntry, ctx, mesh, flags);
-        }
-    }
+        RenderCustomCarMeshes(batchEntry, ctx, alphaBegin, alphaEnd, flags, true, CAR_MESHES_ALL);
     if (splitRepAlpha)
-    {
-        RwInt32 numMeshes = PortPipeGetNumMeshes(repEntry);
-        for (RwInt32 mesh = 0; mesh < numMeshes; mesh++)
-        {
-            if (PortVehiclePanelBatchShouldSkipMesh(ctx.atomic, (int)mesh))
-                continue;
-            RpMaterial *repMat = PortPipeGetMeshMaterial(repEntry, mesh);
-            if (!repMat || repMat->color.alpha == 255)
-                continue;
-            RenderCustomCarMesh(repEntry, ctx, mesh, flags);
-        }
-    }
+        RenderCustomCarMeshes(repEntry, ctx, 0, numMeshes, flags, false, CAR_MESHES_BLENDED);
 
     if (ctx.passActive)
         PortVehiclePipeClearPass(&ctx.passActive);

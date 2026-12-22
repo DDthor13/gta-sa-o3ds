@@ -181,6 +181,8 @@ void PortRenderEndPasses();
 
 // The shared eye-aware draw helper
 bool PortRenderDrawMesh(const PortWorldMesh &mesh);
+// Draw more indices with the state of the mesh drawn just before, or refuse
+bool PortRenderRepeatDraw(GPU_Primitive_t primitive, const RwUInt16 *indices, u32 indexPhysAddr, RwUInt32 numIndices);
 // Counts a mesh the pipelines could not draw
 void PortRenderRejectMesh(const char *reason);
 
