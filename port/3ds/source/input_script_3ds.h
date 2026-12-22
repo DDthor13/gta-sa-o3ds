@@ -265,6 +265,9 @@ enum Port3dsScriptCommand
     // - MISS is the percentage of cues left without a press, 0 by default
     // - logs each cue as hit or missed by the score, and a tally at the end
     PORT3DS_SCRIPT_RHYTHM,
+    // gyroaim 0|1: switch gyro aiming off or on for this run, leaving the stored setting alone:
+    // - from then on logs the player's vehicle, its gun and the camera twice a second
+    PORT3DS_SCRIPT_GYRO_AIM,
 };
 
 // Cue types of the beat window that name a stick direction:
@@ -355,6 +358,7 @@ struct Port3dsScriptStep
     // carfires: COUNT
     // gyrorate: X, Y, Z
     // locktest: lock release setting, or -1 to clear
+    // gyroaim: on
     // loadsave: SLOT
     // camfrom: X, Y, Z
     // camlook: X, Y, Z, player

@@ -1,0 +1,58 @@
+# Test input script: gyro aiming of turret vehicles in the chase and first-person views.
+# Use: emulator-run.py --until-control --hold 120 --hold-until "clean exit"
+#      --capture-on 'test input: snap: \S+ ' --input-script FILE
+# gyroaim switches the setting for the run; SELECT cycles the vehicle camera.
+# gyrorate turns the console; the emulator lies flat, so Y is yaw to the left and X pitches down.
+# Each turn is 60 deg/s for half a second: 30 degrees at the default sensitivity.
+# Log: "test input: gun" lines give the vehicle model, gyro setting, camera mode, gun yaw and
+# pitch relative to the vehicle, camera direction and vehicle heading, all in degrees.
+# Mode 18 is the chase camera and mode 16 the first-person view.
+# The gun must turn in both views with the setting on, and stand still with it off.
+# The ordinary car's camera must stand still with the setting on.
+0      name gyrotur
+5      endmission
+10     time 12:00
+20     weather 1
+30     traffic 0
+40     top2d 0
+100    vehicle rhino 2490,-1668 90
+3000   gyroaim 0           # chase camera, setting off
+5000   gyrorate 0 60 0
+5500   gyrorate 0 0 0
+7500   gyroaim 1           # chase camera, setting on
+9000   snap chase.before
+11500  gyrorate 0 60 0
+12000  gyrorate 0 0 0
+14000  snap chase.after
+16500  gyrorate -20 0 0    # upwards
+17000  gyrorate 0 0 0
+19000  SELECT              # near chase camera
+19150  -
+20000  SELECT              # first-person view
+20150  -
+22000  snap first.before
+24500  gyrorate 0 60 0
+25000  gyrorate 0 0 0
+27000  snap first.after
+29500  gyrorate -20 0 0
+30000  gyrorate 0 0 0
+32000  gyroaim 0           # first-person view, setting off
+33000  gyrorate 0 60 0
+33500  gyrorate 0 0 0
+35000  SELECT              # past the cinematic camera to the far chase camera
+35150  -
+35600  SELECT
+35750  -
+36000  gyroaim 1
+36500  vehicle firetruk 2490,-1668 90
+39500  gyrorate 0 60 0
+40000  gyrorate 0 0 0
+42000  snap truck
+44500  vehicle swatvan 2490,-1668 90
+47500  gyrorate 0 60 0
+48000  gyrorate 0 0 0
+50000  vehicle admiral 2490,-1668 90
+53000  gyrorate 0 60 0
+53500  gyrorate 0 0 0
+55500  snap car
+58000  quit

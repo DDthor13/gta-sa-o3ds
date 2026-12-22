@@ -389,6 +389,11 @@ const uint32 LOCK_AIM_DELAY_MS = 2000;
 // Each frame after a change is logged, then one line in every half second.
 const int LOCK_LOG_FRAMES = 10;
 const uint32 LOCK_LOG_MS = 500;
+// Gyro aiming switched by script, and the time of the last line about the gun.
+bool testGyroAimWatch;
+int testGyroAimSavedMode;
+uint32 testGyroAimLogged;
+const uint32 GYRO_AIM_LOG_MS = 500;
 bool testFireCorridorActive;
 bool testFireCjBurn;
 // Minimum player health held by the scripted health command, 0 when released.
@@ -773,6 +778,14 @@ void TestInputLockClear()
     testLockWatch = false;
 }
 
+// Give the player's gyro aiming setting back.
+void TestInputGyroAimClear()
+{
+    if (testGyroAimWatch)
+        PortGyroSetMode(testGyroAimSavedMode);
+    testGyroAimWatch = false;
+}
+
 void TestInputLoad()
 {
     TestInputLocalLightClear();
@@ -803,6 +816,7 @@ void TestInputLoad()
     testHealthHold = 0;
     testLockPed = NULL;
     testLockWatch = false;
+    testGyroAimWatch = false;
     char text[8192];
     int length = PortReadTestInputScript(text, sizeof(text));
     if (length < 0)
@@ -3264,6 +3278,36 @@ void TestInputLockLog(CPlayerPed *ped)
     testLockStep = 0.0f;
 }
 
+// Switch gyro aiming for this run only and start logging the gun.
+void TestInputGyroAim(bool on)
+{
+    if (!testGyroAimWatch)
+        testGyroAimSavedMode = PortGyroGetMode();
+    testGyroAimWatch = true;
+    testGyroAimLogged = CTimer::GetTimeInMilliseconds();
+    PortGyroSetMode(on ? PORT_GYRO_AIMING : PORT_GYRO_OFF);
+    PortDiagEvent("test input: gyroaim", on ? "1" : "0");
+}
+
+// Log the player's vehicle, its gun and the camera in degrees:
+// - the gun turns relative to the vehicle, the headings are the world's
+void TestInputGyroAimLog()
+{
+    CVehicle *vehicle = FindPlayerVehicle();
+    const uint32 now = CTimer::GetTimeInMilliseconds();
+    if (!vehicle || vehicle->GetBaseVehicleType() != VEHICLE_TYPE_CAR || now - testGyroAimLogged < GYRO_AIM_LOG_MS)
+        return;
+    testGyroAimLogged = now;
+    const CAutomobile *car = (const CAutomobile *)vehicle;
+    const CCam &camera = TheCamera.Cams[TheCamera.ActiveCam];
+    char detail[160];
+    snprintf(detail, sizeof(detail), "model=%d gyro=%d mode=%d gun=%.2f,%.2f camera=%.2f,%.2f heading=%.2f",
+             (int)vehicle->GetModelIndex(), PortGyroGetMode(), (int)camera.Mode, car->GunOrientation * 180.0f / PI,
+             car->GunElevation * 180.0f / PI, atan2f(-camera.Front.x, camera.Front.y) * 180.0f / PI,
+             asinf(MAX(-1.0f, MIN(1.0f, camera.Front.z))) * 180.0f / PI, vehicle->GetHeading() * 180.0f / PI);
+    PortDiagEvent("test input: gun", detail);
+}
+
 // Scripted camera state:
 // - the commanded move's step, pending until the camera is next processed
 // - whether a move holds the camera, and its start on the game clock
@@ -4347,6 +4391,9 @@ void TestInputCommandUpdate()
         case PORT3DS_SCRIPT_LOCK_TEST:
             TestInputLockTest(ped, step.args[0]);
             break;
+        case PORT3DS_SCRIPT_GYRO_AIM:
+            TestInputGyroAim(step.args[0] != 0);
+            break;
         case PORT3DS_SCRIPT_MAP_ROADS: {
             int32 links, dropped;
             CRadar::PortSetMapRoads(step.args[0] != 0);
@@ -4388,6 +4435,7 @@ void TestInputCommandUpdate()
             TestInputCarFiresClear();
             PortFxFillSetFlameShare(-1);
             TestInputLockClear();
+            TestInputGyroAimClear();
             TestInputEnexReset();
             testIm2DLines = false;
             TestInputPostFxReset();
@@ -4483,6 +4531,8 @@ void TestInputCommandUpdate()
     TestInputCarFiresHold();
     if (testLockWatch && ped)
         TestInputLockLog(ped);
+    if (testGyroAimWatch)
+        TestInputGyroAimLog();
     if (!testInputHold) {
         testSweepSnapHold = false;
         return;
