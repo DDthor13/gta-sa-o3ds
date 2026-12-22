@@ -2,12 +2,16 @@
 # Starts main.scm mission 22, snaps the street before and after the house is set
 # alight, then takes eight windows of 4 seconds inside the burning house, from 6 to
 # 38 seconds after the entry. It leaves for the street, takes seven more windows
-# there, and ends with one window with the texture promotion to VRAM switched off.
+# there, and one window with the texture promotion to VRAM switched off. It ends
+# with the first leg of the Rhino run on the Las Venturas Strip, with promotion
+# on again: a Rhino under four stars drives north through two roadblocks.
 # Every snap writes the "counters render frame snap" line: the frame stages (begin,
 # vramtex, rtshadow, setup, skinq, tail, bottom), the promotion counts and the GX
 # queue waits by stage. No picture is taken: a picture is one long frame in "post".
-# Use: emulator-run.py --until-control --input-script FILE, or a console run; then
-# measure-compare.py on the measure.log with --columns 'render.*,counters_render_frame.*'
+# Use: emulator-run.py --until-control --hold 340 --hold-until 'clean exit'
+#      --input-script FILE, or a console run; then measure-compare.py on the
+#      measure.log with --columns 'render.*,counters_render_frame.*'
+# Expected duration: about three and a half minutes from control to the exit.
 0 name rtime
 100 traffic 0
 # Captures hold 400 columns, so the 800-column mono picture would be cut
@@ -65,4 +69,27 @@
 125000 vramtex 0
 126500 snap -
 130500 snap off
-131500 quit
+# The Strip: a Rhino north on the east road under four stars, to the second roadblock
+131000 vramtex 1
+131100 endmission
+131200 fxmeter 0
+131300 traffic 1
+131400 fpslimit 30
+131500 time 08:30
+131600 weather 0
+131700 density 100 100
+131800 tophud auto
+131900 bottom full
+132000 roadblock 2038 1348 2076 1352
+132100 roadblock 2038 1418 2076 1422
+132600 tank 2066 1220 0 0
+133000 wanted 4 4
+133600 helis 3
+133700 aimheli 1
+140600 snap out.start
+# A drive that arrives moves the clock on, so each gap is a time limit
+140700 drive 2066 1290 12
+170600 R  # stand on the handbrake before the first roadblock
+178600 drive 2066 1430 12 out.mid
+218600 aimheli 0
+219000 quit
