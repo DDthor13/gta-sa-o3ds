@@ -208,6 +208,16 @@ target_compile_definitions(updater_3ds_test PRIVATE PLATFORM_3DS GTASA_3DS_TEST_
 target_include_directories(updater_3ds_test PRIVATE ../include ../source ../../linux)
 add_test(NAME updater_3ds COMMAND updater_3ds_test)
 
+# Test stopping the updater worker while a lookup or a package write is under way
+find_package(Threads REQUIRED)
+add_executable(updater_worker_3ds_test updater_worker_3ds.cpp ../source/updater_3ds.cpp ../source/updater_core_3ds.cpp
+  ../source/persistence_3ds.cpp)
+target_compile_features(updater_worker_3ds_test PRIVATE cxx_std_98)
+target_compile_definitions(updater_worker_3ds_test PRIVATE PLATFORM_3DS)
+target_include_directories(updater_worker_3ds_test PRIVATE stubs ../include ../source ../../linux)
+target_link_libraries(updater_worker_3ds_test PRIVATE Threads::Threads)
+add_test(NAME updater_worker_3ds COMMAND updater_worker_3ds_test)
+
 add_executable(diagnostics_3ds_test diagnostics_3ds.cpp ../source/diagnostics_3ds.cpp)
 target_compile_features(diagnostics_3ds_test PRIVATE cxx_std_98)
 target_compile_definitions(diagnostics_3ds_test PRIVATE GTASA_3DS_LOG_SIZE_LIMIT=32768 GTASA_3DS_TEST_HARNESS=1)
