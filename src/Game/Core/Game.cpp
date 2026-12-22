@@ -139,6 +139,10 @@
 #ifdef PLATFORM_3DS
 #include "startup_3ds.h"
 #endif
+#if defined(PLATFORM_3DS) && defined(GTASA_3DS_TEST_HARNESS)
+// Test harness camera moves, placed from this frame's positions of their subject.
+void PortTestCameraUpdate();
+#endif
 
 class CAutomobile;
 class CBoat;
@@ -697,6 +701,9 @@ void CGame::Process()
         if (g_InterestingEvents.IsActive())
             g_InterestingEvents.ScanForNearbyEntities();
 
+#if defined(PLATFORM_3DS) && defined(GTASA_3DS_TEST_HARNESS)
+        PortTestCameraUpdate();
+#endif
         if (replayNotInProgress())
             PORT_UPDATE(PORT_UPDATE_CAMERA, TheCamera.Process());
         else

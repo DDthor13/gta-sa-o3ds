@@ -2708,6 +2708,170 @@ void TestInputLockLog(CPlayerPed *ped)
     testLockStep = 0.0f;
 }
 
+// Scripted camera state:
+// - the commanded move's step, pending until the camera is next processed
+// - whether a move holds the camera, and its start on the game clock
+// - the next path's start and look-at point, and whether the running path looks at a point
+// - a requested return of the game camera, and one log line due after it
+const Port3dsScriptStep *testCamStep;
+bool testCamPending, testCamHeld;
+uint32 testCamStart, testCamLogged;
+float testCamHeading;
+bool testCamFromSet, testCamLookSet, testCamLookFixed;
+CVector testCamFrom, testCamLook;
+enum { TEST_CAMERA_KEEP, TEST_CAMERA_CUT, TEST_CAMERA_EASE };
+int testCamOff;
+bool testCamBack;
+// A place computed each frame is handed over as a move that stands still.
+const float CAMERA_POSE_MS = 1000.0f;
+const uint32 CAMERA_LOG_MS = 500;
+
+CVector TestCameraPoint(const Port3dsScriptStep &step)
+{
+    return CVector((float)step.args[0], (float)step.args[1], (float)step.args[2]) / (float)PORT3DS_CAMERA_UNITS;
+}
+
+// Log the camera as last drawn, with its mode and who controls it.
+void TestCameraLog(const char *state, uint32 elapsed)
+{
+    const CVector &position = TheCamera.GetPosition();
+    CVector forward = TheCamera.GetForward();
+    char detail[160];
+    snprintf(detail, sizeof(detail), "%s t=%u pos=%.2f,%.2f,%.2f dir=%.1f,%.1f mode=%d control=%d", state,
+             (unsigned)elapsed, position.x, position.y, position.z, atan2f(-forward.x, forward.y) * 180.0f / PI,
+             asinf(MAX(-1.0f, MIN(1.0f, forward.z))) * 180.0f / PI, (int)TheCamera.Cams[TheCamera.ActiveCam].Mode,
+             (int)TheCamera.WhoIsInControlOfTheCamera);
+    PortDiagEvent("test input: camera", detail);
+}
+
+// Keep a camera command; the camera update acts on it with this frame's positions.
+void TestInputCamera(const Port3dsScriptStep &step)
+{
+    switch (step.command) {
+    case PORT3DS_SCRIPT_CAM_FROM:
+        testCamFrom = TestCameraPoint(step);
+        testCamFromSet = true;
+        break;
+    case PORT3DS_SCRIPT_CAM_LOOK:
+        testCamLook = TestCameraPoint(step);
+        testCamLookSet = step.args[3] == 0;
+        break;
+    case PORT3DS_SCRIPT_CAM_OFF:
+        if (testCamStep)
+            testCamOff = step.args[0] ? TEST_CAMERA_EASE : TEST_CAMERA_CUT;
+        else
+            PortDiagEvent("test input: camera", "off without a move");
+        break;
+    default:
+        testCamStep = &step;
+        testCamPending = true;
+        testCamOff = TEST_CAMERA_KEEP;
+        break;
+    }
+}
+
+// Give the game camera back as mission scripts do, behind the player after a cut.
+void TestCameraEnd(uint32 now)
+{
+    if (testCamHeld) {
+        TheCamera.InitialiseScriptableComponents();
+        if (testCamOff == TEST_CAMERA_EASE) {
+            TheCamera.Restore();
+        } else {
+            TheCamera.RestoreWithJumpCut();
+            TheCamera.SetCameraDirectlyBehindForFollowPed_CamOnAString();
+        }
+        TestCameraLog(testCamOff == TEST_CAMERA_EASE ? "end ease" : "end cut", now - testCamStart);
+        testCamBack = true;
+        testCamLogged = now;
+    }
+    testCamStep = NULL;
+    testCamPending = testCamHeld = false;
+    testCamOff = TEST_CAMERA_KEEP;
+}
+
+// Take the camera as a mission script does: fixed, then carried by scripted moves.
+// - a path is one timed engine move, and a look-at point one engine track
+// - a place or look-at that follows the subject is handed over each frame
+void TestCameraBegin(const Port3dsScriptStep &step, const CVector &place, const CVector &look, CVehicle *vehicle)
+{
+    bool path = step.command == PORT3DS_SCRIPT_CAM_PATH;
+    TheCamera.InitialiseScriptableComponents();
+    TheCamera.SetCamPositionForFixedMode(place, CVector(0.0f, 0.0f, 0.0f));
+    TheCamera.TakeControlNoEntity(look, CCamera::TRANS_JUMP_CUT, SCRIPT_CAM_CONTROL);
+    // Persisting keeps the last place when a frame falls after a move's end.
+    TheCamera.PersistPosition(true);
+    TheCamera.PersistLookAt(true);
+    if (path) {
+        CVector from = place, to = TestCameraPoint(step), at = look;
+        TheCamera.VectorMoveLinear(&to, &from, (float)step.args[3], step.args[4] != 0);
+        if (testCamLookFixed)
+            TheCamera.VectorTrackLinear(&at, &at, (float)step.args[3], false);
+    }
+    testCamHeld = true;
+    char detail[160];
+    snprintf(detail, sizeof(detail), "%s %dms from=%.2f,%.2f,%.2f look=%s%.2f,%.2f,%.2f veh=%d",
+             path ? "path" : step.command == PORT3DS_SCRIPT_CAM_TRACK ? "track" : "orbit", step.args[3], place.x,
+             place.y, place.z, testCamLookFixed ? "" : "subject ", look.x, look.y, look.z,
+             vehicle ? (int)vehicle->GetModelIndex() : -1);
+    PortDiagEvent("test input: camera", detail);
+}
+
+// Start, carry or end the scripted move from the subject's place in this frame.
+void TestCameraUpdate()
+{
+    if (!testCamStep && !testCamBack)
+        return;
+    CPlayerPed *ped = FindPlayerPed();
+    uint32 now = CTimer::GetTimeInMilliseconds();
+    if (testCamBack && now - testCamLogged >= CAMERA_LOG_MS) {
+        testCamBack = false;
+        TestCameraLog("game", now - testCamLogged);
+    }
+    if (!testCamStep || !ped)
+        return;
+    const Port3dsScriptStep &step = *testCamStep;
+    if (!testCamPending && testCamOff == TEST_CAMERA_KEEP && now - testCamStart >= (uint32)step.args[3])
+        testCamOff = TEST_CAMERA_CUT;
+    if (testCamOff != TEST_CAMERA_KEEP) {
+        TestCameraEnd(now);
+        return;
+    }
+    CVehicle *vehicle = FindPlayerVehicle();
+    CPhysical *subject = vehicle ? (CPhysical *)vehicle : (CPhysical *)ped;
+    CVector centre = subject->GetPosition();
+    float heading = subject->GetHeading() * 180.0f / PI;
+    bool path = step.command == PORT3DS_SCRIPT_CAM_PATH;
+    bool begin = testCamPending;
+    if (begin) {
+        testCamPending = testCamBack = false;
+        testCamStart = testCamLogged = now;
+        testCamHeading = heading;
+        testCamLookFixed = path && testCamLookSet;
+    }
+    CVector offset(0.0f, 0.0f, 0.0f);
+    if (step.command == PORT3DS_SCRIPT_CAM_TRACK)
+        Port3dsCameraTrackOffset(step, heading, &offset.x, &offset.y, &offset.z);
+    else if (step.command == PORT3DS_SCRIPT_CAM_ORBIT)
+        Port3dsCameraOrbitOffset(step, testCamHeading, now - testCamStart, &offset.x, &offset.y, &offset.z);
+    CVector place = centre + offset;
+    if (begin) {
+        if (path) {
+            place = testCamFromSet ? testCamFrom : TheCamera.GetPosition();
+            testCamFromSet = false;
+        }
+        TestCameraBegin(step, place, testCamLookFixed ? testCamLook : centre, vehicle);
+    }
+    if (!path)
+        TheCamera.VectorMoveLinear(&place, &place, CAMERA_POSE_MS, false);
+    if (!testCamLookFixed)
+        TheCamera.VectorTrackLinear(&centre, &centre, CAMERA_POSE_MS, false);
+    if (now - testCamLogged >= CAMERA_LOG_MS) {
+        testCamLogged = now;
+        TestCameraLog("move", now - testCamStart);
+    }
+}
+
 // Run pending script commands and release holds once streaming finishes.
 void TestInputCommandUpdate()
 {
@@ -3246,6 +3410,14 @@ void TestInputCommandUpdate()
             PortDiagEvent("test input: loadsave", detail);
             break;
         }
+        case PORT3DS_SCRIPT_CAM_FROM:
+        case PORT3DS_SCRIPT_CAM_LOOK:
+        case PORT3DS_SCRIPT_CAM_PATH:
+        case PORT3DS_SCRIPT_CAM_TRACK:
+        case PORT3DS_SCRIPT_CAM_ORBIT:
+        case PORT3DS_SCRIPT_CAM_OFF:
+            TestInputCamera(step);
+            break;
         default:
             break;
         }
@@ -3753,6 +3925,12 @@ void PortTestDrawIm2DLines()
         pointIndices[i] = (RwImVertexIndex)(7 - i);
     }
     RwIm2DRenderIndexedPrimitive_BUGFIX(rwPRIMTYPEPOINTLIST, idxPoints, 8, pointIndices, 8);
+}
+
+// Run the scripted camera after the world has moved and before the camera is processed.
+void PortTestCameraUpdate()
+{
+    TestCameraUpdate();
 }
 
 #endif

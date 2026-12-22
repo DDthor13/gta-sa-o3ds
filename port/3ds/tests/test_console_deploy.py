@@ -3969,6 +3969,8 @@ class ScriptTests(DeployCase):
             "local light fields": b"0 localight point 0 0 0 300\n",
             "sweepz fields": b"0 sweepz 2676 2159 -4 55 lv.underpass\n",
             "drive fields": b"0 drive 2048 1625 12 out.end leg\n",
+            "campath fields": b"0 campath 2050 1352 45 8000 ease\n",
+            "camorbit fields": b"0 camorbit 9 3 16000 60000 90\n",
             "comments and blanks": b"# only\n\n   \t\n0 -  # note\r\n",
             "no final newline": b"0 -",
             "empty": b"",

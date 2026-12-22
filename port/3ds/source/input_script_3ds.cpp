@@ -69,6 +69,11 @@ const long FLAME_SHARE_MAX = 88;
 const long GYRO_RATE_MAX = 1000;
 // Internal parser tag normalizing sweepz into PORT3DS_SCRIPT_SWEEP with guided height.
 const int PARSE_SWEEP_Z = -1;
+// Longest camera move in milliseconds and widest camera offset in metres.
+const long CAMERA_MS_MAX = 600000;
+const long CAMERA_REACH_MAX = 500;
+// Shortest time of one orbit turn in milliseconds.
+const long CAMERA_PERIOD_MIN = 500;
 
 // Draw pass names ordered identically to PortDrawPass.
 const char *const passNames[PORT_PASSES] = {"far", "alpha", "grass", "fx", "fog", "fogtex", "blend"};
@@ -129,6 +134,9 @@ const CommandName commandNames[] = {
     {"maproads", PORT3DS_SCRIPT_MAP_ROADS}, {"mapupscale", PORT3DS_SCRIPT_MAP_UPSCALE},
     {"cutscenes", PORT3DS_SCRIPT_CUTSCENES},
     {"loadsave", PORT3DS_SCRIPT_LOAD_SAVE},
+    {"camfrom", PORT3DS_SCRIPT_CAM_FROM}, {"camlook", PORT3DS_SCRIPT_CAM_LOOK},
+    {"campath", PORT3DS_SCRIPT_CAM_PATH}, {"camtrack", PORT3DS_SCRIPT_CAM_TRACK},
+    {"camorbit", PORT3DS_SCRIPT_CAM_ORBIT}, {"camoff", PORT3DS_SCRIPT_CAM_OFF},
 };
 
 struct ButtonName
@@ -320,6 +328,50 @@ bool VertexPathValue(int part, long value)
     default:
         return value == 0 || value == 1;
     }
+}
+
+// Parse metres with up to two decimals into hundredths, within low to high metres.
+bool ParseMetres(const char *field, long low, long high, long *value)
+{
+    const char *c = field;
+    bool negative = *c == '-';
+    if (negative)
+        c++;
+    if (*c < '0' || *c > '9')
+        return false;
+    long whole = 0;
+    for (; *c >= '0' && *c <= '9'; c++) {
+        whole = whole * 10 + (*c - '0');
+        if (whole > MAP_MAX)
+            return false;
+    }
+    long part = 0;
+    if (*c == '.') {
+        int digits = 0;
+        for (c++; *c >= '0' && *c <= '9'; c++) {
+            if (++digits > 2)
+                return false;
+            part = part * 10 + (*c - '0');
+        }
+        if (digits == 0)
+            return false;
+        if (digits == 1)
+            part *= 10;
+    }
+    if (*c != '\0')
+        return false;
+    *value = whole * PORT3DS_CAMERA_UNITS + part;
+    if (negative)
+        *value = -*value;
+    return *value >= low * PORT3DS_CAMERA_UNITS && *value <= high * PORT3DS_CAMERA_UNITS;
+}
+
+// Parse a camera point of three map coordinates in metres.
+bool ParseCameraPoint(char **fields, long *value)
+{
+    return ParseMetres(fields[0], -MAP_MAX, MAP_MAX, &value[0]) &&
+           ParseMetres(fields[1], -MAP_MAX, MAP_MAX, &value[1]) &&
+           ParseMetres(fields[2], -HEIGHT_MAX, INTERIOR_HEIGHT_MAX, &value[2]);
 }
 
 bool ParseCommand(int command, char **fields, int count, Port3dsScriptStep *step)
@@ -736,6 +788,46 @@ bool ParseCommand(int command, char **fields, int count, Port3dsScriptStep *step
         if (count != 1 || !ParseNumber(fields[0], 1, PORT3DS_SAVE_SLOTS, &value[0]))
             return false;
         break;
+    case PORT3DS_SCRIPT_CAM_FROM:
+        if (count != 3 || !ParseCameraPoint(fields, value))
+            return false;
+        break;
+    case PORT3DS_SCRIPT_CAM_LOOK:
+        if (count == 1 && strcasecmp(fields[0], "player") == 0)
+            value[3] = 1;
+        else if (count != 3 || !ParseCameraPoint(fields, value))
+            return false;
+        break;
+    case PORT3DS_SCRIPT_CAM_PATH:
+        if (count < 4 || count > 5 || !ParseCameraPoint(fields, value) ||
+            !ParseNumber(fields[3], 1, CAMERA_MS_MAX, &value[3]) || (count == 5 && strcasecmp(fields[4], "ease") != 0))
+            return false;
+        value[4] = count == 5;
+        break;
+    case PORT3DS_SCRIPT_CAM_TRACK:
+        if (count != 4 || !ParseNumber(fields[3], 1, CAMERA_MS_MAX, &value[3]))
+            return false;
+        for (int i = 0; i < 3; i++)
+            if (!ParseMetres(fields[i], -CAMERA_REACH_MAX, CAMERA_REACH_MAX, &value[i]))
+                return false;
+        // A camera at the subject's centre has no direction to look in.
+        if (value[0] == 0 && value[1] == 0 && value[2] == 0)
+            return false;
+        break;
+    case PORT3DS_SCRIPT_CAM_ORBIT:
+        value[4] = 180;
+        if (count < 4 || count > 5 || !ParseMetres(fields[0], 1, CAMERA_REACH_MAX, &value[0]) ||
+            !ParseMetres(fields[1], -CAMERA_REACH_MAX, CAMERA_REACH_MAX, &value[1]) ||
+            !ParseNumber(fields[2], -CAMERA_MS_MAX, CAMERA_MS_MAX, &value[2]) || labs(value[2]) < CAMERA_PERIOD_MIN ||
+            !ParseNumber(fields[3], 1, CAMERA_MS_MAX, &value[3]) ||
+            (count == 5 && !ParseNumber(fields[4], -HEADING_MAX, HEADING_MAX, &value[4])))
+            return false;
+        break;
+    case PORT3DS_SCRIPT_CAM_OFF:
+        if (count > 1 || (count == 1 && strcasecmp(fields[0], "ease") != 0))
+            return false;
+        value[0] = count == 1;
+        break;
     }
     step->command = command;
     for (int i = 0; i < 5; i++)
@@ -1085,4 +1177,26 @@ int Port3dsInputScriptStep(const Port3dsInputScript &script, int current, unsign
     if (current + 1 < script.count && (script.steps[current + 1].time <= elapsed || (current >= 0 && arrived)))
         return current + 1;
     return current;
+}
+
+void Port3dsCameraTrackOffset(const Port3dsScriptStep &step, float heading, float *x, float *y, float *z)
+{
+    float right = (float)step.args[0] / PORT3DS_CAMERA_UNITS, front = (float)step.args[1] / PORT3DS_CAMERA_UNITS;
+    float sine = sinf(heading / DEGREES), cosine = cosf(heading / DEGREES);
+    // Heading 0 faces north, and a positive heading turns to the left.
+    *x = right * cosine - front * sine;
+    *y = right * sine + front * cosine;
+    *z = (float)step.args[2] / PORT3DS_CAMERA_UNITS;
+}
+
+void Port3dsCameraOrbitOffset(const Port3dsScriptStep &step, float heading, unsigned elapsed, float *x, float *y,
+                              float *z)
+{
+    float radius = (float)step.args[0] / PORT3DS_CAMERA_UNITS;
+    // Whole turns are dropped first, so long orbits keep their precision.
+    float turn = (float)(elapsed % (unsigned)abs(step.args[2])) / (float)step.args[2];
+    float angle = (heading + (float)step.args[4] + 360.0f * turn) / DEGREES;
+    *x = -radius * sinf(angle);
+    *y = radius * cosf(angle);
+    *z = (float)step.args[1] / PORT3DS_CAMERA_UNITS;
 }

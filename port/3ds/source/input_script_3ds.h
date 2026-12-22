@@ -193,6 +193,29 @@ enum Port3dsScriptCommand
     // - accepted only as the first step of a script
     // - the run then refuses to write or delete any saved game
     PORT3DS_SCRIPT_LOAD_SAVE,
+    // Scripted camera moves; lengths are metres with up to two decimals:
+    // - camfrom X Y Z: start of the next campath, else the camera's present place
+    // - camlook X Y Z / camlook player: what a campath looks at, the player by default
+    // - campath X Y Z MS [ease]: travel there in MS milliseconds, ease slows both ends
+    // - camtrack RIGHT FRONT UP MS: stay beside the subject, level and turned with its heading
+    // - camorbit RADIUS HEIGHT PERIOD MS [START]: circle the subject, one turn each PERIOD milliseconds:
+    //   - a negative PERIOD turns clockwise seen from above
+    //   - START is degrees to the left of the subject's heading, 180 by default
+    // - camoff [ease]: give the game camera back now, by a cut or eased
+    // The subject is the player's vehicle, or the player on foot.
+    // A move ends after MS milliseconds, and the game camera is back by a cut.
+    PORT3DS_SCRIPT_CAM_FROM,
+    PORT3DS_SCRIPT_CAM_LOOK,
+    PORT3DS_SCRIPT_CAM_PATH,
+    PORT3DS_SCRIPT_CAM_TRACK,
+    PORT3DS_SCRIPT_CAM_ORBIT,
+    PORT3DS_SCRIPT_CAM_OFF,
+};
+
+// Camera command lengths are stored in hundredths of a metre.
+enum
+{
+    PORT3DS_CAMERA_UNITS = 100,
 };
 
 // Cars that the carfires command can hold.
@@ -246,6 +269,12 @@ struct Port3dsScriptStep
     // gyrorate: X, Y, Z
     // locktest: lock release setting, or -1 to clear
     // loadsave: SLOT
+    // camfrom: X, Y, Z
+    // camlook: X, Y, Z, player
+    // campath: X, Y, Z, MS, ease
+    // camtrack: RIGHT, FRONT, UP, MS
+    // camorbit: RADIUS, HEIGHT, PERIOD, MS, START
+    // camoff: ease
     int args[5];
     char label[PORT3DS_SCRIPT_LABEL];
 };
@@ -351,5 +380,11 @@ void Port3dsAimStick(float yawError, float elevationError, int *stickX, int *sti
 float Port3dsAimBias(float bias, float error, float seconds);
 // Return true when both angle errors place the shot on the target body.
 bool Port3dsAimAligned(float yawError, float elevationError, float distance);
+
+// Offset in metres of a camtrack camera from a subject with this heading in degrees.
+void Port3dsCameraTrackOffset(const Port3dsScriptStep &step, float heading, float *x, float *y, float *z);
+// Offset of a camorbit camera after elapsed milliseconds, given the subject's heading at its start.
+void Port3dsCameraOrbitOffset(const Port3dsScriptStep &step, float heading, unsigned elapsed, float *x, float *y,
+                              float *z);
 
 #endif
