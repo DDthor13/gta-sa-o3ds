@@ -1,4 +1,4 @@
-// Host unit tests for water cannon batching and LOS thinning helpers.
+// Host unit tests for the water cannon batching helper.
 #include "watercannon_batch_3ds.h"
 
 #include <stdio.h>
@@ -53,38 +53,8 @@ static void CheckAppendIndices()
     CHECK(indexCount == maxIndices);
 }
 
-static void CheckShouldTestLos()
-{
-    // Verify tip segments always test and interior segments alternate at 50%.
-    for (unsigned int frame = 0; frame < 4; frame++) {
-        for (int seg = 0; seg < 31; seg++) {
-            CHECK(Port3dsWaterCannonShouldTestLos(frame, seg, true));
-        }
-    }
-
-    int testedCount = 0;
-    const int interiorSegments = 30;
-    for (unsigned int frame = 0; frame < 2; frame++) {
-        for (int seg = 0; seg < interiorSegments; seg++) {
-            bool tested = Port3dsWaterCannonShouldTestLos(frame, seg, false);
-            bool expected = (((frame + (unsigned int)seg) & 1u) == 0u);
-            CHECK(tested == expected);
-            if (tested)
-                testedCount++;
-        }
-    }
-    CHECK(testedCount == interiorSegments);
-
-    // Adjacent segments on the same frame must alternate cleanly.
-    CHECK(Port3dsWaterCannonShouldTestLos(0u, 0, false));
-    CHECK(!Port3dsWaterCannonShouldTestLos(0u, 1, false));
-    CHECK(!Port3dsWaterCannonShouldTestLos(1u, 0, false));
-    CHECK(Port3dsWaterCannonShouldTestLos(1u, 1, false));
-}
-
 int main()
 {
     CheckAppendIndices();
-    CheckShouldTestLos();
     return failures != 0 ? 1 : 0;
 }

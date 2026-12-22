@@ -263,27 +263,8 @@ void CWaterCannon::Render()
 
                 CColPoint testColPoint;
                 CEntity *testEntity;
-#ifdef PLATFORM_3DS
-                // Always test the jet tip; alternate interior segments across frames.
-                bool isTipSegment = (i >= NUM_WATERCANNON_POINTS - 2);
-                if (!isTipSegment)
-                {
-                    Int16 afterNext = NextIndex - 1;
-                    if (afterNext < 0)
-                        afterNext += NUM_WATERCANNON_POINTS;
-                    if (!aPointsUsed[afterNext] ||
-                        (aPoints[afterNext] - aPoints[NextIndex]).MagnitudeSqr() >= WATERCANNON_MAX_SEGMENT_LENGTH_SQR)
-                    {
-                        isTipSegment = true;
-                    }
-                }
-                if (Port3dsWaterCannonShouldTestLos((unsigned int)CTimer::m_FrameCounter, (int)i, isTipSegment) &&
-                    CWorld::ProcessLineOfSight(aPoints[NextIndex], aPoints[Index], testColPoint, testEntity, true, true,
-                                               false, false, false, false, false, false))
-#else
                 if (CWorld::ProcessLineOfSight(aPoints[NextIndex], aPoints[Index], testColPoint, testEntity, true, true,
                                                false, false, false, false, false, false))
-#endif
                 {
                     FxPrtMult_c fxMults(1.0f, 1.0f, 1.0f, 0.15f, 0.75f, 1.0f, 0.2f);
 
