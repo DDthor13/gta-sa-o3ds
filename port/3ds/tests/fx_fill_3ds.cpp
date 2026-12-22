@@ -110,6 +110,9 @@ static void CheckClasses()
     CHECK(PortFxClassForStage(PORT_RENDER_HUD) == PORT_FX_HUD);
     CHECK(PortFxClassForStage(PORT_RENDER_VEHICLES) == PORT_FX_WORLD);
     CHECK(PortFxClassForStage(PORT_RENDER_OTHER) == PORT_FX_UNCLASSED);
+    // Frame stages meter their fill as unscoped time did
+    for (int stage = PORT_RENDER_FRAME_BEGIN; stage < PORT_RENDER_STAGES; stage++)
+        CHECK(PortFxClassForStage(stage) == PORT_FX_UNCLASSED);
 
     CHECK(PortFxClassCurrent(PORT_RENDER_SKY) == PORT_FX_CLOUD);
     {

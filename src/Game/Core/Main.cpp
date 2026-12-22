@@ -41,6 +41,7 @@
 #define PORT_FX_CLASS(cls, statement) statement
 #define PORT_RENDER_BEGIN(name, stage)
 #define PORT_RENDER_END(name)
+#define PORT_RENDER_BASE(stage)
 #endif
 #include "../FrontEnd/loadingscreen.h"
 #include "../Renderer/specialfx.h"
@@ -650,7 +651,7 @@ void RenderScene()
 
 #ifdef PLATFORM_3DS
     PORT_RENDER(PORT_RENDER_ALPHA, CVehicle::FlushDeferredHeadLightBeams());
-    PortRenderPartTail(PORT_PART_AFTER_ALPHA);
+    PORT_RENDER(PORT_RENDER_PART_TAIL, PortRenderPartTail(PORT_PART_AFTER_ALPHA));
 #endif
 
     if (!CMirrors::bRenderingReflection)
@@ -692,7 +693,7 @@ void RenderScene()
     PORT_RENDER(PORT_RENDER_GRASS, CPlantMgr::Render());
 
 #ifdef PLATFORM_3DS
-    PortRenderPartTail(PORT_PART_AFTER_GRASS);
+    PORT_RENDER(PORT_RENDER_PART_TAIL, PortRenderPartTail(PORT_PART_AFTER_GRASS));
 #endif
 
     RwRenderStateSet(rwRENDERSTATECULLMODE, (void *)rwCULLMODECULLNONE);
@@ -770,7 +771,7 @@ void RenderEffects()
     PORT_RENDER(PORT_RENDER_ALPHA, CRenderer::RenderFirstPersonVehicle());
 
 #ifdef PLATFORM_3DS
-    PortRenderEnd3D();
+    PORT_RENDER(PORT_RENDER_PART_TAIL, PortRenderEnd3D());
 #endif
     PORT_RENDER(PORT_RENDER_POST, CPostEffects::Render());
 }
@@ -1059,7 +1060,7 @@ void FrontendIdle()
     Render2dStuffAfterFade();
     PORT_FX_CLASS(PORT_FX_HUD, RenderFontBuffer());
 #ifdef PLATFORM_3DS
-    PortBottomUiRender();
+    PORT_RENDER(PORT_RENDER_BOTTOM, PortBottomUiRender());
 #endif
     DoRWStuffEndOfFrame();
 }
@@ -1126,7 +1127,9 @@ void Idle(void *param)
         PORT_UPDATE_PART(PORT_UPDATE_SHADOW_SYNC, CWorld::PortSyncPedRoots());
 #endif
 
+        PORT_RENDER_BASE(PORT_RENDER_RT_SHADOWS);
         PORT_UPDATE(PORT_UPDATE_SHADOWS, PORT_UPDATE_PART(PORT_UPDATE_SHADOW_REAL, g_realTimeShadowMan.Update()));
+        PORT_RENDER_BASE(PORT_RENDER_SETUP);
 
         CMirrors::BeforeMainRender();
 
@@ -1156,10 +1159,11 @@ void Idle(void *param)
         Scene.camera->fogPlane = CTimeCycle::GetFogStart();
 
         PORT_FX_CLASS(PORT_FX_POST, CMirrors::RenderMirrorBuffer());
+        PORT_RENDER_BASE(PORT_RENDER_OTHER);
 
 #ifdef PLATFORM_3DS
         // Dispatch Core 2 skinning jobs before RenderScene draws animated character meshes.
-        CRenderer::PortQueueSkinJobs();
+        PORT_RENDER(PORT_RENDER_SKIN_QUEUE, CRenderer::PortQueueSkinJobs());
 #endif
 
         RenderScene();
@@ -1178,7 +1182,7 @@ void Idle(void *param)
         PORT_RENDER(PORT_RENDER_POST, TheCamera.RenderMotionBlur());
 
 #ifdef PLATFORM_3DS
-        PortRenderPartTail(PORT_PART_BEFORE_2D);
+        PORT_RENDER(PORT_RENDER_PART_TAIL, PortRenderPartTail(PORT_PART_BEFORE_2D));
 #endif
 
         PORT_RENDER(PORT_RENDER_HUD, Render2dStuff());
@@ -1214,7 +1218,7 @@ void Idle(void *param)
 #endif
     PORT_RENDER_END(hud);
 #ifdef PLATFORM_3DS
-    PortBottomUiRender();
+    PORT_RENDER(PORT_RENDER_BOTTOM, PortBottomUiRender());
 #endif
 
     PORT_RENDER(PORT_RENDER_END, DoRWStuffEndOfFrame());

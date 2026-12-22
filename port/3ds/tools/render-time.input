@@ -1,0 +1,68 @@
+# Test input script: where the render time outside the drawing stages goes.
+# Starts main.scm mission 22, snaps the street before and after the house is set
+# alight, then takes eight windows of 4 seconds inside the burning house, from 6 to
+# 38 seconds after the entry. It leaves for the street, takes seven more windows
+# there, and ends with one window with the texture promotion to VRAM switched off.
+# Every snap writes the "counters render frame snap" line: the frame stages (begin,
+# vramtex, rtshadow, setup, skinq, tail, bottom), the promotion counts and the GX
+# queue waits by stage. No picture is taken: a picture is one long frame in "post".
+# Use: emulator-run.py --until-control --input-script FILE, or a console run; then
+# measure-compare.py on the measure.log with --columns 'render.*,counters_render_frame.*'
+0 name rtime
+100 traffic 0
+# Captures hold 400 columns, so the 800-column mono picture would be cut
+150 top2d 0
+200 fxmeter 1
+250 health 100
+300 endmission
+# Stage 1: collect the bottles, then reach the gang house
+1500 mission 22
+4000 A
+4200 -
+6000 A
+6200 -
+12500 warp 1786 -1222 0 17
+16000 warp 2311 -1150 266 26
+# Street, before the fire
+19000 snap -
+24000 snap street
+# Stage 2: one bottle through each window
+24500 molotov 2346 -1189 29
+26000 molotov 2336 -1189 29
+27500 molotov 2326 -1189 29
+29000 molotov 2346 -1171 29
+30500 molotov 2326 -1171 29
+40000 A
+40200 -
+42000 A
+42200 -
+# Street, the house burning
+49000 snap -
+54000 snap door
+# Stage 3: inside, the lounge; consecutive windows from the entry on
+54500 enex GANG
+60000 place 2350 -1182 158 1028
+61000 snap -
+65000 snap in1
+69000 snap in2
+73000 snap in3
+77000 snap in4
+81000 snap in5
+85000 snap in6
+89000 snap in7
+93000 snap in8
+# The street again: the textures of the house are now the ones in VRAM
+93500 warp 2311 -1150 266 26
+96500 snap -
+100500 snap out1
+104500 snap out2
+108500 snap out3
+112500 snap out4
+116500 snap out5
+120500 snap out6
+124500 snap out7
+# The same street with no texture promoted
+125000 vramtex 0
+126500 snap -
+130500 snap off
+131500 quit

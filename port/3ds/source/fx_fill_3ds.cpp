@@ -280,6 +280,13 @@ const PortFxClass fxStageClasses[PORT_RENDER_STAGES] = {
     PORT_FX_HUD,       // big
     PORT_FX_HUD,       // messages
     PORT_FX_HUD,       // after fade
+    PORT_FX_UNCLASSED, // frame begin
+    PORT_FX_UNCLASSED, // VRAM textures
+    PORT_FX_UNCLASSED, // real-time shadows
+    PORT_FX_UNCLASSED, // setup
+    PORT_FX_UNCLASSED, // skin queue
+    PORT_FX_UNCLASSED, // part tail
+    PORT_FX_UNCLASSED, // bottom
 };
 
 }  // namespace

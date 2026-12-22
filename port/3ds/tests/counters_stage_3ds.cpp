@@ -29,6 +29,8 @@ char countsSnapReport[512];
 int updateReports;
 char renderReport[512];
 int renderReports;
+// Buffer capturing the frame stage line of the render report
+char frameReport[512];
 // Buffers capturing collision summary and breakdown reports
 char collReport[512];
 char collPartsReport[512];
@@ -256,6 +258,56 @@ void RenderFrame(u64 base)
     PortCountersFrameEnd();
 }
 
+// Simulate one frame that opens inside the shadow base stage, 1 to 15 ms:
+// - begin 2 with a 1 ms queue wait, texture promotion 3 nested in it
+// - shadows 2, setup 2 around sky 1, bottom 2
+// - other 2: after the base ends and to the present
+void BaseFrame(u64 base)
+{
+    tick = base;
+    PortCountersFrameStart();
+    // Before the frame opens the base only names its first stage
+    PortRenderStageBase(PORT_RENDER_RT_SHADOWS);
+    CHECK(PortRenderStageCurrent() == -1);
+    tick = base + 1 * MS;
+    PortCountersFrameBegin(tick, tick, tick, 0.0f);
+    CHECK(PortRenderStageCurrent() == PORT_RENDER_RT_SHADOWS);
+    int begin = PortRenderStageEnter(PORT_RENDER_FRAME_BEGIN);
+    tick = base + 2 * MS;
+    int promote = PortRenderStageEnter(PORT_RENDER_VRAM_TEXTURES);
+    PortCountersRasterWalk(300);
+    PortCountersRasterWalk(500);
+    PortCountersVramPromote(16, 1, 2);
+    tick = base + 5 * MS;
+    PortRenderStageLeave(promote);
+    u64 waitStart = tick;
+    tick = base + 6 * MS;
+    PortCountersRenderWait(waitStart);
+    PortRenderStageLeave(begin);
+    // A stage scope returns to the base stage
+    CHECK(PortRenderStageCurrent() == PORT_RENDER_RT_SHADOWS);
+    tick = base + 8 * MS;
+    PortRenderStageBase(PORT_RENDER_SETUP);
+    tick = base + 9 * MS;
+    int sky = PortRenderStageEnter(PORT_RENDER_SKY);
+    tick = base + 10 * MS;
+    PortRenderStageLeave(sky);
+    CHECK(PortRenderStageCurrent() == PORT_RENDER_SETUP);
+    tick = base + 11 * MS;
+    PortRenderStageBase(PORT_RENDER_OTHER);
+    tick = base + 12 * MS;
+    int bottom = PortRenderStageEnter(PORT_RENDER_BOTTOM);
+    PortCountersBottomDrawn();
+    tick = base + 14 * MS;
+    PortRenderStageLeave(bottom);
+    tick = base + 15 * MS;
+    PortCountersFramePresent(tick, tick, 0, 0);
+    // A wait after the present belongs to no stage
+    PortCountersRenderWait(tick - MS);
+    tick = base + FRAME_MS * MS;
+    PortCountersFrameEnd();
+}
+
 // Advance simulated GSP performance counters over multiple frames:
 // - fill0, fill1, list, transfer us each frame
 void GpuFrames(u64 base, int frames, u32 fill0, u32 fill1, u32 list, u32 xfer)
@@ -332,7 +384,8 @@ void PortDiagReport(const char *event, const char *detail)
     else if (strcmp(event, "counters render") == 0) {
         snprintf(renderReport, sizeof(renderReport), "%s", detail);
         renderReports++;
-    }
+    } else if (strcmp(event, "counters render frame") == 0)
+        snprintf(frameReport, sizeof(frameReport), "%s", detail);
 }
 
 void PortMemoryGetUsage(PortMemoryUsage *usage)
@@ -425,6 +478,26 @@ int main()
                                "veh=2000 char=4000 skin=2000 alpha=2000 water=0 ") == renderReport);
     CHECK(strstr(renderReport, " hud=0 radar=0 text=0 end=0 switches=16 ") != NULL);
     CHECK(strstr(renderReport, " ents=1/0/1/3 skins=1") != NULL);
+    // Without a base stage the frame stages and the waits stay empty
+    CHECK(strcmp(frameReport, "n=10 begin=0 vramtex=0 rtshadow=0 setup=0 skinq=0 tail=0 bottom=0 vram=0/0/0 "
+                              "promoted=0 evicted=0 redraws=0 wait=0/0") == 0);
+
+    // Verify a frame opened inside a base stage charges it until the base changes
+    base += 10 * FRAME_MS * MS;
+    renderReports = 0;
+    for (int i = 0; i < 10; i++)
+        BaseFrame(base + (u64)i * FRAME_MS * MS);
+    CHECK(renderReports == 1);
+    CHECK(strstr(renderReport, "n=10 render=14000 sum=12000 other=2000 sky=1000 lists=0 ") == renderReport);
+    // Walks per frame and rasters per walk; the wait stays inside its stage
+    CHECK(strcmp(frameReport, "n=10 begin=2000 vramtex=3000 rtshadow=2000 setup=2000 skinq=0 tail=0 bottom=2000 "
+                              "vram=16/2/400 promoted=10 evicted=20 redraws=10 wait=1000/10 wait.begin=1000/10") == 0);
+    // The base ends with its frame: the next frames open in other again
+    base += 10 * FRAME_MS * MS;
+    for (int i = 0; i < 10; i++)
+        RenderFrame(base + (u64)i * FRAME_MS * MS);
+    CHECK(strstr(renderReport, "n=10 render=19000 sum=15000 other=4000 sky=2000 ") == renderReport);
+    CHECK(strstr(frameReport, "n=10 begin=0 vramtex=0 rtshadow=0 setup=0 ") == frameReport);
 
 #ifdef GTASA_3DS_COLL_PARTS
     // Verify collision query durations fold back into parent update stages

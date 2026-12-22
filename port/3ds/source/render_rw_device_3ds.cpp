@@ -1714,12 +1714,18 @@ bool EnsureFrameBegun(bool forTopTarget)
     prevPaceExitTick = paceExitTick;
     firstGpuSubmitTick = 0;
     PortCountersFrameBegin(start, synced, PortCountersNow(), lastGpuDrawMs);
+    PORT_RENDER_BEGIN(frameBegin, PORT_RENDER_FRAME_BEGIN);
     PortGpuReleaseFrameBegin();
     frameSerial++;
-    if (!C3D_FrameBegin(0))
+    unsigned long long queueWait = PortCountersNow();
+    bool begun = C3D_FrameBegin(0);
+    PortCountersRenderWait(queueWait);
+    if (!begun) {
+        PORT_RENDER_END(frameBegin);
         return false;
+    }
     // Queue VRAM texture promotions right after C3D_FrameBegin so DMA copies run before draws.
-    PromoteVramGameTextures();
+    PORT_RENDER(PORT_RENDER_VRAM_TEXTURES, PromoteVramGameTextures());
     frameActive = true;
     bloomUsedThisFrame = false;
     bottomWasBoundThisFrame = false;
@@ -1760,6 +1766,7 @@ bool EnsureFrameBegun(bool forTopTarget)
     debugDrawCount = 0;
     mainContext.colourFilter.pending = false;
     memset(&debugFilter, 0, sizeof(debugFilter));
+    PORT_RENDER_END(frameBegin);
     return true;
 }
 
@@ -2563,6 +2570,7 @@ bool PortRenderBeginBottom()
 {
     if (!PortRenderBottomReady() || bottomPassActive)
         return false;
+    PortCountersBottomDrawn();
 
     // Flush queued top-screen 2D draws into their active stereo recorder first
     FlushAndSplitFrame(4);
