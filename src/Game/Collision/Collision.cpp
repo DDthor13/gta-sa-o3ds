@@ -30,6 +30,7 @@
 #include "../ModelInfo/ModelInfo.h"
 #include "../ModelInfo/BaseModelInfo.h"
 #ifdef PLATFORM_3DS
+#include "coll_select_3ds.h"
 #include "coll_split_3ds.h"
 #include "update_stage_3ds.h"
 #else
@@ -3256,6 +3257,88 @@ static inline bool PortTestSphereBox(const CSphere &sphere, const CBox &box)
         return false;
     return true;
 }
+
+#ifdef GTASA_3DS_COLL_SELECT
+static PortCollSelectTable portCollSelect;
+
+void PortCollSelectModelChanged(const void *model)
+{
+    PortCollSelectForget(&portCollSelect, model);
+}
+
+// Picks the triangles of the full scan from the mover's short list:
+// - gives the same triangles in the same order, or -1 when the full scan has to run
+// - nVisited counts the triangles looked at
+static int32 PortSelectListedTriangles(const CColSphere &sphere, const SphereGridBounds &grid,
+                                       CCollisionData *pColData, const void *pMover, int32 *aIndices,
+                                       PortCollSelectUse &use, int32 &nVisited)
+{
+    nVisited = 0;
+    use = PORT_COLL_SELECT_SCAN;
+    if (pColData->m_nNoOfTriangles < PORT_COLL_SELECT_MIN_TRIANGLES)
+        return -1;
+
+    PortCollSelectEntry *pEntry;
+    use = PortCollSelectFind(&portCollSelect, pMover, pColData, pColData->m_pTrianglePlaneArray, sphere.m_vecCentre.x,
+                             sphere.m_vecCentre.y, sphere.m_vecCentre.z, sphere.m_fRadius, &pEntry);
+    if (use == PORT_COLL_SELECT_SCAN)
+        return -1;
+
+    const bool bSections = pColData->m_useColModelSections;
+    if (use == PORT_COLL_SELECT_FILL)
+    {
+        CColSphere sphereWide = sphere;
+        sphereWide.m_fRadius = pEntry->reach + PORT_COLL_SELECT_SLACK;
+        SphereGridBounds gridWide;
+        gridWide.Set(sphereWide);
+        const int32 nNoOfSections = bSections ? pColData->GetNoOfColModelSections() : 1;
+        for (int32 i = 0; i < nNoOfSections; i++)
+        {
+            int32 nFirst = 0;
+            int32 nLast = pColData->m_nNoOfTriangles - 1;
+            if (bSections)
+            {
+                const CColModelSection &section = pColData->GetColModelSection(i);
+                if (!PortTestSphereBox(sphereWide, section.bb))
+                    continue;
+                nFirst = section.startIndex;
+                nLast = section.endIndex;
+            }
+            nVisited += nLast - nFirst + 1;
+            for (int32 j = nFirst; j <= nLast; j++)
+                if (!PortSphereSkipsTriangle(sphereWide, gridWide, pColData->m_pTriCompressedVectorArray,
+                                             pColData->m_pTriangleArray[j], pColData->m_pTrianglePlaneArray[j]) &&
+                    !PortCollSelectAdd(pEntry, i, j))
+                    return -1;
+        }
+    }
+
+    int32 nNoOfIndices = 0;
+    int32 nListed = 0;
+    for (int32 i = 0; i < pEntry->sections; i++)
+    {
+        const int32 nEnd = pEntry->end[i];
+        // A section's own box can leave out triangles that reach past it.
+        if (!bSections || PortTestSphereBox(sphere, pColData->GetColModelSection(pEntry->section[i]).bb))
+        {
+            nVisited += nEnd - nListed;
+            for (; nListed < nEnd; nListed++)
+            {
+                const int32 nTriangle = pEntry->triangle[nListed];
+                if (!PortSphereSkipsTriangle(sphere, grid, pColData->m_pTriCompressedVectorArray,
+                                             pColData->m_pTriangleArray[nTriangle],
+                                             pColData->m_pTrianglePlaneArray[nTriangle]) &&
+                    CCollision::TestSphereTriangle(sphere, pColData->m_pTriCompressedVectorArray,
+                                                   pColData->m_pTriangleArray[nTriangle],
+                                                   pColData->m_pTrianglePlaneArray[nTriangle]))
+                    aIndices[nNoOfIndices++] = nTriangle;
+            }
+        }
+        nListed = nEnd;
+    }
+    return nNoOfIndices;
+}
+#endif
 #endif
 
 int32 CCollision::ProcessColModels(const CMatrix &matA, CColModel &colModelA, const CMatrix &matB, CColModel &colModelB,
@@ -3555,6 +3638,26 @@ int32 CCollision::ProcessColModels(const CMatrix &matA, CColModel &colModelA, co
             gridA.Set(sphereBoundA);
             pPortGrid = &gridA;
 #endif
+#ifdef GTASA_3DS_COLL_SELECT
+            PortCollSelectUse listUse;
+            int32 nListVisited;
+#ifdef GTASA_3DS_COLL_SELECT_CHECK
+            static int32 aListedB[PORT_COLL_SELECT_TRIANGLES];
+            int32 nScanned = 0;
+            int32 nListed =
+                PortSelectListedTriangles(sphereBoundA, gridA, pColDataB, &matA, aListedB, listUse, nListVisited);
+#else
+            int32 nListed = bFast ? PortSelectListedTriangles(sphereBoundA, gridA, pColDataB, &matA, aTriangleIndicesB,
+                                                              listUse, nListVisited)
+                                  : -1;
+            if (nListed >= 0)
+            {
+                PORT_COLL_SPLIT_SCAN(nListVisited);
+                nNoOfTriangleIndicesB = nListed;
+            }
+            else
+#endif
+#endif
             if (pColDataB->m_useColModelSections)
             {
                 PORT_COLL_TESTS(PORT_COLL_TEST_SECTION, pColDataB->GetNoOfColModelSections());
@@ -3569,6 +3672,9 @@ int32 CCollision::ProcessColModels(const CMatrix &matA, CColModel &colModelA, co
                     {
                         PORT_COLL_TESTS(PORT_COLL_TEST_SELECT, section.endIndex - section.startIndex + 1);
                         PORT_COLL_SPLIT_SCAN(section.endIndex - section.startIndex + 1);
+#ifdef GTASA_3DS_COLL_SELECT_CHECK
+                        nScanned += section.endIndex - section.startIndex + 1;
+#endif
                         for (j = section.startIndex; j <= section.endIndex; j++)
                         {
 #if defined(PLATFORM_3DS) && !defined(GTASA_3DS_COLL_CHECK)
@@ -3595,6 +3701,9 @@ int32 CCollision::ProcessColModels(const CMatrix &matA, CColModel &colModelA, co
             {
                 PORT_COLL_TESTS(PORT_COLL_TEST_SELECT, pColDataB->m_nNoOfTriangles);
                 PORT_COLL_SPLIT_SCAN(pColDataB->m_nNoOfTriangles);
+#ifdef GTASA_3DS_COLL_SELECT_CHECK
+                nScanned = pColDataB->m_nNoOfTriangles;
+#endif
                 for (i = 0; i < pColDataB->m_nNoOfTriangles; i++)
                 {
 #if defined(PLATFORM_3DS) && !defined(GTASA_3DS_COLL_CHECK)
@@ -3614,6 +3723,13 @@ int32 CCollision::ProcessColModels(const CMatrix &matA, CColModel &colModelA, co
                     }
                 }
             }
+#ifdef GTASA_3DS_COLL_SELECT_CHECK
+            bool bDiffer = nListed >= 0 && nListed != nNoOfTriangleIndicesB;
+            for (i = 0; i < nListed && !bDiffer; i++)
+                bDiffer = aListedB[i] != aTriangleIndicesB[i];
+            PortCollSelectCheckCount(nListed < 0 ? PORT_COLL_SELECT_SCAN : listUse, nScanned, nListVisited,
+                                     nNoOfTriangleIndicesB, bDiffer);
+#endif
         }
 
 #ifdef PLATFORM_3DS

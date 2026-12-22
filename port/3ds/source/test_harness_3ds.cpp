@@ -21,6 +21,9 @@
 #include "fs_objects_3ds.h"
 #include "frontend_3ds.h"
 #include "fx_fill_3ds.h"
+#ifdef GTASA_3DS_COLL_SELECT_CHECK
+#include "coll_select_3ds.h"
+#endif
 #ifdef GTASA_3DS_GARAGE_CHECK
 #include "garage_reach_3ds.h"
 #endif
@@ -4898,6 +4901,9 @@ void PortTestHarnessShutdown()
     TestLoadSaveVerify();
 #ifdef GTASA_3DS_GARAGE_CHECK
     PortGarageCheckWrite("exit");
+#endif
+#ifdef GTASA_3DS_COLL_SELECT_CHECK
+    PortCollSelectCheckWrite("exit");
 #endif
 }
 

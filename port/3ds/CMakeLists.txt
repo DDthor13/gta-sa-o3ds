@@ -22,6 +22,10 @@ option(GTASA_3DS_COLL_AB "Run the old collision code on odd frames and compare" 
 option(GTASA_3DS_UPDATE_PARTS "Time the update stages in finer parts in test builds" OFF)
 # Requires GTASA_3DS_COUNTERS and GTASA_3DS_TEST_HARNESS to be enabled.
 option(GTASA_3DS_GARAGE_CHECK "Run the full garage test that the reach test skips" OFF)
+# Not combined with GTASA_3DS_COLL_CHECK.
+option(GTASA_3DS_COLL_SELECT "Pick collision triangles from short lists kept per mover and model" OFF)
+# Requires GTASA_3DS_UPDATE_STAGES and GTASA_3DS_TEST_HARNESS to be enabled; includes GTASA_3DS_COLL_SELECT.
+option(GTASA_3DS_COLL_SELECT_CHECK "Compare the short list's triangles with the full scan's" OFF)
 # Requires GTASA_3DS_COUNTERS to be enabled.
 option(GTASA_3DS_RENDER_STAGES "Time the render part of the frame per stage in test builds" ON)
 # Requires GTASA_3DS_RENDER_STAGES to be enabled.
@@ -81,6 +85,9 @@ endif()
 if(GTASA_3DS_TEST_HARNESS)
   target_compile_definitions(gtasa_3ds_flags INTERFACE GTASA_3DS_TEST_HARNESS=1)
 endif()
+if((GTASA_3DS_COLL_SELECT OR GTASA_3DS_COLL_SELECT_CHECK) AND NOT GTASA_3DS_COLL_CHECK)
+  target_compile_definitions(gtasa_3ds_flags INTERFACE GTASA_3DS_COLL_SELECT=1)
+endif()
 if(GTASA_3DS_COUNTERS)
   target_compile_definitions(gtasa_3ds_flags INTERFACE GTASA_3DS_COUNTERS=1)
   if(GTASA_3DS_GARAGE_CHECK AND GTASA_3DS_TEST_HARNESS)
@@ -88,6 +95,9 @@ if(GTASA_3DS_COUNTERS)
   endif()
   if(GTASA_3DS_UPDATE_STAGES)
     target_compile_definitions(gtasa_3ds_flags INTERFACE GTASA_3DS_UPDATE_STAGES=1)
+    if(GTASA_3DS_COLL_SELECT_CHECK AND GTASA_3DS_TEST_HARNESS AND NOT GTASA_3DS_COLL_CHECK)
+      target_compile_definitions(gtasa_3ds_flags INTERFACE GTASA_3DS_COLL_SELECT_CHECK=1)
+    endif()
     if(GTASA_3DS_VIS_PARTS)
       target_compile_definitions(gtasa_3ds_flags INTERFACE GTASA_3DS_VIS_PARTS=1)
     endif()

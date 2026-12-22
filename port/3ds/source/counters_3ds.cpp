@@ -10,6 +10,9 @@
 #include <string.h>
 
 #include "audio_stats_3ds.h"
+#ifdef GTASA_3DS_COLL_SELECT_CHECK
+#include "coll_select_3ds.h"
+#endif
 #include "coll_split_3ds.h"
 #include "diagnostics_3ds.h"
 #include "diagnostics_screen_3ds.h"
@@ -2122,6 +2125,9 @@ void Snap(const char *label)
 #endif
 #ifdef GTASA_3DS_GARAGE_CHECK
         PortGarageCheckWrite(label);
+#endif
+#ifdef GTASA_3DS_COLL_SELECT_CHECK
+        PortCollSelectCheckWrite(label);
 #endif
     }
     // Reset fill and class snap windows on full-interval markers.

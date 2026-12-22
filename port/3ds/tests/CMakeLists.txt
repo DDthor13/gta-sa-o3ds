@@ -604,3 +604,9 @@ add_executable(garage_reach_3ds_test garage_reach_3ds.cpp)
 set_property(TARGET garage_reach_3ds_test PROPERTY CXX_STANDARD 98)
 target_include_directories(garage_reach_3ds_test PRIVATE ../include)
 add_test(NAME garage_reach_3ds COMMAND garage_reach_3ds_test)
+
+# Verify that the short triangle lists of moving spheres pick what the full scan picks
+add_executable(coll_select_3ds_test coll_select_3ds.cpp)
+set_property(TARGET coll_select_3ds_test PROPERTY CXX_STANDARD 98)
+target_include_directories(coll_select_3ds_test PRIVATE ../include)
+add_test(NAME coll_select_3ds COMMAND coll_select_3ds_test)
