@@ -110,7 +110,13 @@ Custom music plays through the in-game **User Track Player** radio station:
 
 ## Default controls
 
-Controls use a fixed PlayStation 2-style layout and are read-only in the Controls menu (`Vehicle Mouse Look` is unbound).
+The default layout follows the PlayStation 2 version (`Vehicle Mouse Look` is unbound). `Options → Controller Setup` reassigns it:
+
+- **Button Mapping** moves one function at a time to another button or `SELECT` chord. A button already in use exchanges places with the old one, so no function is left without a button.
+- **Stick Mapping** offers the default and the swapped stick layout, and assigns a whole stick axis with optional inversion to each movement and camera axis. Two axes exchange sources, so one game axis never uses two sticks. Sensitivity, deadzone, and response curve stay with the physical stick.
+- **View Controls** and in-game button prompts show the active bindings.
+
+One mapping applies on foot and in vehicles. Menus always use the default layout. `START`, `HOME`, and `SELECT + D-Pad Left / Right` cannot be reassigned. A function placed on `SELECT` acts as a short tap on release, because `SELECT` also starts the chords. The mapping is stored in `sa.ini` as `ControlMap`; a missing or invalid entry selects the default layout. The table lists the default layout.
 
 | New 3DS Input | Menus / System | On Foot | In Vehicle |
 | --- | --- | --- | --- |

@@ -12,6 +12,11 @@ set_property(TARGET input_3ds_test PROPERTY CXX_STANDARD 98)
 target_include_directories(input_3ds_test PRIVATE ../include)
 add_test(NAME input_3ds COMMAND input_3ds_test)
 
+add_executable(control_map_3ds_test control_map_3ds.cpp ../source/control_map_3ds.cpp ../source/input_3ds.cpp)
+set_property(TARGET control_map_3ds_test PROPERTY CXX_STANDARD 98)
+target_include_directories(control_map_3ds_test PRIVATE ../include)
+add_test(NAME control_map_3ds COMMAND control_map_3ds_test)
+
 add_executable(input_script_3ds_test input_script_3ds.cpp ../source/input_script_3ds.cpp ../source/fx_fill_3ds.cpp
   ../source/vfx_settings_3ds.cpp)
 set_property(TARGET input_script_3ds_test PROPERTY CXX_STANDARD 98)
@@ -64,6 +69,8 @@ add_test(NAME lookup_3ds COMMAND lookup_3ds_test)
 
 add_executable(persistence_test
   persistence.cpp
+  ../source/control_map_3ds.cpp
+  ../source/input_3ds.cpp
   ../source/persistence_3ds.cpp
   ../../linux/platform/settings.cpp
   ../../../src/Game/Core/UserSettings.cpp)

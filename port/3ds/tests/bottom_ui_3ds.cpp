@@ -1192,7 +1192,7 @@ void CheckMenuDescriptionsAndWrap()
     PortBottomDescribeMenuOption(PORT_MENU_ITEM_VFX_WORLD_REFLECTIONS, false, false, &desc);
     CHECK(strstr(desc.body, "vehicles") != NULL);
 
-    // Gallery photo option and Joypad Settings / Axis Inversions items have crisp cards.
+    // Gallery photo option and control settings and mapping items have crisp cards.
     PortBottomDescribeMenuOption(PORT_MENU_ITEM_DISPLAY_GALLERY, true, false, &desc);
     CHECK(desc.hasContent && desc.badges == PORT_MENU_BADGE_NONE);
     CHECK(strcmp(desc.optionTitle, "STORE GALLERY PHOTOS") == 0);
@@ -1205,7 +1205,6 @@ void CheckMenuDescriptionsAndWrap()
         PORT_MENU_ITEM_CTRL_STICK_CURVE,
         PORT_MENU_ITEM_CTRL_GYRO_AIM,
         PORT_MENU_ITEM_CTRL_GYRO_SENS,
-        PORT_MENU_ITEM_CTRL_AXIS_INVERT,
     };
     for (int i = 0; i < (int)(sizeof(joypadItems) / sizeof(joypadItems[0])); i++) {
         PortBottomDescribeMenuOption(joypadItems[i], false, false, &desc);
@@ -1213,8 +1212,23 @@ void CheckMenuDescriptionsAndWrap()
         CHECK(strcmp(desc.screenTitle, "JOYPAD SETTINGS") == 0);
         CHECK(desc.optionTitle[0] != '\0' && desc.body[0] != '\0');
     }
-    PortBottomDescribeMenuOption(PORT_MENU_ITEM_CTRL_JOY_INVERT, false, false, &desc);
-    CHECK(desc.hasContent && strcmp(desc.screenTitle, "AXIS INVERSIONS") == 0);
+    const PortBottomMenuItemId stickItems[] = {
+        PORT_MENU_ITEM_CTRL_STICK_PRESET,
+        PORT_MENU_ITEM_CTRL_STICK_AXIS,
+        PORT_MENU_ITEM_CTRL_STICK_INVERT,
+        PORT_MENU_ITEM_CTRL_STICK_DEFAULTS,
+    };
+    for (int i = 0; i < (int)(sizeof(stickItems) / sizeof(stickItems[0])); i++) {
+        PortBottomDescribeMenuOption(stickItems[i], false, false, &desc);
+        CHECK(desc.hasContent && strcmp(desc.screenTitle, "STICK MAPPING") == 0);
+        CHECK(desc.optionTitle[0] != '\0' && desc.body[0] != '\0');
+    }
+    PortBottomDescribeMenuOption(PORT_MENU_ITEM_CTRL_BUTTON_ROW, false, false, &desc);
+    CHECK(desc.hasContent && strcmp(desc.screenTitle, "BUTTON MAPPING") == 0);
+    PortBottomDescribeMenuOption(PORT_MENU_ITEM_CTRL_BUTTON_MAP, false, false, &desc);
+    CHECK(desc.hasContent && strcmp(desc.screenTitle, "CONTROLLER SETUP") == 0);
+    PortBottomDescribeMenuOption(PORT_MENU_ITEM_CTRL_STICK_MAP, false, false, &desc);
+    CHECK(desc.hasContent && strcmp(desc.screenTitle, "CONTROLLER SETUP") == 0);
 
     // Updater options omit custom-branding warning on stock builds and show it on custom builds.
     const PortBottomMenuItemId updaterItems[] = {

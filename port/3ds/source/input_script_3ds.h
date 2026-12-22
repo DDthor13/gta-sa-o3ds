@@ -152,6 +152,8 @@ enum Port3dsScriptCommand
     PORT3DS_SCRIPT_SHOT,
     // touch X Y / touch -: hold or move the bottom-screen touch, or release it.
     PORT3DS_SCRIPT_TOUCH,
+    // remap 0|1: drive the game through the default or the stored control map.
+    PORT3DS_SCRIPT_REMAP,
 };
 
 // Subcommands accepted by the firetest script command.

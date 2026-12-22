@@ -75,7 +75,8 @@ enum
 #ifdef PLATFORM_3DS
     SCR_UPDATE,
     SCR_3DS_EFFECTS,
-    SCR_3DS_AXIS_INVERT,
+    SCR_3DS_STICK_MAP,
+    SCR_3DS_BUTTON_MAP,
     SCR_3DS_CHEATS,
 #endif
     NUM_MENU_SCREENS,  // real name unknown: the tables' size
@@ -205,6 +206,18 @@ enum
     MENUOPT_STICK_CURVE,
     MENUOPT_GYRO_AIM,
     MENUOPT_SLIDER_GYRO_SENS,
+    MENUOPT_3DS_BUTTON_MAP,
+    MENUOPT_3DS_STICK_PRESET,
+    // One source row and one inversion row per game axis, in Port3dsGameAxis order.
+    MENUOPT_3DS_AXIS_MOVE_X,
+    MENUOPT_3DS_AXIS_MOVE_Y,
+    MENUOPT_3DS_AXIS_CAMERA_X,
+    MENUOPT_3DS_AXIS_CAMERA_Y,
+    MENUOPT_3DS_INVERT_MOVE_X,
+    MENUOPT_3DS_INVERT_MOVE_Y,
+    MENUOPT_3DS_INVERT_CAMERA_X,
+    MENUOPT_3DS_INVERT_CAMERA_Y,
+    MENUOPT_3DS_STICK_DEFAULTS,
 #endif
     MENUOPT_ONOFF_VSYNC,  // Display Setup's Vertical Sync row (Frontend_PC.cpp's GetVerticalSync), not PC's
     MENUOPT_ONOFF_DISCORD,  // Display Setup > Advanced's Discord Presence row (discord_presence.cpp), not PC's

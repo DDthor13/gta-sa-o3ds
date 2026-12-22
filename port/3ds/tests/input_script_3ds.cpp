@@ -1003,6 +1003,12 @@ static void CheckBottomScreenAndTopHud()
     }
     CHECK(script.steps[16].command == PORT3DS_SCRIPT_TOP_HUD && script.steps[16].args[0] == 2);
 
+    CHECK(Port3dsParseInputScript("0 remap 1\n10 REMAP 0\n", &script) == 0);
+    CHECK(script.steps[0].command == PORT3DS_SCRIPT_REMAP && script.steps[0].args[0] == 1);
+    CHECK(script.steps[1].command == PORT3DS_SCRIPT_REMAP && script.steps[1].args[0] == 0);
+    CHECK(Port3dsParseInputScript("0 remap\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 remap 2\n", &script) == 1);
+
     CHECK(Port3dsParseInputScript("0 bottom\n", &script) == 1);
     CHECK(Port3dsParseInputScript("0 bottom 4\n", &script) == 1);
     CHECK(Port3dsParseInputScript("0 bottom -1\n", &script) == 1);

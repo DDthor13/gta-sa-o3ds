@@ -1,5 +1,7 @@
 #include "input_3ds.h"
 
+#include "control_map_3ds.h"
+
 #include <math.h>
 #include <string.h>
 
@@ -58,7 +60,8 @@ const unsigned SELECT_CHORD_PARTNERS = PORT3DS_BUTTON_L | PORT3DS_BUTTON_R | POR
                                        PORT3DS_BUTTON_DPAD_DOWN | PORT3DS_BUTTON_DPAD_RIGHT |
                                        PORT3DS_BUTTON_DPAD_LEFT;
 
-int g_cstickCameraSensPct = PORT_3DS_CSTICK_SENS_DEFAULT;
+int g_cameraSensPctX = PORT_3DS_CSTICK_SENS_DEFAULT;
+int g_cameraSensPctY = PORT_3DS_CSTICK_SENS_DEFAULT;
 
 void MapStickAxes(int16_t rawX, int16_t rawY, const Port3dsStickConfig &cfg, bool isCirclePad,
                   bool preserveFullAuthority, int32_t *outX, int32_t *outY)
@@ -137,24 +140,25 @@ int16_t Port3dsScaleLookAxis(int16_t stick, int16_t maxOutput)
     return (int16_t)rounded;
 }
 
-void Port3dsSetCStickCameraSensitivity(int pct)
+void Port3dsSetCameraSensitivity(int horizontalPct, int verticalPct)
 {
-    g_cstickCameraSensPct = Port3dsClampCStickSensitivity(pct);
+    g_cameraSensPctX = Port3dsClampCStickSensitivity(horizontalPct);
+    g_cameraSensPctY = Port3dsClampCStickSensitivity(verticalPct);
 }
 
-int Port3dsGetCStickCameraSensitivity()
-{
-    return g_cstickCameraSensPct;
-}
-
-float Port3dsCStickCameraScaleForPercent(int pct)
+float Port3dsCameraScaleForPercent(int pct)
 {
     return (float)Port3dsClampCStickSensitivity(pct) / 100.0f;
 }
 
-float Port3dsCStickCameraScale()
+float Port3dsCameraScaleX()
 {
-    return Port3dsCStickCameraScaleForPercent(g_cstickCameraSensPct);
+    return Port3dsCameraScaleForPercent(g_cameraSensPctX);
+}
+
+float Port3dsCameraScaleY()
+{
+    return Port3dsCameraScaleForPercent(g_cameraSensPctY);
 }
 
 float Port3dsScaleCameraSpeedCap(float baseCap, float scale)
@@ -283,6 +287,26 @@ void Port3dsMapInput(const Port3dsInputState &input, Port3dsMappedState *output,
             output->buttons[14] = 0;
         if (chord->suppressedPartners & PORT3DS_BUTTON_DPAD_LEFT)
             output->buttons[15] = 0;
+    }
+}
+
+void Port3dsRouteSticks(const Port3dsInputState &input, const Port3dsControlMap &map,
+                        const Port3dsStickConfig &circlePad, const Port3dsStickConfig &cstick,
+                        Port3dsMappedState *output)
+{
+    int *const targets[PORT3DS_AXES] = {&output->leftX, &output->leftY, &output->rightX, &output->rightY};
+    for (int axis = 0; axis < PORT3DS_AXES; axis++) {
+        const int source = map.axes[axis];
+        const bool fromCStick = source >= PORT3DS_SOURCE_CSTICK_X;
+        const bool vertical = source == PORT3DS_SOURCE_CIRCLE_Y || source == PORT3DS_SOURCE_CSTICK_Y;
+        Port3dsStickConfig cfg = fromCStick ? cstick : circlePad;
+        if (axis >= PORT3DS_AXIS_CAMERA_X)
+            cfg.sensitivityPct = PORT_3DS_CPAD_SENS_DEFAULT;
+        const int16_t rawX = (int16_t)ClampInt(fromCStick ? input.cStickX : input.circleX, -STICK_MAX, STICK_MAX);
+        const int16_t rawY = (int16_t)ClampInt(fromCStick ? input.cStickY : input.circleY, -STICK_MAX, STICK_MAX);
+        int32_t value = 0;
+        Port3dsMapStick(rawX, rawY, cfg, vertical ? NULL : &value, vertical ? &value : NULL);
+        *targets[axis] = (int)(map.inverted[axis] ? -value : value);
     }
 }
 

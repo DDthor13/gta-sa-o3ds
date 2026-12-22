@@ -23,6 +23,8 @@ void PortTestHarnessTickPlaying();
 void PortTestHarnessApplyInput(Port3dsInputState *input, bool *outSkipPress);
 // Replace touch keys with scripted touch; returns false when no script controls touch.
 bool PortTestHarnessApplyTouch(int *x, int *y, unsigned touchKey, uint32_t *down, uint32_t *held, uint32_t *up);
+// True while an input script drives the pad without the stored control map.
+bool PortTestHarnessDefaultLayout();
 int PortTestHarnessBottomScreenMode(int persisted);
 int PortTestHarnessTopHudMode(int persisted);
 bool PortTestHarnessNewGameActive();
@@ -47,6 +49,10 @@ static inline void PortTestHarnessApplyInput(Port3dsInputState *, bool *outSkipP
         *outSkipPress = false;
 }
 static inline bool PortTestHarnessApplyTouch(int *, int *, unsigned, uint32_t *, uint32_t *, uint32_t *)
+{
+    return false;
+}
+static inline bool PortTestHarnessDefaultLayout()
 {
     return false;
 }
