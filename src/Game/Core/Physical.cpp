@@ -44,10 +44,36 @@
 #include "General.h"
 #include "ModelIds.h"
 #ifdef PLATFORM_3DS
+#include "coll_split_3ds.h"
 #include "update_stage_3ds.h"
 
 // Incremented when an entity becomes unsafe or enters or leaves the moving list.
 uint32 gPortCollisionUnsafeEpoch = 0;
+
+#if defined(GTASA_3DS_COUNTERS) && defined(GTASA_3DS_UPDATE_STAGES)
+static int CollisionMover(CEntity *pEntity)
+{
+    switch (pEntity->GetType())
+    {
+    case ENTITY_TYPE_PED:
+        return PORT_COLL_MOVER_PED;
+    case ENTITY_TYPE_VEHICLE:
+        return PORT_COLL_MOVER_VEHICLE;
+    default:
+        return PORT_COLL_MOVER_OBJECT;
+    }
+}
+
+static int CollisionPairKind(CEntity *pMover, CEntity *pOther)
+{
+    static const uint8 aKinds[PORT_COLL_MOVERS][PORT_COLL_MOVERS + 1] = {
+        {PORT_COLL_PAIR_PED_PED, PORT_COLL_PAIR_VEH_PED, PORT_COLL_PAIR_PED_OBJ, PORT_COLL_PAIR_PED_MAP},
+        {PORT_COLL_PAIR_VEH_PED, PORT_COLL_PAIR_VEH_VEH, PORT_COLL_PAIR_VEH_OBJ, PORT_COLL_PAIR_VEH_MAP},
+        {PORT_COLL_PAIR_PED_OBJ, PORT_COLL_PAIR_VEH_OBJ, PORT_COLL_PAIR_OBJ_OBJ, PORT_COLL_PAIR_OBJ_MAP}};
+    bool bMap = pOther->GetIsTypeBuilding() || pOther->GetType() == ENTITY_TYPE_DUMMY;
+    return aKinds[CollisionMover(pMover)][bMap ? PORT_COLL_MOVERS : CollisionMover(pOther)];
+}
+#endif
 
 #ifdef GTASA_3DS_COLL_PARTS
 // Caller stage of an entity's ProcessCollision
@@ -68,6 +94,12 @@ static int CollisionCaller(CEntity *pEntity)
 #define PORT_COLL_CALL(caller)
 #define PORT_COLL_SCOPE(stage)
 #define PORT_COLL_TALLY(tally)
+#define PORT_COLL_SPLIT_MOVER(mover)
+#define PORT_COLL_SPLIT_WALK(simple)
+#define PORT_COLL_SPLIT_RESPONSE()
+#define PORT_COLL_SPLIT_RELINK()
+#define PORT_COLL_SPLIT_NODE(moving)
+#define PORT_COLL_SPLIT_PAIR(kind, hits, statement) statement
 #endif
 
 float HIGHSPEED_ELASTICITY_MULT_COPCAR = 2.0f;
@@ -237,6 +269,7 @@ void CPhysical::Remove()
 void CPhysical::RemoveAndAdd()
 {
     PORT_COLL_SCOPE(PORT_UPDATE_COLL_RELINK);
+    PORT_COLL_SPLIT_RELINK();
     if (m_nFlags.bIsBIGBuilding)
     {
         CEntity::Remove();
@@ -658,6 +691,7 @@ bool CPhysical::GetHasCollidedWithAnyObject()
 bool CPhysical::ApplyCollision(CEntity *pEntity, CColPoint &colPoint, float &fImpulseMagnitude)
 {
     PORT_COLL_SCOPE(PORT_UPDATE_COLL_RESPONSE);
+    PORT_COLL_SPLIT_RESPONSE();
     // The three named constants come first, as the original numbers three more locals ahead of the ped branch (fmb,
     // 2026-11-24; was FAKEMATCH #1153's three unused locals): with fewer, its dot product loads m_vecMoveSpeed.x and
     // multiplies by the normal's x, where the original loads the normal first. A vehicle hit on a steep slope (a normal
@@ -718,6 +752,7 @@ bool CPhysical::ApplyCollision(CEntity *pEntity, CColPoint &colPoint, float &fIm
 bool CPhysical::ApplySoftCollision(CEntity *pEntity, CColPoint &colPoint, float &fImpulseMagnitude)
 {
     PORT_COLL_SCOPE(PORT_UPDATE_COLL_RESPONSE);
+    PORT_COLL_SPLIT_RESPONSE();
     if (m_nPhysicalFlags.bPedPhysics)
         ApplyCollision(pEntity, colPoint, fImpulseMagnitude);
 
@@ -1247,6 +1282,7 @@ bool CPhysical::ApplyCollisionAlt(CEntity *pEntity, CColPoint &colPoint, float &
                                   CVector &vecTurnInc)
 {
     PORT_COLL_SCOPE(PORT_UPDATE_COLL_RESPONSE);
+    PORT_COLL_SPLIT_RESPONSE();
     if (m_pAttachToEntity && m_pAttachToEntity->GetIsPhysical() && m_pAttachToEntity->GetType() != ENTITY_TYPE_PED)
     {
         float fTempImpulseMagnitude = 0.0f;
@@ -1410,6 +1446,7 @@ bool CPhysical::ApplyCollisionAlt(CEntity *pEntity, CColPoint &colPoint, float &
 bool CPhysical::ApplyFriction(float fAdhesiveLimit, CColPoint &colPoint)
 {
     PORT_COLL_SCOPE(PORT_UPDATE_COLL_RESPONSE);
+    PORT_COLL_SPLIT_RESPONSE();
     if (m_nPhysicalFlags.bInfiniteMass)
         return false;
 
@@ -1545,6 +1582,7 @@ bool CPhysical::ApplyFriction(float fAdhesiveLimit, CColPoint &colPoint)
 bool CPhysical::ApplyFriction(CPhysical *pPhysical, float fAdhesiveLimit, CColPoint &colPoint)
 {
     PORT_COLL_SCOPE(PORT_UPDATE_COLL_RESPONSE);
+    PORT_COLL_SPLIT_RESPONSE();
     if (m_nPhysicalFlags.bPedPhysics && pPhysical->m_nPhysicalFlags.bPedPhysics)
     {
         float fSpeedAlongNormalA = DotProduct(m_vecMoveSpeed, colPoint.GetNormal());
@@ -1846,7 +1884,9 @@ bool CPhysical::ProcessShiftSectorList(Int32 x, Int32 y)
                 if (!bSwitchOffCol && !bSkipTest)
                 {
                     pEntity->SetScanCode(CWorld::GetCurrentScanCode());
-                    int32 nNoOfCollisions = ProcessEntityCollision(pEntity, aColPoints);
+                    int32 nNoOfCollisions;
+                    PORT_COLL_SPLIT_PAIR(CollisionPairKind(this, pEntity), nNoOfCollisions,
+                                         nNoOfCollisions = ProcessEntityCollision(pEntity, aColPoints));
 
                     if (nNoOfCollisions > 0)
                     {
@@ -2465,6 +2505,7 @@ bool CPhysical::ApplyCollision(CPhysical *pPhysical, CColPoint &colPoint, float 
                                float &fImpulseMagnitudeB)
 {
     PORT_COLL_SCOPE(PORT_UPDATE_COLL_RESPONSE);
+    PORT_COLL_SPLIT_RESPONSE();
     CVector vecOffsetA;
     CVector vecOffsetB;
     CVector vecSpeedA;
@@ -3066,6 +3107,7 @@ bool CPhysical::ApplySoftCollision(CPhysical *pPhysical, CColPoint &colPoint, fl
                                    float &fImpulseMagnitudeB)
 {
     PORT_COLL_SCOPE(PORT_UPDATE_COLL_RESPONSE);
+    PORT_COLL_SPLIT_RESPONSE();
     CVector vecOffsetA;
     CVector vecOffsetB;
     CVector vecSpeedA;
@@ -3801,6 +3843,7 @@ bool CPhysical::ProcessCollisionSectorList(Int32 x, Int32 y)
             CEntity *pEntity = (CEntity *)pNode->GetPtr();
             pNode = pNode->GetNextPtr();
             PORT_COLL_TALLY(PORT_COLL_TALLY_NODES);
+            PORT_COLL_SPLIT_NODE(count != 3);
             bIsTouching = true;
 
 #ifdef PLATFORM_3DS
@@ -3961,7 +4004,8 @@ bool CPhysical::ProcessCollisionSectorList(Int32 x, Int32 y)
                     pEntity->SetScanCode(CWorld::GetCurrentScanCode());
                     if (!bSkipTest)
                     {
-                        nNoOfCollisions = ProcessEntityCollision(pEntity, aColPoints);
+                        PORT_COLL_SPLIT_PAIR(CollisionPairKind(this, pEntity), nNoOfCollisions,
+                                             nNoOfCollisions = ProcessEntityCollision(pEntity, aColPoints));
                         if (m_nPhysicalFlags.bForceHitReturnFalse && !bSwitchOffCol && nNoOfCollisions > 0)
                             return true;
                         else if (nNoOfCollisions == 0 && m_pNOCollisionVehicle == pEntity &&
@@ -3974,7 +4018,8 @@ bool CPhysical::ProcessCollisionSectorList(Int32 x, Int32 y)
                 {
                     pEntity->SetScanCode(CWorld::GetCurrentScanCode());
 
-                    nNoOfCollisions = ProcessEntityCollision(pEntity, aColPoints);
+                    PORT_COLL_SPLIT_PAIR(CollisionPairKind(this, pEntity), nNoOfCollisions,
+                                         nNoOfCollisions = ProcessEntityCollision(pEntity, aColPoints));
 
                     if (nNoOfCollisions > 0)
                     {
@@ -4127,7 +4172,8 @@ bool CPhysical::ProcessCollisionSectorList(Int32 x, Int32 y)
                 {
                     pEntity->SetScanCode(CWorld::GetCurrentScanCode());
 
-                    nNoOfCollisions = ProcessEntityCollision(pEntity, aColPoints);
+                    PORT_COLL_SPLIT_PAIR(CollisionPairKind(this, pEntity), nNoOfCollisions,
+                                         nNoOfCollisions = ProcessEntityCollision(pEntity, aColPoints));
 
                     CPhysical *pPhysical = (CPhysical *)pEntity;
 
@@ -4580,7 +4626,8 @@ bool CPhysical::ProcessCollisionSectorList_SimpleCar(CRepeatSector *pSectorList)
             {
                 pEntity->SetScanCode(CWorld::GetCurrentScanCode());
 
-                nNoOfCollisions = ProcessEntityCollision(pEntity, aColPoints);
+                PORT_COLL_SPLIT_PAIR(CollisionPairKind(this, pEntity), nNoOfCollisions,
+                                     nNoOfCollisions = ProcessEntityCollision(pEntity, aColPoints));
 
                 CPhysical *pPhysical = (CPhysical *)pEntity;
 
@@ -4798,6 +4845,7 @@ bool CPhysical::CheckCollision()
 {
     PORT_COLL_CALL(PORT_UPDATE_COLL_TEST);
     PORT_COLL_SCOPE(PORT_UPDATE_COLL_WALK);
+    PORT_COLL_SPLIT_WALK(false);
     SetCollisionProcessed(false);
 
     if (GetIsTypePed() && !m_pAttachToEntity && !m_nPhysicalFlags.bSkipLineCol &&
@@ -4884,6 +4932,7 @@ bool CPhysical::CheckCollision()
 bool CPhysical::CheckCollision_SimpleCar()
 {
     PORT_COLL_SCOPE(PORT_UPDATE_COLL_WALK);
+    PORT_COLL_SPLIT_WALK(true);
     SetCollisionProcessed(false);
     CWorld::AdvanceCurrentScanCode();
 
@@ -4899,6 +4948,7 @@ bool CPhysical::CheckCollision_SimpleCar()
 
 void CPhysical::ProcessShift()
 {
+    PORT_COLL_SPLIT_MOVER(CollisionMover(this));
     CRect rect = GetBoundRect();
     m_fTrueDistanceTravelled = 0.0f;
     int32 nLeft, nBottom, nRight, nTop;
@@ -5062,6 +5112,7 @@ bool CPhysical::TestCollision(bool bApplySpeed)
 void CPhysical::ProcessCollision()
 {
     PORT_COLL_CALL(CollisionCaller(this));
+    PORT_COLL_SPLIT_MOVER(CollisionMover(this));
     m_fTrueDistanceTravelled = 0.0f;
     m_nPhysicalFlags.bHalfSpeedCollision = false;
     m_nPhysicalFlags.bSkipLineCol = false;

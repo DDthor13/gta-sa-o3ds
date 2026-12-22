@@ -36,8 +36,8 @@
 #define PORT_UPDATE_ADD(count, amount) do {} while (0)
 #define PORT_UPDATE_PART(stage, statement) statement
 #define PORT_UPDATE_PART_SCOPE(stage)
-#define PORT_UPDATE_PART_BEGIN(name, stage)
-#define PORT_UPDATE_PART_END(name)
+#define PORT_UPDATE_BEGIN(name, stage)
+#define PORT_UPDATE_END(name)
 #define PORT_UPDATE_PART_ADD(count, amount)
 #endif
 #include "../Control/entryexits.h"
@@ -578,17 +578,18 @@ void CGame::Process()
     uint32 millisecondTimer;
     PORT_UPDATE_PART_SCOPE(PORT_UPDATE_GAME_MISC);
 
-    CPad::UpdatePads();
+    PORT_UPDATE(PORT_UPDATE_OTHER_INPUT, CPad::UpdatePads());
 
     g_LoadMonitor.BeginFrame();
 
     millisecondTimer = CTimer::GetCurrentTimeInMilleseconds();
 #ifdef PLATFORM_3DS
-    CRadar::PortUpdateRadarTileStreaming();
+    PORT_UPDATE(PORT_UPDATE_OTHER_RADAR, CRadar::PortUpdateRadarTileStreaming());
 #endif
     PORT_UPDATE(PORT_UPDATE_STREAM, CStreaming::Update());
     millisecondTimer = CTimer::GetCurrentTimeInMilleseconds() - millisecondTimer;
 
+    PORT_UPDATE_BEGIN(menu, PORT_UPDATE_OTHER_MENU);
     CCutsceneMgr::Update();
 
 #ifdef PLATFORM_3DS
@@ -601,17 +602,19 @@ void CGame::Process()
     if (!CCutsceneMgr::IsCutsceneProcessing() && !CTimer::m_CodePause)
         FrontEndMenuManager.Process();
 #endif
+    PORT_UPDATE_END(menu);
 
-    PORT_UPDATE_PART_BEGIN(zones, PORT_UPDATE_ZONES);
+    PORT_UPDATE_BEGIN(zones, PORT_UPDATE_ZONES);
     CTheZones::Update();
     CCover::Update();
     CAudioZones::Update(false, TheCamera.GetPosition());
 
     CWindModifiers::Update();
-    PORT_UPDATE_PART_END(zones);
+    PORT_UPDATE_END(zones);
 
     if (TIMER_NOT_PAUSED)
     {
+        PORT_UPDATE_BEGIN(weather, PORT_UPDATE_OTHER_WEATHER);
         CSprite2d::SetRecipNearClip();
         CSprite2d::InitPerFrame();
         CFont::InitPerFrame();
@@ -621,10 +624,11 @@ void CGame::Process()
         CClock::Update();
 
         CWeather::Update();
+        PORT_UPDATE_END(weather);
 
         PORT_UPDATE(PORT_UPDATE_SCRIPT, CTheScripts::Process());
 #if defined(PLATFORM_3DS) && defined(GTASA_3DS_TEST_HARNESS)
-        PortTestTrafficUpdate();
+        PORT_UPDATE(PORT_UPDATE_OTHER_HARNESS, PortTestTrafficUpdate());
 #endif
         PORT_UPDATE_ADD(PORT_UPDATE_COUNT_SCRIPTS, CTheScripts::ScriptsUpdated);
         PORT_UPDATE_ADD(PORT_UPDATE_COUNT_SCRIPT_COMMANDS, CTheScripts::CommandsExecuted);
@@ -636,15 +640,19 @@ void CGame::Process()
         PORT_UPDATE(PORT_UPDATE_CARS, CTrain::UpdateTrains());
 
         PORT_UPDATE(PORT_UPDATE_CARS, CHeli::UpdateHelis());
+        PORT_UPDATE_BEGIN(darkel, PORT_UPDATE_OTHER_WANTED);
         CDarkel::Update();
+        PORT_UPDATE_END(darkel);
 
         PORT_UPDATE(PORT_UPDATE_EFFECTS, CSkidmarks::Update());
 
         PORT_UPDATE(PORT_UPDATE_EFFECTS, CGlass::Update());
+        PORT_UPDATE_BEGIN(wanted, PORT_UPDATE_OTHER_WANTED);
         CWanted::UpdateEachFrame();
         CCreepingFire::Update();
 
         CSetPieces::Update();
+        PORT_UPDATE_END(wanted);
 
         PORT_UPDATE(PORT_UPDATE_EFFECTS, gFireManager.Update());
 
@@ -659,7 +667,7 @@ void CGame::Process()
             PORT_UPDATE(PORT_UPDATE_POPULATION, CPopulation::Update(false));
         }
 
-        CWeapon::UpdateWeapons();
+        PORT_UPDATE(PORT_UPDATE_OTHER_WEAPONS, CWeapon::UpdateWeapons());
 
 #if defined(PLATFORM_3DS) && defined(GTASA_3DS_TEST_HARNESS)
         if (!CCutsceneMgr::IsCutsceneRunning() && !PortTestTrafficOff())
@@ -669,16 +677,18 @@ void CGame::Process()
             PORT_UPDATE(PORT_UPDATE_CARS, CTheCarGenerators::Process());
 
         if (CReplay::Mode != REPLAY_MODE_PLAYBACK)
-            CCranes::UpdateCranes();
+            PORT_UPDATE(PORT_UPDATE_OTHER_THINGS, CCranes::UpdateCranes());
 
         PORT_UPDATE(PORT_UPDATE_EFFECTS, CClouds::Update());
 
+        PORT_UPDATE_BEGIN(things, PORT_UPDATE_OTHER_THINGS);
         CMovingThings::Update();
         CWaterCannons::Update();
 
         CUserDisplay::Process();
+        PORT_UPDATE_END(things);
 
-        PORT_UPDATE_PART(PORT_UPDATE_REPLAY, CReplay::Update());
+        PORT_UPDATE(PORT_UPDATE_REPLAY, CReplay::Update());
 
         PORT_UPDATE(PORT_UPDATE_WORLD, CWorld::Process());
 
@@ -689,36 +699,39 @@ void CGame::Process()
 
         if (!CTimer::bSkipProcessThisFrame)
         {
-            PORT_UPDATE_PART_BEGIN(pickups, PORT_UPDATE_PICKUPS);
+            PORT_UPDATE_BEGIN(pickups, PORT_UPDATE_PICKUPS);
             CPickups::Update();
             PORT_UPDATE(PORT_UPDATE_CARS, CCarCtrl::PruneVehiclesOfInterest());
 
-            CGarages::Update();
+            PORT_UPDATE(PORT_UPDATE_OTHER_GARAGES, CGarages::Update());
             CEntryExitManager::Update();
             CStuntJumpManager::Update();
             CBirds::Update();
 
             PORT_UPDATE(PORT_UPDATE_EFFECTS, CSpecialFX::Update());
             CRopes::Update();
-            PORT_UPDATE_PART_END(pickups);
+            PORT_UPDATE_END(pickups);
         }
 
+        PORT_UPDATE_BEGIN(timecycle, PORT_UPDATE_OTHER_TIMECYCLE);
         CPostEffects::Update();
 
         CTimeCycle::Update();
         CPopCycle::Update();
+        PORT_UPDATE_END(timecycle);
 
         if (g_InterestingEvents.IsActive())
-            g_InterestingEvents.ScanForNearbyEntities();
+            PORT_UPDATE(PORT_UPDATE_OTHER_INTEREST, g_InterestingEvents.ScanForNearbyEntities());
 
 #if defined(PLATFORM_3DS) && defined(GTASA_3DS_TEST_HARNESS)
-        PortTestCameraUpdate();
+        PORT_UPDATE(PORT_UPDATE_OTHER_HARNESS, PortTestCameraUpdate());
 #endif
         if (replayNotInProgress())
             PORT_UPDATE(PORT_UPDATE_CAMERA, TheCamera.Process());
         else
             TheCamera.ProcessFade();
 
+        PORT_UPDATE_BEGIN(logic, PORT_UPDATE_OTHER_LOGIC);
         CCullZones::Update();
 
         if (CReplay::Mode != REPLAY_MODE_PLAYBACK)
@@ -733,6 +746,7 @@ void CGame::Process()
         CBridge::Update();
 
         CCoronas::DoSunAndMoon();
+        PORT_UPDATE_END(logic);
         PORT_UPDATE(PORT_UPDATE_EFFECTS, CCoronas::Update());
 
         PORT_UPDATE(PORT_UPDATE_SHADOWS,
@@ -756,14 +770,14 @@ void CGame::Process()
             if (millisecondTimer < GAME_STREAMING_BUSY_TIME)
                 PORT_UPDATE(PORT_UPDATE_CARS, CCarCtrl::GenerateRandomCars());
 
-            CRoadBlocks::GenerateRoadBlocks();
+            PORT_UPDATE(PORT_UPDATE_OTHER_ROADBLOCKS, CRoadBlocks::GenerateRoadBlocks());
             PORT_UPDATE(PORT_UPDATE_CARS, CCarCtrl::RemoveDistantCars());
             PORT_UPDATE(PORT_UPDATE_CARS, CCarCtrl::RemoveCarsIfThePoolGetsFull());
         }
 
         PORT_UPDATE(PORT_UPDATE_PARTICLES, g_fx.Update(TheCamera.m_pRwCamera, CTimer::GetTimeStepInSeconds()));
 
-        PORT_UPDATE_PART_BEGIN(managers, PORT_UPDATE_OBJECT_MANAGERS);
+        PORT_UPDATE_BEGIN(managers, PORT_UPDATE_OBJECT_MANAGERS);
         g_breakMan.Update(CTimer::ms_fTimeStep);
 
         g_interiorMan.Update();
@@ -771,9 +785,9 @@ void CGame::Process()
         g_procObjMan.Update();
 
         g_waterCreatureMan.Update(CTimer::GetTimeStepInSeconds());
-        PORT_UPDATE_PART_END(managers);
+        PORT_UPDATE_END(managers);
 #ifdef PLATFORM_3DS
-        PortThrownPedsUpdate();
+        PORT_UPDATE(PORT_UPDATE_OTHER_CHECKS, PortThrownPedsUpdate());
 #endif
     }
 

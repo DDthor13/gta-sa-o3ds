@@ -10,6 +10,7 @@
 #include <string.h>
 
 #include "audio_stats_3ds.h"
+#include "coll_split_3ds.h"
 #include "diagnostics_3ds.h"
 #include "diagnostics_screen_3ds.h"
 #include "frame_tail_3ds.h"
@@ -200,6 +201,8 @@ struct Totals {
     // Sub-stage visits inside visibility decisions and nested timed entries.
     unsigned visVisits[PORT_UPDATE_STAGES];
     unsigned visNested[PORT_UPDATE_STAGES];
+    // The collision passes by pass, part, mover and pair
+    PortCollSplitTotals split;
 #ifdef GTASA_3DS_COLL_PARTS
     // Total calls, timed calls, inclusive ticks, and switches per collision caller.
     unsigned collCalls[COLL_CALLERS];
@@ -680,6 +683,9 @@ void Add(Totals &into, const Totals &from)
         into.collTaken[i] += from.collTaken[i];
 #endif
     }
+#ifdef GTASA_3DS_UPDATE_STAGES
+    PortCollSplitAdd(&into.split, &from.split);
+#endif
 #ifdef GTASA_3DS_COLL_PARTS
     for (int c = 0; c < COLL_CALLERS; c++) {
         into.collCalls[c] += from.collCalls[c];
@@ -1351,7 +1357,13 @@ const int EXTRA_PARENT[] = {PORT_UPDATE_SOUND_PARAMETERS, PORT_UPDATE_SOUND_PARA
                             PORT_UPDATE_SOUND_HW_SERVICE,
                             // Shadow sub-stages map onto the real-time shadow stage.
                             PORT_UPDATE_SHADOW_REAL, PORT_UPDATE_SHADOW_REAL, PORT_UPDATE_SHADOW_REAL,
-                            PORT_UPDATE_SHADOW_REAL, PORT_UPDATE_SHADOW_REAL};
+                            PORT_UPDATE_SHADOW_REAL, PORT_UPDATE_SHADOW_REAL,
+                            // Parts of the other time map onto it.
+                            PORT_UPDATE_OTHER, PORT_UPDATE_OTHER, PORT_UPDATE_OTHER, PORT_UPDATE_OTHER,
+                            PORT_UPDATE_OTHER, PORT_UPDATE_OTHER, PORT_UPDATE_OTHER, PORT_UPDATE_OTHER,
+                            PORT_UPDATE_OTHER, PORT_UPDATE_OTHER, PORT_UPDATE_OTHER, PORT_UPDATE_OTHER,
+                            PORT_UPDATE_OTHER, PORT_UPDATE_OTHER, PORT_UPDATE_OTHER, PORT_UPDATE_OTHER,
+                            PORT_UPDATE_OTHER, PORT_UPDATE_OTHER};
 typedef char ExtraParentsFit[sizeof(EXTRA_PARENT) / sizeof(EXTRA_PARENT[0]) ==
                                      PORT_UPDATE_EXTRA_END - PORT_UPDATE_EXTRA_FIRST
                                  ? 1
@@ -1453,7 +1465,10 @@ const char *const STAGE_NAMES[PORT_UPDATE_STAGES] = {"other", "stream", "script"
                                               "sndHwRead", "sndParams", "sndVolume", "sndPriority", "sndChannels",
                                               "sndHw", "sndPos", "sndEntity", "sndInsert", "sndHwSync", "sndHwChan",
                                               "sndHwBank", "sndPlay", "sndStop", "sndHwCommit", "sndHwRescale",
-                                              "shSync", "shDraw", "shResample", "shBlur", "shGradient"
+                                              "shSync", "shDraw", "shResample", "shBlur", "shGradient",
+                                              "input", "harness", "checks", "radar", "menu", "weather", "wanted",
+                                              "weapons", "things", "timecycle", "interest", "logic", "roadblocks",
+                                              "lights", "pedRoots", "garages", "begin", "frameSync"
 #ifdef GTASA_3DS_COLL_PARTS
                                               , "collPed", "collVeh", "collObj", "collTest", "queryPed", "queryVeh",
                                               "queryCam", "queryAudio", "queryOther", "walk", "bound", "entity",
@@ -1461,6 +1476,32 @@ const char *const STAGE_NAMES[PORT_UPDATE_STAGES] = {"other", "stream", "script"
                                               "relink", "lineTest", "linePrims", "store", "collEmpty"
 #endif
 };
+
+// Stages that other sums in the update line
+bool IsOtherPart(int stage)
+{
+#ifdef GTASA_3DS_UPDATE_PARTS
+    if (stage == PORT_UPDATE_GAME_MISC)
+        return true;
+#endif
+    return stage == PORT_UPDATE_ZONES || stage == PORT_UPDATE_REPLAY || stage == PORT_UPDATE_PICKUPS ||
+           stage == PORT_UPDATE_OBJECT_MANAGERS ||
+           (stage >= PORT_UPDATE_OTHER_FIRST && stage < PORT_UPDATE_EXTRA_END);
+}
+
+// Splits other into its parts, in microseconds per frame; rest is in none of them.
+void WriteOtherLog(const Totals &t, const char *label)
+{
+    char detail[480];
+    int used = label ? snprintf(detail, sizeof(detail), "label=%s ", label) : 0;
+    used += snprintf(detail + used, sizeof(detail) - used, "n=%u rest=%lu", t.frames,
+                     PerFrameUs(t, StageTicks(t, PORT_UPDATE_OTHER)));
+    for (int i = PORT_UPDATE_OTHER + 1; i < PORT_UPDATE_EXTRA_END && used > 0 && (size_t)used < sizeof(detail); i++)
+        if (IsOtherPart(i))
+            used += snprintf(detail + used, sizeof(detail) - used, " %s=%lu", STAGE_NAMES[i],
+                             PerFrameUs(t, StageTicks(t, i)));
+    PortDiagReport(label ? "counters other snap" : "counters other", detail);
+}
 
 // Ticks consumed by one side of a stage-switch pair, defaulting to tickCost.
 unsigned long long VisSwitchTicks(const Totals &t)
@@ -1717,7 +1758,7 @@ void WriteUpdatePartsLog(const Totals &t, const char *label = NULL)
     // Emit real-time shadow parts using the same unit rules.
     used = label ? snprintf(detail, sizeof(detail), "label=%s ", label) : 0;
     used += snprintf(detail + used, sizeof(detail) - used, "n=%u", t.frames);
-    for (int i = PORT_UPDATE_SHADOW_FIRST; i < PORT_UPDATE_EXTRA_END && used > 0 && (size_t)used < sizeof(detail); i++) {
+    for (int i = PORT_UPDATE_SHADOW_FIRST; i < PORT_UPDATE_SHADOW_END && used > 0 && (size_t)used < sizeof(detail); i++) {
         unsigned long tenths = PerFrame(t, (unsigned long long)t.updateCalls[i] * 10);
         used += snprintf(detail + used, sizeof(detail) - used, " %s=%lu/%lu.%lu", STAGE_NAMES[i],
                          PerFrameUs(t, VisTicks(t, i)), tenths / 10, tenths % 10);
@@ -1820,16 +1861,20 @@ void WriteUpdateLog(const Totals &t, const char *label = NULL)
 {
     unsigned long long named = 0;
     for (int i = PORT_UPDATE_OTHER + 1; i < PORT_UPDATE_STAGES; i++)
-        named += StageTicks(t, i);
+        if (!IsOtherPart(i))
+            named += StageTicks(t, i);
     char detail[512];
     int used = label ? snprintf(detail, sizeof(detail), "label=%s ", label) : 0;
     used += snprintf(detail + used, sizeof(detail) - used, "n=%u update=%lu sum=%lu", t.frames, PerFrameUs(t, t.update),
                      PerFrameUs(t, named));
-    // vis sums its parts; they have their own line
+    // vis and other sum their parts, which have lines of their own
     for (int i = 0; i < PORT_UPDATE_VIS_FIRST && used > 0 && (size_t)used < sizeof(detail); i++) {
         unsigned long long ticks = StageTicks(t, i);
         for (int part = PORT_UPDATE_VIS_FIRST; i == PORT_UPDATE_VISIBLE && part < PORT_UPDATE_PART_FIRST; part++)
             ticks += StageTicks(t, part);
+        for (int part = PORT_UPDATE_OTHER + 1; i == PORT_UPDATE_OTHER && part < PORT_UPDATE_EXTRA_END; part++)
+            if (IsOtherPart(part))
+                ticks += StageTicks(t, part);
         used += snprintf(detail + used, sizeof(detail) - used, " %s=%lu", STAGE_NAMES[i], PerFrameUs(t, ticks));
     }
     if (used > 0 && (size_t)used < sizeof(detail))
@@ -1889,6 +1934,8 @@ void WriteUpdateLog(const Totals &t, const char *label = NULL)
     }
     PortDiagReport(label ? "counters update counts snap" : "counters update counts", detail);
     WriteVisLog(t, label);
+    WriteOtherLog(t, label);
+    PortCollSplitWrite(&t.split, StageTicks(t, PORT_UPDATE_COLLISION) + StageTicks(t, PORT_UPDATE_SHIFT), label);
 #ifdef GTASA_3DS_COLL_PARTS
     WriteCollLog(t, label);
     // Write world collision line query counts grouped by caller.
@@ -2156,6 +2203,7 @@ void PortCountersFrameStart()
 #ifdef GTASA_3DS_UPDATE_STAGES
     portUpdateInCamera = false;
     portCamQueryActive = false;
+    PortCollSplitFrameStart();
 #endif
 #ifdef GTASA_3DS_COLL_AB
     // Select A/B halves using an LFSR bit so periodic work splits evenly.
@@ -3146,6 +3194,7 @@ void PortCountersFrameEnd()
 #ifdef GTASA_3DS_UPDATE_STAGES
     portUpdateInCamera = false;
     portCamQueryActive = false;
+    PortCollSplitFrameEnd(&t.split);
 #endif
 #ifdef GTASA_3DS_COLL_AB
     int ab = portCollAbOff ? 1 : 0;
