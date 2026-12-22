@@ -535,6 +535,50 @@ sdmc_directory=/private/assets/
         self.assertEqual([call.args[0].name for call in calls], ["log-01", "log-02", "jit"])
         self.assertEqual({call.args[1] for call in calls}, {(emulator_run.RPC_ADDRESS[0], port)})
 
+    def test_hold_captures_a_matching_line_that_arrived_with_the_marker(self):
+        def marker(game):
+            # One read of the log finds the marker and the snap that follows it at once
+            game.write("[0] test input: snap: before.0 clock=12:00")
+            game.write("[0] test switch: player control")
+            game.write("[200] test input: snap: first.0 clock=12:00")
+            game.write("[200] dbg: counters of the snap")
+
+        def second(game):
+            game.write("[3000] test input: snap: second.0 clock=12:00")
+
+        extra = {"capture_on": r"test input: snap: \S+ "}
+        result, _, _ = self.run_scripted_attempt([marker, second], hold=3, limit=400, extra=extra)
+        self.assertEqual([(c["name"], c["line"]) for c in result["log_captures"]],
+                         [("log-01", "[200] test input: snap: first.0 clock=12:00"),
+                          ("log-02", "[3000] test input: snap: second.0 clock=12:00")])
+        # The first one is taken as the hold begins
+        self.assertEqual(result["log_captures"][0]["seconds"], 0.0)
+        self.assertEqual([call.args[0].name for call in self.capture.call_args_list], ["log-01", "log-02", "jit"])
+
+    def test_hold_ends_at_once_at_a_matching_line_that_arrived_with_the_marker(self):
+        later = []
+
+        def marker(game):
+            game.write("[0] test switch: player control")
+            game.write("[150] exit requested: Script")
+            game.write("[160] clean exit: Script")
+
+        with mock.patch("sys.stdout", io.StringIO()):
+            result, _, _ = self.run_scripted_attempt([marker, lambda game: later.append(game)], hold=60, limit=400,
+                                                     extra={"hold_until": r"clean exit"})
+        # No wait of the hold ran: the step after the marker never came
+        self.assertEqual((result["left"], later), ("Script", []))
+
+    def test_lines_count_from_the_one_after_the_marker(self):
+        after = emulator_run.after_marker
+        text = "[0] early\n[1] test switch: player control\n[2] snap\n[3] test switch: player control\n"
+        self.assertEqual(text[after(text, "test switch: player control"):], "[2] snap\n[3] test switch: player control\n")
+        self.assertEqual(text[after(text, "[3] test switch"):], "")
+        # Nothing counts before a marker whose line is unfinished, an absent one, or none
+        for partial, marker in (("[0] early\n[1] test switch: player con", "test switch"), (text, "state: GS_FRONTEND"),
+                                (text, None), ("", "test switch")):
+            self.assertEqual(after(partial, marker), len(partial))
+
     # Verify hold ends after capturing the matching log line
     def test_hold_ends_at_the_matching_log_line(self):
         def marker(game):
@@ -1456,22 +1500,6 @@ sdmc_directory=/private/assets/
         self.assertIsNone(result["error"])
         self.assertEqual(result["top_screen"], {"asked": None, "booted": "800x240"})
 
-    def test_slot_is_seeded_from_the_stored_settings_a_run_set_aside(self):
-        source, target = Path(self.temporary.name) / "main-user", Path(self.temporary.name) / "slot-user"
-        source.mkdir()
-        (source / "sa.ini").write_text("the copy a run in the main profile plays with", encoding="utf-8")
-        emulator_run.saved_original(source / "sa.ini").write_text("stored settings", encoding="utf-8")
-        (source / "gta_sa.set").write_text("current", encoding="utf-8")
-        emulator_run.saved_original(source / "gta_sa.set").write_text("set aside", encoding="utf-8")
-        emulator_run.seed_user_directory(source, target)
-        self.assertEqual(sorted(entry.name for entry in target.iterdir()), ["gta_sa.set", "sa.ini"])
-        self.assertEqual((target / "sa.ini").read_text(encoding="utf-8"), "stored settings")
-        # Only the settings file is taken from what was set aside
-        self.assertEqual((target / "gta_sa.set").read_text(encoding="utf-8"), "current")
-        emulator_run.saved_original(source / "sa.ini").unlink()
-        emulator_run.seed_user_directory(source, target)
-        self.assertEqual((target / "sa.ini").read_text(encoding="utf-8"), "the copy a run in the main profile plays with")
-
     def test_run_without_the_option_stays_in_the_background_and_has_no_timeline(self):
         def marker(game):
             game.write("[5000] test switch: player control")
@@ -1618,6 +1646,8 @@ sdmc_directory=/private/assets/
     def test_slot_profile_links_game_data_and_copies_state(self):
         main, readonly = self.make_main_profile()
         slot = main.with_name("main.slot1")
+        self.lock_directory()
+        self.assertTrue(emulator_run.renew_seed_snapshot(main, 1))
         emulator_run.prepare_slot_profile(main, slot)
         data = slot / emulator_run.AZAHAR_DATA
         game = data / "sdmc" / "3ds" / "gtasa"
@@ -1649,6 +1679,8 @@ sdmc_directory=/private/assets/
     def test_slot_profile_is_refreshed_without_touching_its_own_logs(self):
         main, readonly = self.make_main_profile()
         slot = main.with_name("main.slot2")
+        self.lock_directory()
+        self.assertTrue(emulator_run.renew_seed_snapshot(main, 2))
         emulator_run.prepare_slot_profile(main, slot)
         main_game = main / emulator_run.AZAHAR_DATA / "sdmc" / "3ds" / "gtasa"
         game = slot / emulator_run.AZAHAR_DATA / "sdmc" / "3ds" / "gtasa"
@@ -1658,6 +1690,7 @@ sdmc_directory=/private/assets/
         (main_game / "user" / "gta_sa.set").write_text("changed", encoding="utf-8")
         (main_game / "models").unlink()
         (main_game / "text").symlink_to(readonly)
+        self.assertTrue(emulator_run.renew_seed_snapshot(main, 2))
         emulator_run.prepare_slot_profile(main, slot)
         self.assertEqual((game / "user" / "sa.ini").read_text(encoding="utf-8"), "changed ini")
         self.assertEqual((game / "user" / "gta_sa.set").read_text(encoding="utf-8"), "changed")
@@ -1671,6 +1704,194 @@ sdmc_directory=/private/assets/
         with mock.patch.object(emulator_run, "COPY_LIMIT", 4):
             with self.assertRaises(emulator_run.RunnerError):
                 emulator_run.prepare_slot_profile(main, main.with_name("main.slot1"))
+
+    SEEDED = {"GTASAsf1.b": "main GTASAsf1.b", "GTASAsf2.b": "main GTASAsf2.b", "gta_sa.set": "main gta_sa.set",
+              "sa.ini": "main sa.ini"}
+
+    def user_files(self, profile):
+        user = profile / emulator_run.AZAHAR_DATA / "sdmc" / emulator_run.USER_DIRECTORY
+        return {entry.name: entry.read_text(encoding="utf-8") for entry in sorted(user.iterdir())}
+
+    def test_seed_snapshot_is_taken_only_while_slot_zero_is_free_and_holds_no_run_files(self):
+        main, _ = self.make_main_profile()
+        self.lock_directory()
+        user = main / emulator_run.AZAHAR_DATA / "sdmc" / emulator_run.USER_DIRECTORY
+        snapshot = main / "slot-seed"
+
+        def taken():
+            return {entry.name: entry.read_text(encoding="utf-8") for entry in sorted(snapshot.iterdir())}
+
+        # Free and clean: settings and saves only, inside the main profile
+        self.assertTrue(emulator_run.renew_seed_snapshot(main, 1))
+        self.assertEqual(taken(), self.SEEDED)
+        # A run holds slot 0: the snapshot stays, whatever the profile holds meanwhile
+        slot, held = emulator_run.acquire_slot()
+        self.assertEqual(slot, 0)
+        (user / "sa.ini").write_text("the copy the run in slot 0 plays with", encoding="utf-8")
+        (user / "GTASAsf3.b").write_text("placed", encoding="utf-8")
+        self.assertFalse(emulator_run.renew_seed_snapshot(main, 2))
+        self.assertEqual(taken(), self.SEEDED)
+        # A killed run left its files and its record: still not taken
+        emulator_run.write_run_record(main, pid=None, files=["sa.ini", "GTASAsf3.b"])
+        held.close()
+        self.assertFalse(emulator_run.renew_seed_snapshot(main, 1))
+        self.assertEqual(taken(), self.SEEDED)
+        # The probe left slot 0 free
+        slot, held = emulator_run.acquire_slot()
+        self.assertEqual(slot, 0)
+        # The run of slot 0 takes it once the leftovers are gone, and a save that went away goes too
+        emulator_run.remove_run_files(main)
+        (user / "sa.ini").write_text("stored again", encoding="utf-8")
+        (user / "GTASAsf2.b").unlink()
+        self.assertTrue(emulator_run.renew_seed_snapshot(main, 0))
+        held.close()
+        self.assertEqual(taken(), {"GTASAsf1.b": "main GTASAsf1.b", "gta_sa.set": "main gta_sa.set",
+                                   "sa.ini": "stored again"})
+
+    def test_slot_profile_is_not_prepared_while_no_snapshot_exists(self):
+        main, _ = self.make_main_profile()
+        self.lock_directory()
+        slot = main.with_name("main.slot1")
+        user = slot / emulator_run.AZAHAR_DATA / "sdmc" / emulator_run.USER_DIRECTORY
+        user.mkdir(parents=True)
+        (user / "sa.ini").write_text("from an earlier run", encoding="utf-8")
+        held = emulator_run.acquire_slot()[1]
+        self.assertFalse(emulator_run.renew_seed_snapshot(main, 1))
+        with self.assertRaisesRegex(emulator_run.RunnerError, "no snapshot of the settings and saves"):
+            emulator_run.prepare_slot_profile(main, slot)
+        self.assertEqual((user / "sa.ini").read_text(encoding="utf-8"), "from an earlier run")
+        held.close()
+
+    def test_first_snapshot_is_awaited_as_long_as_the_run_waits_for_a_slot(self):
+        main, _ = self.make_main_profile()
+        self.lock_directory()
+        held = emulator_run.acquire_slot()[1]
+        # Whole seconds keep the sums exact
+        patcher = mock.patch.object(emulator_run, "SEED_POLL_SECONDS", 1.0)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+        class Clock:
+            now = 0.0
+
+            def monotonic(self):
+                return self.now
+
+            def sleep(self, seconds):
+                self.now += seconds
+                # The run in slot 0 ends after four seconds
+                if self.now == 4.0:
+                    held.close()
+
+        # No waiting asked: one try
+        with mock.patch.object(emulator_run, "time", Clock()) as clock, mock.patch("sys.stderr", io.StringIO()) as stderr:
+            emulator_run.take_seed_snapshot(main, 1)
+        self.assertEqual((clock.now, stderr.getvalue(), (main / "slot-seed").exists()), (0.0, "", False))
+        # The wait runs out
+        with mock.patch.object(emulator_run, "time", Clock()) as clock, mock.patch("sys.stderr", io.StringIO()) as stderr:
+            emulator_run.take_seed_snapshot(main, 1, 3)
+        self.assertEqual((clock.now, (main / "slot-seed").exists()), (3.0, False))
+        self.assertEqual(stderr.getvalue(), "waiting up to 3s for slot 0 to be free: no snapshot of its settings and saves "
+                                            "exists yet\n")
+        # Slot 0 comes free within the wait
+        with mock.patch.object(emulator_run, "time", Clock()) as clock, mock.patch("sys.stderr", io.StringIO()):
+            emulator_run.take_seed_snapshot(main, 2, 60)
+        self.assertEqual((clock.now, sorted(entry.name for entry in (main / "slot-seed").iterdir())),
+                         (4.0, sorted(self.SEEDED)))
+        # With a snapshot there, a busy slot 0 costs no wait
+        held = emulator_run.acquire_slot()[1]
+        with mock.patch.object(emulator_run, "time", Clock()) as clock, mock.patch("sys.stderr", io.StringIO()) as stderr:
+            emulator_run.take_seed_snapshot(main, 1, 60)
+        self.assertEqual((clock.now, stderr.getvalue()), (0.0, ""))
+        held.close()
+
+    def runs_beside_slot_zero(self):
+        # Real slot handling around a stand-in for the emulator; returns the main profile, a starter and what was seen
+        main, _ = self.make_main_profile()
+        self.lock_directory()
+        seen = {}
+        plays = []
+
+        def attempt(options, profile, app, mode):
+            if profile == main:
+                plays.pop()(profile)
+            else:
+                seen[profile.name] = self.user_files(profile)
+            return {"mode": mode, "path": str(options.output / mode), "marker_seen": True, "screenshots": True,
+                    "fault": None, "error": None}
+
+        for patcher in (mock.patch.object(emulator_run, "DEFAULT_OUTPUT", Path(self.temporary.name) / "emulator" / "latest"),
+                        mock.patch.object(emulator_run, "azahar_homes", lambda: {}),
+                        mock.patch.object(emulator_run, "build_rpc_shim", lambda: Path("/shim.dylib")),
+                        mock.patch.object(emulator_run, "rpc_port_free", lambda port: True),
+                        mock.patch.object(emulator_run, "run_attempt", attempt),
+                        mock.patch("sys.stdout", io.StringIO()), mock.patch("sys.stderr", io.StringIO())):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+        def start(*extra, play=None):
+            if play:
+                plays.append(play)
+            with mock.patch.object(sys, "argv", self.base_argv("--profile", str(main), *extra)):
+                return emulator_run.main()
+
+        return main, start, seen
+
+    def test_slot_started_while_slot_zero_holds_placed_files_gets_none_of_them(self):
+        main, start, seen = self.runs_beside_slot_zero()
+        placed = Path(self.temporary.name) / "placed"
+        placed.write_text("placed by the run in slot 0", encoding="utf-8")
+
+        def play(profile):
+            files = [("GTASAsf1.b", placed), ("GTASAsf8.b", placed), ("sa.ini", placed), ("gta_sa.set", None)]
+            with emulator_run.NewGameSwitch(profile, False, sd_files=files):
+                self.assertEqual(self.user_files(profile)["GTASAsf1.b"], "placed by the run in slot 0")
+                # The game saves over a file the run did not place
+                (profile / emulator_run.AZAHAR_DATA / "sdmc" / emulator_run.USER_DIRECTORY / "GTASAsf2.b").write_text(
+                    "saved during the run", encoding="utf-8")
+                self.assertEqual(start("--slot", "1"), 0)
+                self.assertEqual(start("--slot", "2"), 0)
+
+        self.assertEqual(start("--slot", "0", play=play), 0)
+        self.assertEqual(seen, {"main.slot1": self.SEEDED, "main.slot2": self.SEEDED})
+        # Afterwards the main profile holds its own files again, and the save the game wrote
+        stored = dict(self.SEEDED, **{"GTASAsf2.b": "saved during the run"})
+        self.assertEqual({name: text for name, text in self.user_files(main).items() if name in stored}, stored)
+        self.assertEqual(start("--slot", "1"), 0)
+        self.assertEqual(seen["main.slot1"], stored)
+
+    def test_slot_started_during_a_session_that_keeps_settings_gets_the_settings_stored_before_it(self):
+        main, start, seen = self.runs_beside_slot_zero()
+        settings = main / emulator_run.AZAHAR_DATA / "sdmc" / emulator_run.USER_DIRECTORY / "sa.ini"
+
+        def play(profile):
+            # The game saves its settings by writing a new file over them
+            fresh = settings.with_name("sa.ini.tmp")
+            fresh.write_text("changed in the menu", encoding="utf-8")
+            os.replace(fresh, settings)
+            self.assertEqual(start("--slot", "1"), 0)
+
+        self.assertEqual(start("--slot", "0", "--keep-settings", play=play), 0)
+        self.assertEqual(seen, {"main.slot1": self.SEEDED})
+        # Once the session is over its settings are the stored ones, for every slot
+        self.assertEqual(settings.read_text(encoding="utf-8"), "changed in the menu")
+        self.assertEqual(start("--slot", "2"), 0)
+        self.assertEqual(seen["main.slot2"], dict(self.SEEDED, **{"sa.ini": "changed in the menu"}))
+
+    def test_slot_started_beside_files_a_killed_run_left_in_slot_zero_gets_the_earlier_snapshot(self):
+        main, start, seen = self.runs_beside_slot_zero()
+        placed = Path(self.temporary.name) / "placed"
+        placed.write_text("placed by the run in slot 0", encoding="utf-8")
+        self.assertEqual(start("--slot", "1"), 0)
+        # A killed run never leaves its block, so its files and its record stay
+        emulator_run.NewGameSwitch(main, False, sd_files=[("sa.ini", placed), ("GTASAsf8.b", placed)]).__enter__()
+        self.assertEqual(self.user_files(main)["sa.ini"], "placed by the run in slot 0")
+        self.assertEqual(start("--slot", "2"), 0)
+        self.assertEqual(seen["main.slot2"], self.SEEDED)
+        # The next run of slot 0 clears them, and its own start renews the snapshot
+        self.assertEqual(start("--slot", "0", play=lambda profile: None), 0)
+        self.assertEqual({name: text for name, text in self.user_files(main).items() if name in self.SEEDED}, self.SEEDED)
+        self.assertNotIn("GTASAsf8.b", self.user_files(main))
 
     def test_sd_file_names_cannot_leave_the_user_directory(self):
         host = Path(self.temporary.name) / "host.txt"

@@ -944,13 +944,14 @@ def own_upload(row, paths):
 
 class Pace:
     # Send rate against the floor
-    def __init__(self, floor, window, left):
+    def __init__(self, floor, window, left, timer=None):
         self.floor, self.window, self.left = floor, window, left
+        self.timer = timer or clock
         self.sent = 0
-        self.samples = collections.deque([(clock(), 0)])
+        self.samples = collections.deque([(self.timer(), 0)])
 
     def note(self, count):
-        now = clock()
+        now = self.timer()
         self.sent += count
         self.samples.append((now, self.sent))
         while len(self.samples) > 2 and self.samples[1][0] <= now - self.window:

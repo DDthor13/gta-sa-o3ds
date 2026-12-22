@@ -56,7 +56,7 @@ and the run fails when they differ; a script step may change the mode later.
 --keep-settings is for a session whose settings are to stay: the game plays
 with the stored sa.ini itself and what it writes there is kept, no mode is set
 or checked, and the mode logged at boot is only reported. It serves slot 0,
-whose stored file the other slots copy at each start.
+whose stored file the other slots take their settings from.
 
 --repeatable places the repeatable marker (--sd-file repeatable=): the game
 seeds its random numbers with fixed values, again at the first frame of a new
@@ -70,7 +70,10 @@ writes its snap line a few frozen frames in, so that
 capture lands in the freeze. The shorter 'snap: \\S+ ' also matches the counter
 lines the game writes with each snap, so one snap would give many captures.
 
---hold-until REGEX ends the hold at the first log line written during it that
+--capture-on and --hold-until read every log line that follows the marker's,
+also one the game wrote before the hold began, such as a snap a script takes
+within a second of player control. Its capture is taken when the hold begins.
+--hold-until REGEX ends the hold at the first such line that
 matches, after the --capture-on capture of that line, so a script that ends in
 a snap does not wait out the longest --hold. A run whose game leaves by itself,
 such as a script's quit step logging "clean exit:", skips the final capture and
@@ -92,7 +95,14 @@ slot, so runs of earlier versions, which have no ticket, still work beside
 this one. Slot 0 uses the given profile and the lock file of
 earlier versions. Slots 1 and 2 use the sibling profiles PROFILE.slot1 and
 PROFILE.slot2, created on demand; they link the game data and the texture cache
-instead of copying them and have their own user directory. Azahar binds its
+instead of copying them and have their own user directory. Its settings and
+saved games come from a snapshot of slot 0's, kept in PROFILE/slot-seed. A run
+of slot 0 takes the snapshot before it places its own files, and a run of
+another slot takes it when slot 0 is free and no killed run left files there.
+So a slot never gets a file that a run placed in slot 0, nor the settings a
+--keep-settings session is changing there. While no snapshot exists yet, a run
+of slot 1 or 2 waits for slot 0 to be free, as long as --wait-lock allows, and
+fails after that. Azahar binds its
 screenshot RPC server to UDP port 45987 with no setting, so slot N moves it to
 45987+N with rpc-port-shim.c. Without --output a slot above 0 writes its
 artifacts to build/3ds/emulator/latest-slotN.
@@ -120,7 +130,7 @@ muted unless --sound is given, and the settings the option changes are put back
 after the run. Azahar shows only the left half of the 800x240 top screen mode,
 so a presented run needs --top2d 0 and fails unless the game logs that mode at
 boot, or when a script step changes it to 800x240. It also needs --slot 1 or
-above: a run starting in another slot copies the settings of slot 0's profile.
+above: a run starting in another slot copies slot 0's emulator settings.
 
 summary.json holds the rectangles under "presentation" and, under "timeline",
 the wall-clock time of the launch, the marker, each script step and snap, and
@@ -189,6 +199,10 @@ SAVED_SUFFIX = ".before-run"
 COPIED_DIRECTORIES = ("config", "sysdata", "nand", "shaders")
 COPY_LIMIT = 64 * 1024 * 1024
 SEED_FILES = ("sa.ini", "gta_sa.set", "GTASAsf*.b")
+# Inside the main profile: its settings and saves as the other slots get them
+SEED_SNAPSHOT = "slot-seed"
+# A run waiting for the first snapshot holds its slot, so it looks often
+SEED_POLL_SECONDS = 0.2
 RPC_VERSION = 2
 RPC_READ_MEMORY = 1
 RPC_PROCESS_LIST = 3
@@ -932,14 +946,22 @@ def run_timeline(stream, sightings, marker, launched, ended):
     return events
 
 
-def hold_run(pid, emulator_log, seconds, native=None, captures=None, log_captures=None, stop=None):
+def after_marker(text, marker):
+    # Where the lines after the marker's line begin
+    # - the end of the text without a marker, or while its line is unfinished
+    found = text.find(marker) if marker else -1
+    line_end = text.find("\n", found) if found >= 0 else -1
+    return line_end + 1 if line_end >= 0 else len(text)
+
+
+def hold_run(pid, emulator_log, seconds, native=None, captures=None, log_captures=None, stop=None, marker=None):
     start = time.monotonic()
     deadline = start + seconds
     # Captures tuple stores directory, interval, taken list, and RPC address
     next_capture = captures[1] if captures else None
     # Log captures tuple stores directory, regex, taken list, and address
-    # - only lines written during the hold count
-    scanned = len(native.text()) if native is not None and (log_captures or stop) else 0
+    # - the marker's poll may have read later lines too, and they count
+    scanned = after_marker(native.text(), marker) if native is not None and (log_captures or stop) else 0
     while time.monotonic() < deadline:
         if native is not None:
             native.poll()
@@ -1429,7 +1451,7 @@ def run_attempt(options, profile, app, mode):
                                         (RPC_ADDRESS[0], rpc_port))
                     # Stop the hold early when a log line matches --hold-until
                     stop = re.compile(options.hold_until) if getattr(options, "hold_until", None) else None
-                    hold_run(pid, emulator_log, options.hold, native, captures, log_captures, stop)
+                    hold_run(pid, emulator_log, options.hold, native, captures, log_captures, stop, options.marker)
                     emulator_text = emulator_log.read_text(encoding="utf-8", errors="replace")
                 if asked and result["marker_seen"]:
                     check_top_mode(native.text(), True, asked, bool(presentation))
@@ -1693,7 +1715,7 @@ def link_entries(source, target, keep):
 
 
 def seed_user_directory(source, target):
-    # settings and saves of the main profile; logs and switch files stay behind
+    # settings and saves of a user directory; logs and switch files stay behind
     target.mkdir(parents=True, exist_ok=True)
 
     def seeded(name):
@@ -1705,10 +1727,50 @@ def seed_user_directory(source, target):
             entry.unlink()
     for name, entry in wanted.items():
         temporary = target / f"{name}.seed-tmp"
-        # A run in the main profile sets its stored settings aside: seed from those
-        stored = saved_original(entry) if name == SETTINGS_FILE else entry
-        shutil.copyfile(stored if stored.is_file() else entry, temporary)
+        shutil.copyfile(entry, temporary)
         os.replace(temporary, target / name)
+
+
+def lock_seed_snapshot(main):
+    # One run at a time renews or copies the snapshot, until it closes this file
+    main.mkdir(parents=True, exist_ok=True)
+    handle = (main / f"{SEED_SNAPSHOT}.lock").open("w")
+    fcntl.flock(handle, fcntl.LOCK_EX)
+    return handle
+
+
+def renew_seed_snapshot(main, slot):
+    # Take the main profile's settings and saves while no run's files are among them
+    # - a run of slot 0 does so before it places its own files
+    # - another run does so when slot 0 is free and no killed run left files
+    LOCK_PATH.parent.mkdir(parents=True, exist_ok=True)
+    with lock_seed_snapshot(main):
+        zero = slot_lock_path(0).open("w") if slot else None
+        try:
+            if zero is not None:
+                try:
+                    fcntl.flock(zero, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    return False
+            if (main / RUN_RECORD).exists():
+                return False
+            seed_user_directory(main / AZAHAR_DATA / "sdmc" / USER_DIRECTORY, main / SEED_SNAPSHOT)
+            return True
+        finally:
+            if zero is not None:
+                zero.close()
+
+
+def take_seed_snapshot(main, slot, wait_seconds=0):
+    # Renew the snapshot; while none exists, wait that long for slot 0 to allow the first
+    deadline = time.monotonic() + wait_seconds
+    announced = False
+    while not renew_seed_snapshot(main, slot) and not (main / SEED_SNAPSHOT).is_dir() and time.monotonic() < deadline:
+        if not announced:
+            print(f"waiting up to {wait_seconds:g}s for slot 0 to be free: no snapshot of its settings and saves "
+                  "exists yet", file=sys.stderr, flush=True)
+            announced = True
+        time.sleep(SEED_POLL_SECONDS)
 
 
 def prepare_slot_profile(main, slot):
@@ -1739,7 +1801,12 @@ def prepare_slot_profile(main, slot):
     link_entries(main_data / sdmc, slot_data / sdmc, {"3ds"})
     link_entries(main_data / sdmc / "3ds", slot_data / sdmc / "3ds", {"gtasa"})
     link_entries(main_data / sdmc / "3ds" / "gtasa", slot_data / sdmc / "3ds" / "gtasa", {USER_DIRECTORY.name})
-    seed_user_directory(main_data / sdmc / USER_DIRECTORY, slot_data / sdmc / USER_DIRECTORY)
+    with lock_seed_snapshot(main):
+        if not (main / SEED_SNAPSHOT).is_dir():
+            raise RunnerError(f"no snapshot of the settings and saves of {main} exists yet, and none is taken while "
+                              "slot 0 is in use or holds a killed run's files: wait with --wait-lock, or run once "
+                              "in slot 0")
+        seed_user_directory(main / SEED_SNAPSHOT, slot_data / sdmc / USER_DIRECTORY)
 
 
 def recover_slot(profile, log):
@@ -1785,14 +1852,14 @@ def parse_args():
                         help="imply --new-game and wait until the player has control")
     parser.add_argument("--hold", type=float, default=0, help="seconds to keep running after the marker")
     parser.add_argument("--hold-until", metavar="REGEX",
-                        help="end the hold at the first log line written during it that matches, after any "
+                        help="end the hold at the first log line after the marker's that matches, after any "
                              "--capture-on capture of that line; --hold stays the longest wait")
     parser.add_argument("--input-script", type=Path,
                         help="imply --new-game and drive the controls from this script after player control")
     parser.add_argument("--capture-every", type=float, default=0,
                         help="also capture both screens every this many seconds of the hold, under captures/")
     parser.add_argument("--capture-on", metavar="REGEX",
-                        help="also capture both screens when a log line written during the hold matches, "
+                        help="also capture both screens when a log line after the marker's matches, "
                              "under captures/log-NN/")
     parser.add_argument("--draw-distance", metavar="SCALE",
                         help="write this draw distance scale file for this run (the game clamps 0.3 to 1.0)")
@@ -1940,6 +2007,7 @@ def main():
                       f"corner of the window's content, which is {plan['content'][2]}x{plan['content'][3]} points",
                       flush=True)
             recover_slot(profile, sys.stderr)
+            take_seed_snapshot(options.profile, slot, options.wait_lock)
             if slot:
                 prepare_slot_profile(options.profile, profile)
                 options.rpc_shim = build_rpc_shim()
