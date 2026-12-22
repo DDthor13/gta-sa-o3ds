@@ -150,6 +150,8 @@ enum Port3dsScriptCommand
     PORT3DS_SCRIPT_GYRO_LOG,
     // shot LABEL: write the presented top and bottom screens as picture files.
     PORT3DS_SCRIPT_SHOT,
+    // touch X Y / touch -: hold or move the bottom-screen touch, or release it.
+    PORT3DS_SCRIPT_TOUCH,
 };
 
 // Subcommands accepted by the firetest script command.
@@ -179,6 +181,7 @@ struct Port3dsScriptStep
     // wanted: LEVEL
     // helis: COUNT
     // fpslimit: FPS
+    // touch: X, Y, held
     int args[5];
     char label[PORT3DS_SCRIPT_LABEL];
 };

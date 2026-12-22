@@ -91,6 +91,7 @@ const CommandName commandNames[] = {
     {"bike", PORT3DS_SCRIPT_BIKE}, {"photo", PORT3DS_SCRIPT_PHOTO},
     {"firetest", PORT3DS_SCRIPT_FIRE_TEST},
     {"gyrolog", PORT3DS_SCRIPT_GYRO_LOG}, {"shot", PORT3DS_SCRIPT_SHOT},
+    {"touch", PORT3DS_SCRIPT_TOUCH},
 };
 
 struct ButtonName
@@ -600,6 +601,13 @@ bool ParseCommand(int command, char **fields, int count, Port3dsScriptStep *step
     case PORT3DS_SCRIPT_GYRO_LOG:
         if (count != 1 || !ParseNumber(fields[0], 1, PORT_GYRO_CAPTURE_MAX_SECONDS, &value[0]))
             return false;
+        break;
+    case PORT3DS_SCRIPT_TOUCH:
+        if (count == 1 && strcmp(fields[0], "-") == 0)
+            break;
+        if (count != 2 || !ParseNumber(fields[0], 0, 319, &value[0]) || !ParseNumber(fields[1], 0, 239, &value[1]))
+            return false;
+        value[2] = 1;
         break;
     }
     step->command = command;

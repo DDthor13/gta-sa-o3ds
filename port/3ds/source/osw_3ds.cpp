@@ -35,6 +35,7 @@
 #include "paths_3ds.h"
 #include "persistence_3ds.h"
 #include "playercache_3ds.h"
+#include "pool_ui_3ds.h"
 #include "progress_screen_3ds.h"
 #include "registry_3ds.h"
 #include "render_3ds.h"
@@ -811,12 +812,20 @@ void MessageLoop()
     static touchPosition lastTouch = {0, 0};
     static bool touchActive = false;
     static bool diagTouchPass = false;
-    const u32 touchKeysDown = hidKeysDown();
-    const u32 touchKeysHeld = hidKeysHeld();
-    const u32 touchKeysUp = hidKeysUp();
+    u32 touchKeysDown = hidKeysDown();
+    u32 touchKeysHeld = hidKeysHeld();
+    u32 touchKeysUp = hidKeysUp();
+    int scriptTouchX = 0;
+    int scriptTouchY = 0;
+    const bool scriptTouch = PortTestHarnessApplyTouch(&scriptTouchX, &scriptTouchY, KEY_TOUCH, &touchKeysDown,
+                                                       &touchKeysHeld, &touchKeysUp);
 
     if (touchKeysDown & KEY_TOUCH) {
         hidTouchRead(&lastTouch);
+        if (scriptTouch) {
+            lastTouch.px = (u16)scriptTouchX;
+            lastTouch.py = (u16)scriptTouchY;
+        }
         touchActive = true;
         if (PortBottomUiIsDiagActive()) {
             if ((gGameState == GS_PLAYING_GAME || gGameState == GS_FRONTEND) &&
@@ -833,6 +842,10 @@ void MessageLoop()
         }
     } else if ((touchKeysHeld & KEY_TOUCH) && touchActive) {
         hidTouchRead(&lastTouch);
+        if (scriptTouch) {
+            lastTouch.px = (u16)scriptTouchX;
+            lastTouch.py = (u16)scriptTouchY;
+        }
         if (!diagTouchPass)
             PortBottomUiTouchMove(lastTouch.px, lastTouch.py);
     }
@@ -960,6 +973,7 @@ int CapturePad(unsigned int padID)
                 pPad->PCTempJoyState.RightStickX = padY2 * PAD_STICK_RANGE;
         }
     }
+    PortPoolUiApplyPad(PortBottomUiIsPoolViewActive());
     return 0;
 }
 extern "C" void gtaTranslateShiftKey(RsKeyCodes *, int) {}

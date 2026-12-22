@@ -133,6 +133,11 @@ int testDensityPeds;
 int testDensityCars;
 // Cleared box half size around the player
 const float TRAFFIC_CLEAR_RANGE = 400.0f;
+// Scripted bottom-screen touch, and its state one frame earlier.
+bool testTouchHeld;
+bool testTouchWasHeld;
+int testTouchX;
+int testTouchY;
 // Scripted bottom-screen and top-HUD mode overrides (-1 uses persisted menu settings).
 int testBottomScreenOverride = -1;
 int testTopHudOverride = -1;
@@ -489,6 +494,7 @@ void TestInputLoad()
     PortRenderSetRefuseEtcAfterWarpMs(0);
     PortRenderSetStereoOverride(false, false, 0.0f);
     PortRenderSetVramTexEnabled(true);
+    testTouchHeld = false;
     testBottomScreenOverride = -1;
     testTopHudOverride = -1;
     testDamageModel = MODEL_ADMIRAL;
@@ -2292,6 +2298,13 @@ void TestInputCommandUpdate()
             snprintf(detail, sizeof(detail), "%d", step.args[0]);
             PortDiagEvent("test input: gyrolog", detail);
             break;
+        case PORT3DS_SCRIPT_TOUCH:
+            testTouchHeld = step.args[2] != 0;
+            if (testTouchHeld) {
+                testTouchX = step.args[0];
+                testTouchY = step.args[1];
+            }
+            break;
         case PORT3DS_SCRIPT_OPAQUE_SORT: {
             bool enabled = step.args[0] != 0;
             snprintf(detail, sizeof(detail), "opaque_sort %d", enabled ? 1 : 0);
@@ -2610,6 +2623,25 @@ void PortTestHarnessApplyInput(Port3dsInputState *input, bool *outSkipPress)
         TestInputApply(input);
     if (outSkipPress)
         *outSkipPress = testSkipPress;
+}
+
+bool PortTestHarnessApplyTouch(int *x, int *y, unsigned touchKey, uint32_t *down, uint32_t *held, uint32_t *up)
+{
+    if (!testInputActive)
+        return false;
+    *down &= ~touchKey;
+    *held &= ~touchKey;
+    *up &= ~touchKey;
+    if (testTouchHeld)
+        *held |= touchKey;
+    if (testTouchHeld && !testTouchWasHeld)
+        *down |= touchKey;
+    if (!testTouchHeld && testTouchWasHeld)
+        *up |= touchKey;
+    testTouchWasHeld = testTouchHeld;
+    *x = testTouchX;
+    *y = testTouchY;
+    return true;
 }
 
 int PortTestHarnessBottomScreenMode(int persisted)

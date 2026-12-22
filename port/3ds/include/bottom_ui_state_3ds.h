@@ -38,7 +38,8 @@ enum PortBottomUiView {
     PORT_BOTTOM_VIEW_FULL_MAP,
     PORT_BOTTOM_VIEW_GROVE_SPLIT,
     PORT_BOTTOM_VIEW_PANORAMA,
-    PORT_BOTTOM_VIEW_EXPANDED_MAP
+    PORT_BOTTOM_VIEW_EXPANDED_MAP,
+    PORT_BOTTOM_VIEW_POOL
 };
 
 enum PortBottomAircraftTelemetryMode {
@@ -245,6 +246,7 @@ struct PortBottomUiState {
     bool gameplayStarted;
     bool inMenu;
     bool inGameplayScene;
+    bool poolActive;
     bool diagCompiled;
     bool diagActive;
     bool fullMapOverride;
@@ -333,6 +335,7 @@ struct PortBottomRenderFingerprint {
     int pressedPickerValue;
     uint32_t weaponInventoryHash;
     bool radioTunable;
+    uint32_t poolHash;
 };
 
 struct PortBottomThrottleState {
