@@ -7658,8 +7658,14 @@ float FindFlightHeight(CPlane *pPlane, float Orientation)
     static float AnglesToTest[PLANE_NUM_TERRAIN_ANGLES] = {6.0f * PI / 180.0f,   3.0f * PI / 180.0f,   0.0f,
                                     -20.0f * PI / 180.0f, -40.0f * PI / 180.0f, -60.0f * PI / 180.0f};
 
+#ifdef PLATFORM_3DS
+    for (Int32 Cast = 0; Cast < PLANE_NUM_TERRAIN_ANGLES; Cast++)
+    {
+        Int32 C = Port3dsPlaneRay(Cast, PLANE_NUM_TERRAIN_ANGLES);
+#else
     for (Int32 C = 0; C < PLANE_NUM_TERRAIN_ANGLES; C++)
     {
+#endif
         if (FindHeightForVerticalAngle(pPlane, AnglesToTest[C], Orientation, &Result))
         {
             if (C == 0)
@@ -7668,6 +7674,11 @@ float FindFlightHeight(CPlane *pPlane, float Orientation)
                 return 100000.0f;
             }
             HighestHeight = MAX(HighestHeight, Result);
+#ifdef PLATFORM_3DS
+            // The heading is blocked already, and a higher hit changes nothing more.
+            if (HighestHeight >= PORT_3DS_PLANE_BLOCKED_HEIGHT)
+                break;
+#endif
         }
     }
 
@@ -7675,7 +7686,7 @@ float FindFlightHeight(CPlane *pPlane, float Orientation)
 }
 
 #ifdef PLATFORM_3DS
-// Forward heading height probe from pure search helper to game raycast.
+// Forward a height query of the heading search to the game's rays.
 static float Port3dsPlaneQueryHeight(float orientation, void *ctx)
 {
     return FindFlightHeight((CPlane *)ctx, orientation);
@@ -7710,13 +7721,10 @@ void CCarCtrl::FlyAIPlaneInCertainDirection(CPlane *pPlane)
             break;
         }
 
-        float originZ = pPlane->GetPosition().z + TIMER_STEPS_PER_SECOND * pPlane->m_vecMoveSpeed.z;
-        float headingOffset = 0.0f;
-        float desiredHeight = 500.0f;
-        Port3dsSearchPlaneHeading(PlaneOrientation, DesiredOrientation, originZ, pPlane->m_MinHeightAboveTerrain,
-                                  pPlane->m_LowestFlightHeight, PLANE_TERRAIN_NUM_TRIES,
-                                  PORT_3DS_PLANE_TERRAIN_MAX_TRIES, Port3dsPlaneQueryHeight, pPlane, NULL,
-                                  &desiredHeight, NULL, &headingOffset);
+        float headingOffset, desiredHeight;
+        Port3dsSearchPlaneHeading(PlaneOrientation, DesiredOrientation, pPlane->m_MinHeightAboveTerrain,
+                                  pPlane->m_LowestFlightHeight, PLANE_TERRAIN_NUM_TRIES, Port3dsPlaneQueryHeight,
+                                  pPlane, &headingOffset, &desiredHeight);
         pPlane->m_FlightDirectionAvoidingTerrain = pPlane->m_FlightDirection + headingOffset;
         pPlane->m_DesiredHeight = desiredHeight;
 #else
