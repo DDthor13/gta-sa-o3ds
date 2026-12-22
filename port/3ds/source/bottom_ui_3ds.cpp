@@ -1234,7 +1234,7 @@ PortBottomRect ComputeInteriorBadgeRect(const PortBottomLayout &layout)
     PortBottomRect r;
     r.x1 = layout.mapViewport.x1 - 6;
     r.x0 = r.x1 - badgeW;
-    r.y1 = layout.mapViewport.y1 - 6;
+    r.y1 = (layout.view == PORT_BOTTOM_VIEW_FULL_MAP) ? 231 : (layout.mapViewport.y1 - 6);
     r.y0 = r.y1 - badgeH;
     return r;
 }
@@ -1375,7 +1375,7 @@ void AppendAircraftTelemetryOverlays(const PortBottomLayout &layout, const Aircr
         return;
     PortBottomRect altRect;
     PortBottomRect horizonRect;
-    if (!PortBottomGetAircraftCardRects(layout.view, &altRect, &horizonRect))
+    if (!PortBottomGetAircraftCardRects(layout.view, g_uiState.diagCompiled, &altRect, &horizonRect))
         return;
     // Register the wider horizon card before the tall altimeter so north clears both.
     if (telemetry.mode == PORT_AIRCRAFT_TELEMETRY_FULL && *ioCount < PORT_BOTTOM_MAX_MAP_OVERLAYS)
@@ -1589,7 +1589,7 @@ void DrawAircraftTelemetry(const PortBottomLayout &layout, const AircraftTelemet
         return;
     PortBottomRect altRect;
     PortBottomRect horizonRect;
-    if (!PortBottomGetAircraftCardRects(layout.view, &altRect, &horizonRect))
+    if (!PortBottomGetAircraftCardRects(layout.view, g_uiState.diagCompiled, &altRect, &horizonRect))
         return;
     DrawAltimeterCard(altRect, telemetry);
     if (telemetry.mode == PORT_AIRCRAFT_TELEMETRY_FULL)
@@ -1840,6 +1840,13 @@ void DrawFullMapView(const PortBottomLayout &layout, CPlayerPed *ped)
     PortBottomRect overlays[PORT_BOTTOM_MAX_MAP_OVERLAYS];
     int overlayCount = 0;
     overlays[overlayCount++] = scrim;
+    overlays[overlayCount++] = layout.footerRect;
+    PortBottomRect diagRect;
+    if (PortBottomFindButtonRect(layout, PORT_BOTTOM_HIT_DIAG, &diagRect))
+        overlays[overlayCount++] = diagRect;
+    PortBottomRect pickerClearance;
+    if (PortBottomComputeMapPickerClearance(layout, &pickerClearance))
+        overlays[overlayCount++] = pickerClearance;
     if (inInterior && overlayCount < PORT_BOTTOM_MAX_MAP_OVERLAYS)
         overlays[overlayCount++] = ComputeInteriorBadgeRect(layout);
     AppendAircraftTelemetryOverlays(layout, telemetry, overlays, &overlayCount);

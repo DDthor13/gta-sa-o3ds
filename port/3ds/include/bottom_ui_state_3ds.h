@@ -390,8 +390,10 @@ void PortBottomGetLayout(PortBottomUiView view, bool diagCompiled, bool waypoint
 PortBottomHitId PortBottomHitTest(PortBottomUiView view, bool diagCompiled, bool waypointActive, bool radioTunable, int x,
                                   int y);
 bool PortBottomFindButtonRect(const PortBottomLayout &layout, PortBottomHitId id, PortBottomRect *outRect);
+bool PortBottomComputeMapPickerClearance(const PortBottomLayout &layout, PortBottomRect *outRect);
 // Aircraft altimeter and horizon card rectangles inside a view's map.
-bool PortBottomGetAircraftCardRects(PortBottomUiView view, PortBottomRect *outAlt, PortBottomRect *outHorizon);
+bool PortBottomGetAircraftCardRects(PortBottomUiView view, bool diagCompiled, PortBottomRect *outAlt,
+                                    PortBottomRect *outHorizon);
 
 void PortBottomSetLiveOrigin(PortBottomUiState &state, float worldX, float worldY);
 void PortBottomWorldToScreen(const PortBottomRect &viewport, float originX, float originY, float range, float sinHeading,
