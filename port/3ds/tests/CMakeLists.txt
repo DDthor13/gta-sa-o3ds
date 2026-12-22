@@ -394,6 +394,28 @@ target_compile_options(plane_terrain_3ds_test PRIVATE -ffp-contract=off)
 target_include_directories(plane_terrain_3ds_test PRIVATE ../include)
 add_test(NAME plane_terrain_3ds COMMAND plane_terrain_3ds_test)
 
+# Compare the game's sphere against triangle functions with copies of the original ones:
+# - They are cut out of their source file, which needs the whole game to compile.
+set(COLLISION_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/../../../src/Game/Collision/Collision.cpp)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${COLLISION_SOURCE})
+file(READ ${COLLISION_SOURCE} collision_text)
+string(FIND "${collision_text}" "#ifdef PLATFORM_3DS\nstatic inline void SpanOf(float a" slice_begin)
+string(FIND "${collision_text}" "bool CCollision::TestLineSphere(" slice_end)
+if(slice_begin EQUAL -1 OR slice_end LESS slice_begin)
+  message(FATAL_ERROR "The sphere against triangle functions were not found in ${COLLISION_SOURCE}")
+endif()
+math(EXPR slice_length "${slice_end} - ${slice_begin}")
+string(SUBSTRING "${collision_text}" ${slice_begin} ${slice_length} collision_text)
+file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/sphere_triangle/sphere_triangle_source.inc "${collision_text}")
+add_executable(sphere_triangle_3ds_test sphere_triangle_3ds.cpp ../../../src/Game/Collision/ColTriangle.cpp
+  ../../../src/Game/Maths/Vector.cpp)
+set_property(TARGET sphere_triangle_3ds_test PROPERTY CXX_STANDARD 98)
+target_compile_definitions(sphere_triangle_3ds_test PRIVATE PLATFORM_3DS "__int64=long long")
+target_compile_options(sphere_triangle_3ds_test PRIVATE -ffp-contract=off)
+target_include_directories(sphere_triangle_3ds_test PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/sphere_triangle ../include
+                           ../../../src/Game ../../../src ../../../src/RenderWare/include)
+add_test(NAME sphere_triangle_3ds COMMAND sphere_triangle_3ds_test)
+
 # Test HOME Menu suspend quiesce hooks, idempotency, resume ordering, and exit safety
 add_executable(suspend_3ds_test suspend_3ds.cpp ../source/suspend_3ds.cpp)
 set_property(TARGET suspend_3ds_test PROPERTY CXX_STANDARD 98)
