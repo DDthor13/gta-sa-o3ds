@@ -829,9 +829,10 @@ void FxEmitterBP_c::Render(RwCamera *camPtr, uint32 txdHashKey, float brightness
             const int prtPriority = (prtPtr->m_fxSysPtr && prtPtr->m_fxSysPtr->m_mustCreatePrts)
                                         ? PORT_FX_FILL_PLAYER_FLAME
                                         : PORT_FX_FILL_FLAME;
-            // Shrink all flames evenly rather than dropping whole fires past the share.
+            // Shrink flames past the share, those far from the player first.
+            const float nearness = PortFxFlameNearness(prtPos.x, prtPos.y, prtPos.z);
             if (prtPriority == PORT_FX_FILL_FLAME)
-                flameScale *= PortFxFlameFit();
+                flameScale *= PortFxFlameFit(nearness);
             if (flameScale <= 0.0f)
             {
                 PortFxFlameLost(PORT_FX_FLAME_CLIPPED);
@@ -862,9 +863,7 @@ void FxEmitterBP_c::Render(RwCamera *camPtr, uint32 txdHashKey, float brightness
                     continue;
                 }
             }
-            fillTaken = PortFxFillTake(screens, false, prtPriority, clamped);
-            if (!fillTaken)
-                PortFxFlameLost(PORT_FX_FLAME_BUDGET);
+            fillTaken = PortFxFillTake(screens, false, prtPriority, clamped, nearness);
         }
         else
         {

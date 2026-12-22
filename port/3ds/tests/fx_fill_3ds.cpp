@@ -590,10 +590,12 @@ static void DrawSmokeThenFlames(float smokeQuad, int smokeQuads, float flameQuad
             *smoke += smokeQuad;
     for (int i = 0; i < flameQuads; i++) {
         float quad = flameQuad * PortFxFlameFit() * PortFxFlameFit();
-        if (PortFxFillExhausted(PORT_FX_FILL_FLAME) || !PortFxFillTake(quad, false, PORT_FX_FILL_FLAME)) {
+        if (PortFxFillExhausted(PORT_FX_FILL_FLAME)) {
             PortFxFlameLost(PORT_FX_FLAME_BUDGET);
             continue;
         }
+        if (!PortFxFillTake(quad, false, PORT_FX_FILL_FLAME))
+            continue;
         *flames += quad;
         (*flamesDrawn)++;
     }
@@ -633,12 +635,78 @@ static void CheckFlameShare()
         CHECK(drawn == 5 && PortFxFlameFit() == 1.0f);
         CHECK(smoke >= budget * 0.70f);
 
+        // A larger share lets more of an excessive flame demand through.
+        for (int frame = 0; frame < 12; frame++)
+            DrawSmokeThenFlames(0.07f, 60, 0.05f, 60, &smoke, &flames, &drawn);
+        float half = flames;
+        PortFxFillSetFlameShare(75);
+        for (int frame = 0; frame < 12; frame++)
+            DrawSmokeThenFlames(0.07f, 60, 0.05f, 60, &smoke, &flames, &drawn);
+        CHECK(flames > half * 1.2f && smoke + flames <= budget);
+        PortFxFillSetFlameShare(-1);
+
         // Smoke gets its tier back once the flames are gone.
         for (int frame = 0; frame < 80; frame++)
             DrawSmokeThenFlames(0.07f, 60, 0.0f, 0, &smoke, &flames, &drawn);
         CHECK(Near(smoke, alone));
     }
     PortFxFillSetStereoActive(false);
+}
+
+// Draw far flames before near ones, each fitted by its distance.
+static void DrawFarThenNear(int farQuads, int nearQuads, float *farScreens, float *nearScreens)
+{
+    PortFxFillBeginFrame();
+    for (int i = 0; i < 60 && !PortFxFillExhausted(PORT_FX_FILL_NORMAL); i++)
+        PortFxFillTake(0.07f, true, PORT_FX_FILL_NORMAL);
+    *farScreens = *nearScreens = 0.0f;
+    for (int i = 0; i < farQuads + nearQuads; i++) {
+        float nearness = i < farQuads ? 0.0f : 1.0f;
+        float quad = 0.05f * PortFxFlameFit(nearness) * PortFxFlameFit(nearness);
+        if (PortFxFillExhausted(PORT_FX_FILL_FLAME))
+            PortFxFlameLost(PORT_FX_FLAME_BUDGET);
+        else if (PortFxFillTake(quad, false, PORT_FX_FILL_FLAME, false, nearness))
+            *(i < farQuads ? farScreens : nearScreens) += quad;
+    }
+}
+
+// Verify near flames keep their size first and interiors keep a larger share.
+static void CheckFlameContext()
+{
+    ResetFill();
+    PortFxFillSetCap(25);
+    PortFxFillSetBudget(28);
+    PortFxFlameSetContext(false, 10.0f, 20.0f, 5.0f);
+    CHECK(PortFxFlameNearness(10.0f, 25.0f, 5.0f) == 1.0f);
+    CHECK(Near(PortFxFlameNearness(18.0f, 20.0f, 5.0f), 0.5f));
+    CHECK(PortFxFlameNearness(10.0f, 20.0f, 16.0f) == 0.0f);
+
+    // Many far flames shrink and thin out while a near fire keeps its full size.
+    float farScreens, nearScreens;
+    for (int frame = 0; frame < 20; frame++)
+        DrawFarThenNear(120, 10, &farScreens, &nearScreens);
+    CHECK(PortFxFlameFit(1.0f) == 1.0f && PortFxFlameFit(0.0f) == 0.5f);
+    CHECK(Near(nearScreens, 0.50f));
+    CHECK(farScreens > 0.10f && farScreens + nearScreens <= 1.40f);
+
+    // A large near fire still leaves far flames a small part.
+    for (int frame = 0; frame < 80; frame++)
+        DrawFarThenNear(40, 80, &farScreens, &nearScreens);
+    CHECK(farScreens > 0.10f && farScreens < nearScreens);
+    CHECK(farScreens + nearScreens <= 1.45f);
+    float outdoors = nearScreens;
+
+    // The same fire gets more of the same budget indoors.
+    PortFxFlameSetContext(true, 10.0f, 20.0f, 5.0f);
+    for (int frame = 0; frame < 80; frame++)
+        DrawFarThenNear(0, 80, &farScreens, &nearScreens);
+    CHECK(nearScreens > outdoors * 1.3f && nearScreens <= 2.80f * 0.88f);
+
+    // A fixed test share turns the context and the distance off.
+    PortFxFillSetFlameShare(50);
+    CHECK(PortFxFlameNearness(100.0f, 20.0f, 5.0f) == 1.0f);
+    PortFxFillSetFlameShare(-1);
+    PortFxFlameSetContext(false, 0.0f, 0.0f, 0.0f);
 }
 
 // Verify flame loss counters accumulate per reason and reset with their window.
@@ -678,6 +746,7 @@ int main()
     CheckFlameSoftClamp();
     CheckFlameTotals();
     CheckFlameShare();
+    CheckFlameContext();
     CheckFlameLosses();
     if (failures)
         return 1;

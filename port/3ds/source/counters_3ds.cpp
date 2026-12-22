@@ -1083,12 +1083,12 @@ void WriteVisibility(const Totals &t, const char *label = NULL)
         const unsigned *lost = fx.flameLost;
         snprintf(fill + fillStart, sizeof(fill) - fillStart,
                  "emitted=%.2f no_pool=%.2f evicted=%.2f drawn=%.2f budget=%.2f alpha=%.2f culled=%.2f clipped=%.2f "
-                 "screens=%.2f all_screens=%.2f fit=%.2f",
+                 "screens=%.2f all_screens=%.2f fit=%.2f fit_far=%.2f",
                  fx.flameEmitted / frames, lost[PORT_FX_FLAME_NO_POOL] / frames, lost[PORT_FX_FLAME_EVICTED] / frames,
                  fx.flameDrawnParticles / frames, lost[PORT_FX_FLAME_BUDGET] / frames,
                  lost[PORT_FX_FLAME_ALPHA] / frames, lost[PORT_FX_FLAME_CULLED] / frames,
                  lost[PORT_FX_FLAME_CLIPPED] / frames, fx.flameDrawnScreens / frames, fx.drawnScreens / frames,
-                 PortFxFlameFit());
+                 PortFxFlameFit(1.0f), PortFxFlameFit(0.0f));
         PortDiagReport(label ? "counters fx flame snap" : "counters fx flame", fill);
     }
 

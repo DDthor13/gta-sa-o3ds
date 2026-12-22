@@ -14,6 +14,8 @@ extern void FxQuadBatchEnd();
 #include "../Pipes/CustomBuildingRenderer.h"
 #include "../RwStuff/TxdStore.h"
 #ifdef PLATFORM_3DS
+#include "../Core/Game.h"
+#include "../Core/player.h"
 #include "update_stage_3ds.h"
 #include "fx_fill_3ds.h"
 #else
@@ -151,7 +153,11 @@ void FxManager_c::Render(RwCamera *camPtr, bool8 doHeatHaze)
 #ifdef PLATFORM_3DS
     // Reset particle fill tracking on the main pass and heat-haze bounds on the mask pass.
     if (!doHeatHaze)
+    {
+        const CVector player = FindPlayerCoors();
+        PortFxFlameSetContext(CGame::currArea != AREA_MAIN_MAP, player.x, player.y, player.z);
         PortFxFillBeginFrame();
+    }
     else
         PortFxHeatHazeBegin();
 #endif
