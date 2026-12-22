@@ -28,6 +28,7 @@
 #include "vehicle_lod_3ds.h"
 #include "diagnostics_screen_3ds.h"
 #include "early_screen_3ds.h"
+#include "frame_split_3ds.h"
 #include "gpu_release_3ds.h"
 #include "grass_3ds.h"
 #include "memory_3ds.h"
@@ -1294,6 +1295,9 @@ int main(int argc, char **argv)
     PortPlayerCacheFlush();
     // Remove test fixture lights from the scene before world teardown.
     PortTestHarnessShutdown();
+#ifdef GTASA_3DS_PED_ROOT_CHECK
+    PortPedRootCheckWrite("exit");
+#endif
     // Destroy world entities before shutting down audio so vehicle radio teardown stays valid.
     if (gGameState == GS_PLAYING_GAME)
         CGame::Shutdown();

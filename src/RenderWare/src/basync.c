@@ -78,6 +78,7 @@ static void FrameSyncHierarchyRecurse(RwFrame *frame, RwInt32 flags)
         {
 #ifdef PLATFORM_3DS
             PORT_FRAME_SPLIT_MATRIX(frame);
+            PORT_PED_ROOT_CHECK_REBUILT(frame);
             PortMatrixMultiplyAffine(&frame->ltm, &frame->modelling, &RwFrameGetParent(frame)->ltm);
 #else
             RwMatrixMultiply(&frame->ltm, &frame->modelling, &RwFrameGetParent(frame)->ltm);
@@ -245,6 +246,7 @@ static void FrameSyncHierarchyLTMRecurse(RwFrame *frame, RwInt32 flags)
         {
 #ifdef PLATFORM_3DS
             PORT_FRAME_SPLIT_MATRIX(frame);
+            PORT_PED_ROOT_CHECK_REBUILT(frame);
             PortMatrixMultiplyAffine(&frame->ltm, &frame->modelling, &RwFrameGetParent(frame)->ltm);
 #else
             RwMatrixMultiply(&frame->ltm, &frame->modelling, &RwFrameGetParent(frame)->ltm);
@@ -262,6 +264,28 @@ static void FrameSyncHierarchyLTMRecurse(RwFrame *frame, RwInt32 flags)
         frame = frame->next;
     }
 }
+
+#ifdef PLATFORM_3DS
+/* Rebuild only the LTMs from below the root down to one frame, as the full walk would:
+ * - rootFlags are the root's subtree flags, and the result adds those of the frames passed
+ * - frame flags stay set, so that paths sharing a frame see the same ones */
+RwInt32 _rwFramePortSyncPathLTM(RwFrame *frame, RwInt32 rootFlags)
+{
+    RwFrame *parent = RwFrameGetParent(frame);
+    RwInt32 accumflags;
+
+    if (!parent)
+        return rootFlags;
+
+    accumflags = _rwFramePortSyncPathLTM(parent, rootFlags) | rwObjectGetPrivateFlags(frame);
+    if (accumflags & rwFRAMEPRIVATESUBTREESYNCLTM)
+    {
+        PORT_PED_ROOT_CHECK_REBUILT(frame);
+        PortMatrixMultiplyAffine(&frame->ltm, &frame->modelling, &parent->ltm);
+    }
+    return accumflags;
+}
+#endif
 
 void _rwFrameSyncHierarchyLTM(RwFrame *frame)
 {

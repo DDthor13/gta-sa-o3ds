@@ -1,4 +1,7 @@
 #include "baframe.h"
+#ifdef GTASA_3DS_PED_ROOT_CHECK
+#include "frame_split_3ds.h"
+#endif
 
 /* The numbers left in this file: the free list's block size and the static plugins' size rounded up to 4 bytes (#4452) */
 
@@ -320,6 +323,10 @@ RwMatrix *RwFrameGetLTM(RwFrame *frame)
     {
         _rwFrameSyncHierarchyLTM(RwFrameGetRootMacro(frame));
     }
+#ifdef GTASA_3DS_PED_ROOT_CHECK
+    if (rwObjectTestPrivateFlags(frame, PORT_PED_ROOT_CHECK_STALE))
+        portPedRootCheck.staleReads++;
+#endif
 
     return &frame->ltm;
 }

@@ -120,4 +120,45 @@ void PortFrameSplitWalkPools();
 
 #endif
 
+#ifdef GTASA_3DS_PED_ROOT_CHECK
+
+// Private flag of a pedestrian's frame whose LTM the root shortcut left old
+#define PORT_PED_ROOT_CHECK_STALE 0x80
+
+// Totals since the start of the run
+typedef struct PortPedRootCheck {
+    // Pedestrians the shortcut took, those of them in vehicles, and dirty ones left to the full sync
+    unsigned peds;
+    unsigned inVehicle;
+    unsigned left;
+    // Matrices compared with the full sync's, and the differing ones
+    unsigned matrices;
+    unsigned different;
+    // Objects on frames whose sync the shortcut does not call
+    unsigned objects;
+    // Frames left old, and reads of such a frame
+    unsigned stale;
+    unsigned staleReads;
+    // Hierarchies too large to compare
+    unsigned skipped;
+} PortPedRootCheck;
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+extern PortPedRootCheck portPedRootCheck;
+#ifdef __cplusplus
+}
+void PortPedRootCheckWrite(const char *label);
+void PortPedRootCheckLayout(const char *detail);
+// Logs the first few differing matrices
+void PortPedRootCheckDifferent(int model, const char *frame, const float *got, const float *full);
+#endif
+
+#define PORT_PED_ROOT_CHECK_REBUILT(frame)                                                                             \
+    rwObjectSetPrivateFlags(frame, rwObjectGetPrivateFlags(frame) & ~PORT_PED_ROOT_CHECK_STALE)
+#else
+#define PORT_PED_ROOT_CHECK_REBUILT(frame)
+#endif
+
 #endif
