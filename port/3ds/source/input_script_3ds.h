@@ -158,7 +158,10 @@ enum Port3dsScriptCommand
     PORT3DS_SCRIPT_TOUCH,
     // remap 0|1: drive the game through the default or the stored control map.
     PORT3DS_SCRIPT_REMAP,
-    // aimheli 0|1: aim the Rhino cannon at police helicopters by C-Stick and fire.
+    // aimheli 0|1 [TILT]: aim the Rhino cannon at police helicopters by C-Stick and fire:
+    // - TILT is the highest camera pitch in degrees above level (0..20), 4 by default
+    // - the steering stops one degree below it, which the camera's easing takes up
+    // - a helicopter that needs a higher pitch is followed sideways, but not fired at
     PORT3DS_SCRIPT_AIM_HELI,
     // drive X Y SPEED [LABEL [leg]]: drive the player's vehicle to a point by pad input:
     // - ends on arrival, moving the clock to the next step's time, which is the time limit
@@ -463,6 +466,18 @@ const float PORT3DS_AIM_ELEVATION_RATE = 12.0f;
 const float PORT3DS_AIM_ELEVATION_EASE = 24.0f;
 // Horizontal distance in metres beyond which a target is not followed.
 const float PORT3DS_AIM_FOLLOW_RANGE = 90.0f;
+// Gun elevation in degrees that the turret takes above the chase camera's pitch.
+const float PORT3DS_AIM_CAMERA_ELEVATION = 15.0f;
+// Camera pitch caps of the aimheli command in degrees above level:
+// - at the highest the gun comes within a degree of its own limit
+// - the default keeps the chase camera above the turret top, which it passes near 6
+enum
+{
+    PORT3DS_AIM_TILT_MAX = 20,
+    PORT3DS_AIM_TILT_DEFAULT = 4,
+};
+// Degrees the steering stays below the cap, as the camera eases on past its goal.
+const float PORT3DS_AIM_TILT_MARGIN = 1.0f;
 // Bounds in degrees of the targets followed, and what is added to them for the current one:
 // - off the bow while a drive step runs, any direction otherwise
 // - elevation, as a target near overhead would spin the camera
@@ -485,6 +500,12 @@ void Port3dsAimSolve(float right, float forward, float up, Port3dsAimSolution *s
 int Port3dsAimSelect(const Port3dsAimSolution *solutions, int count, int current, float gunYaw);
 // Return true for a target worth turning to; the current one is kept longer.
 bool Port3dsAimFollows(const Port3dsAimSolution &solution, bool driving, bool current);
+// Return the highest gun elevation steered to under a camera pitch cap.
+float Port3dsAimCeiling(float tilt);
+// Return the gun elevation steered to for a target under a camera pitch cap.
+float Port3dsAimElevation(const Port3dsAimSolution &solution, float tilt);
+// Return true for a target above the gun elevation that this camera pitch gives.
+bool Port3dsAimAbove(const Port3dsAimSolution &solution, float tilt);
 // Ease a turn rate toward the one that closes an angle error, within a limit and slowing before the target.
 float Port3dsAimRate(float rate, float error, float limit, float ease, float seconds);
 // Return the turn rate the car camera adds itself to fall in behind a moving vehicle:
@@ -492,6 +513,10 @@ float Port3dsAimRate(float rate, float error, float limit, float ease, float sec
 float Port3dsAimSwing(float speed, float offDegrees, float distance);
 // Add up the gap between wanted and measured turn rates, which cancels what the swing misses.
 float Port3dsAimTrim(float trim, float rateError, float seconds);
+// Limit an upward trim so that rate and trim slow down into a ceiling:
+// - room is the number of degrees left below the ceiling
+// - past the ceiling they turn the camera back down
+float Port3dsAimCapTrim(float trim, float rate, float room);
 // Convert camera turn rates in degrees per second to the C-Stick deflection that gives them.
 void Port3dsAimStick(float yawRate, float elevationRate, const Port3dsStickConfig &config, int *stickX, int *stickY);
 // Return true when both angle errors place the shot on the target body.

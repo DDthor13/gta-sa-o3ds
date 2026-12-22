@@ -10,16 +10,25 @@
 # cannon. The tank command keeps its tank whole, whatever hits it. It halts
 # twice a leg to fire; on the move only helicopters ahead of it are aimed at.
 # The camera is steered at up to 40 degrees a second, eased in and out;
-# its own swing behind the tank can exceed that for a moment.
+# its own swing behind the tank can exceed that for a moment. It is pitched
+# no higher than 4 degrees above level, which keeps it above the turret top:
+# near 6 degrees it drops below that, and from 12 it lies on the ground
+# behind the hull. The steering stops at 3 degrees, as the camera eases on
+# a little past where it is steered. A helicopter that needs more than 4
+# degrees is followed sideways only and is not fired at until it is lower
+# again. aimheli 1 TILT sets another cap, up to 20 degrees.
 # A drive that arrives moves the clock on to the next step's time, so the
 # gap between them is a time limit and not a wait.
 # Log lines: cannon, heli hit, roadblock, leg, road, aim, pursuit, tally,
-# aim cone, aim turn, road tally, stuck, stuck pair. The pursuit line gives
-# at each snap the stars, the police helicopters in the air, the news
-# helicopter the game sends as the second one, the roadblocks met, the
-# tank's health and the law enforcement vehicles by model. The road
-# tally counts samples off the road, and the stuck lines name vehicles
-# wedged into each other.
+# aim cone, aim turn, aim cap, road tally, stuck, stuck pair. The aim cap
+# line gives the cap, the pitch the steering stops at, the highest camera
+# pitch measured, and how often and for how many seconds the followed
+# helicopter stood above the cap, with the longest such spell. The pursuit
+# line gives at each snap the stars, the police helicopters in the air, the
+# news helicopter the game sends as the second one, the roadblocks met, the
+# tank's health and the law enforcement vehicles by model. The road tally
+# counts samples off the road, and the stuck lines name vehicles wedged
+# into each other.
 # A run passes on two leg lines, a road tally near zero, the tally line and
 # a clean exit. No number of units the game sent is a condition.
 0      name strip
@@ -38,9 +47,13 @@
 # Outbound leg, north
 9100   drive 2066 1290 12
 39000  halt  # before the first roadblock
+44000  snap out.halt1
+44100  halt
 47000  drive 2066 1430 12 out.mid
 87000  drive 2066 1540 12
 117000 halt
+122000 snap out.halt2
+122100 halt
 125000 drive 2066 1625 12 out.end leg
 # Turn left at the far junction
 155000 drive 2066 1642 5
@@ -50,11 +63,17 @@
 # Return leg, south
 211000 drive 2048 1545 12 back.start
 241000 halt
+246000 snap back.halt1
+246100 halt
 249000 drive 2048 1420 12 back.mid
 289000 drive 2048 1330 12
 319000 halt
+324000 snap back.halt2
+324100 halt
 327000 drive 2048 1230 12 back.end leg
 357000 halt
+362000 snap back.halt3
+362100 halt
 365000 aimheli 0
 365100 tally
 366000 snap finish

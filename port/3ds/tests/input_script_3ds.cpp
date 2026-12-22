@@ -1331,7 +1331,8 @@ static void CheckStripCommands()
                                   "40 drive 1 2 1 out.end leg\n50 roadblock 2038 1392 2076 -1396\n60 tally\n",
                                   &script) == 0);
     CHECK(script.count == 7);
-    CHECK(script.steps[0].command == PORT3DS_SCRIPT_AIM_HELI && script.steps[0].args[0] == 1);
+    CHECK(script.steps[0].command == PORT3DS_SCRIPT_AIM_HELI && script.steps[0].args[0] == 1 &&
+          script.steps[0].args[1] == PORT3DS_AIM_TILT_DEFAULT);
     CHECK(script.steps[1].command == PORT3DS_SCRIPT_AIM_HELI && script.steps[1].args[0] == 0);
     CHECK(script.steps[2].command == PORT3DS_SCRIPT_DRIVE && script.steps[2].steer &&
           script.steps[2].targetX == 2048 && script.steps[2].targetY == -1330 && script.steps[2].args[2] == 12 &&
@@ -1343,7 +1344,10 @@ static void CheckStripCommands()
           script.steps[5].args[0] == 2038 && script.steps[5].args[1] == 1392 && script.steps[5].args[2] == 2076 &&
           script.steps[5].args[3] == -1396);
     CHECK(script.steps[6].command == PORT3DS_SCRIPT_TALLY);
-    static const char *const bad[] = {"0 aimheli",          "0 aimheli 2",          "0 aimheli 1 1",
+    CHECK(Port3dsParseInputScript("0 aimheli 1 0\n10 aimheli 1 20\n", &script) == 0);
+    CHECK(script.steps[0].args[1] == 0 && script.steps[1].args[0] == 1 && script.steps[1].args[1] == 20);
+    static const char *const bad[] = {"0 aimheli",          "0 aimheli 2",          "0 aimheli 1 21",
+                                      "0 aimheli 1 -1",     "0 aimheli 1 5 5",
                                       "0 drive 1 2",        "0 drive 1 2 0",        "0 drive 1 2 41",
                                       "0 drive 4001 2 10",  "0 drive 1 2 10 a/b",   "0 drive 1 2 10 a stop",
                                       "0 drive 1 2 10 a leg b", "0 roadblock 1 2 3", "0 roadblock 1 2 3 4 5",
@@ -1709,6 +1713,30 @@ static void CheckAimTurn()
     CHECK(!Port3dsAimFollows(aim, false, false) && Port3dsAimFollows(aim, false, true));
     Port3dsAimSolve(0.0f, 5.0f, 12.0f, &aim);
     CHECK(!Port3dsAimFollows(aim, false, true));
+
+    // A camera pitched 5 degrees gives the gun 20 degrees of elevation.
+    // The steering stops a degree short of that, at 19 degrees.
+    // The targets stand at 19.9 and 20.1 degrees, then below the gun's range.
+    CHECK(Near(Port3dsAimCeiling(5.0f), 19.0f));
+    Port3dsAimSolve(0.0f, 30.0f, 10.211f, &aim);
+    CHECK(Near(aim.elevation, 19.9f) && !Port3dsAimAbove(aim, 5.0f) && Near(Port3dsAimElevation(aim, 5.0f), 19.0f));
+    Port3dsAimSolve(0.0f, 30.0f, 10.310f, &aim);
+    CHECK(Near(aim.elevation, 20.1f) && Port3dsAimAbove(aim, 5.0f) && Near(Port3dsAimElevation(aim, 5.0f), 19.0f));
+    CHECK(!Port3dsAimAbove(aim, 6.0f) && Near(Port3dsAimElevation(aim, 6.0f), 20.0f));
+    CHECK(Near(Port3dsAimElevation(aim, 7.0f), 20.1f));
+    Port3dsAimSolve(0.0f, 30.0f, -8.0f, &aim);
+    CHECK(!Port3dsAimAbove(aim, 0.0f) && Near(Port3dsAimElevation(aim, 0.0f), PORT3DS_AIM_ELEVATION_MIN));
+    // The trim is left alone far under the ceiling, and cut near it.
+    CHECK(Near(Port3dsAimCapTrim(5.0f, 10.0f, 20.0f), 5.0f) && Near(Port3dsAimCapTrim(-2.0f, 0.0f, 0.0f), -2.0f));
+    CHECK(Near(Port3dsAimCapTrim(3.0f, 0.0f, 0.0f), 0.0f) && Near(Port3dsAimCapTrim(1.0f, 6.0f, 1.0f), -2.0f));
+    // One degree above the ceiling the rate and the trim together turn down.
+    CHECK(Near(Port3dsAimCapTrim(0.0f, -2.0f, -1.0f), -2.0f));
+    // The highest tilt steers the gun to a degree below its limit.
+    // No tilt steers the gun above that limit.
+    Port3dsAimSolve(0.0f, 20.0f, 20.0f, &aim);
+    CHECK(Port3dsAimAbove(aim, PORT3DS_AIM_TILT_MAX) &&
+          Near(Port3dsAimElevation(aim, PORT3DS_AIM_TILT_MAX), PORT3DS_AIM_ELEVATION_MAX - PORT3DS_AIM_TILT_MARGIN) &&
+          Near(Port3dsAimElevation(aim, 40.0f), PORT3DS_AIM_ELEVATION_MAX));
 }
 
 // Verify the halt command, its brake and handbrake, and the road checks of driven vehicles.

@@ -783,7 +783,9 @@ bool ParseCommand(int command, char **fields, int count, Port3dsScriptStep *step
         value[2] = 1;
         break;
     case PORT3DS_SCRIPT_AIM_HELI:
-        if (count != 1 || !ParseNumber(fields[0], 0, 1, &value[0]))
+        value[1] = PORT3DS_AIM_TILT_DEFAULT;
+        if (count < 1 || count > 2 || !ParseNumber(fields[0], 0, 1, &value[0]) ||
+            (count == 2 && !ParseNumber(fields[1], 0, PORT3DS_AIM_TILT_MAX, &value[1])))
             return false;
         break;
     case PORT3DS_SCRIPT_DRIVE:
@@ -1302,6 +1304,25 @@ bool Port3dsAimFollows(const Port3dsAimSolution &solution, bool driving, bool cu
     return !driving || fabsf(solution.yaw) <= PORT3DS_AIM_DRIVING_YAW + keep;
 }
 
+float Port3dsAimCeiling(float tilt)
+{
+    float highest = tilt + PORT3DS_AIM_CAMERA_ELEVATION - PORT3DS_AIM_TILT_MARGIN;
+    return highest > PORT3DS_AIM_ELEVATION_MAX ? PORT3DS_AIM_ELEVATION_MAX : highest;
+}
+
+float Port3dsAimElevation(const Port3dsAimSolution &solution, float tilt)
+{
+    float highest = Port3dsAimCeiling(tilt);
+    return solution.elevation > highest                     ? highest
+           : solution.elevation < PORT3DS_AIM_ELEVATION_MIN ? PORT3DS_AIM_ELEVATION_MIN
+                                                            : solution.elevation;
+}
+
+bool Port3dsAimAbove(const Port3dsAimSolution &solution, float tilt)
+{
+    return solution.elevation > tilt + PORT3DS_AIM_CAMERA_ELEVATION;
+}
+
 float Port3dsAimRate(float rate, float error, float limit, float ease, float seconds)
 {
     error = Wrap(error);
@@ -1332,6 +1353,12 @@ float Port3dsAimTrim(float trim, float rateError, float seconds)
 {
     trim += rateError * AIM_TRIM_RATE * seconds;
     return trim > AIM_TRIM_MAX ? AIM_TRIM_MAX : trim < -AIM_TRIM_MAX ? -AIM_TRIM_MAX : trim;
+}
+
+float Port3dsAimCapTrim(float trim, float rate, float room)
+{
+    float most = room * AIM_RATE_GAIN - rate;
+    return trim > most ? most : trim;
 }
 
 void Port3dsAimStick(float yawRate, float elevationRate, const Port3dsStickConfig &config, int *stickX, int *stickY)
