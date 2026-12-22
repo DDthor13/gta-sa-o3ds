@@ -812,6 +812,58 @@ static void TestWindowAlphaBatchingAndInvalidation()
     CHECK(PortVehicleBatchShouldSkipPanelAtomic(windscreen, fullOpaque, shotRFAlpha, false, true));
 }
 
+PortVehicleMeshLook MakeLook()
+{
+    static const int texture = 0;
+    PortVehicleMeshLook look;
+    look.texture = &texture;
+    look.envTexture = NULL;
+    look.color = 0xFF202020u;
+    look.envScales = 0u;
+    look.surfaceAmbient = 0.5f;
+    look.surfaceDiffuse = 0.75f;
+    look.specularity = 0.0f;
+    look.envShininess = 0u;
+    look.passMask = 0u;
+    look.envScrolled = false;
+    look.glass = false;
+    look.vertexAlpha = false;
+    return look;
+}
+
+void TestMeshRuns()
+{
+    static const int other = 0;
+    const PortVehicleMeshLook base = MakeLook();
+    CHECK(PortVehicleMeshLookEqual(base, MakeLook()));
+
+    // Every field reaches the picture, so each one alone ends a run.
+    PortVehicleMeshLook changed[12];
+    for (int i = 0; i < 12; i++)
+        changed[i] = base;
+    changed[0].texture = &other;
+    changed[1].envTexture = &other;
+    changed[2].envScrolled = true;
+    changed[3].color ^= 1u;
+    changed[4].envScales = 1u;
+    changed[5].surfaceAmbient = 0.25f;
+    changed[6].surfaceDiffuse = 0.25f;
+    changed[7].specularity = 0.5f;
+    changed[8].envShininess = 1u;
+    changed[9].passMask = 1u;
+    changed[10].glass = true;
+    changed[11].vertexAlpha = true;
+    for (int i = 0; i < 12; i++)
+        CHECK(!PortVehicleMeshLookEqual(base, changed[i]));
+
+    // Only back to back lists of whole triangles join into one draw.
+    CHECK(PortVehicleMeshJoins(true, 30u, 12u, true, 42u));
+    CHECK(!PortVehicleMeshJoins(true, 30u, 12u, true, 45u));
+    CHECK(!PortVehicleMeshJoins(true, 30u, 11u, true, 41u));
+    CHECK(!PortVehicleMeshJoins(false, 30u, 12u, false, 42u));
+    CHECK(!PortVehicleMeshJoins(true, 30u, 12u, false, 42u));
+}
+
 int main()
 {
     TestEligibility();
@@ -822,6 +874,7 @@ int main()
     TestGroupSortOrder();
     TestPacked24BoundsAndQuantization();
     TestWindowAlphaBatchingAndInvalidation();
+    TestMeshRuns();
     if (failures)
         fprintf(stderr, "%d failure(s)\n", failures);
     return failures ? 1 : 0;

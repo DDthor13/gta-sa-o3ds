@@ -550,6 +550,38 @@ inline bool PortVehicleBatchComputePackBounds(const float *positions, unsigned p
     return true;
 }
 
+// Everything one vehicle mesh draw takes from its material, after the paint rules.
+struct PortVehicleMeshLook {
+    const void *texture;
+    const void *envTexture;
+    uint32_t color;
+    uint32_t envScales;
+    float surfaceAmbient;
+    float surfaceDiffuse;
+    float specularity;
+    uint8_t envShininess;
+    uint8_t passMask;
+    // The material already moved its scrolling map this frame.
+    bool envScrolled;
+    bool glass;
+    bool vertexAlpha;
+};
+
+inline bool PortVehicleMeshLookEqual(const PortVehicleMeshLook &a, const PortVehicleMeshLook &b)
+{
+    return a.color == b.color && a.texture == b.texture && a.passMask == b.passMask && a.glass == b.glass &&
+           a.vertexAlpha == b.vertexAlpha && a.surfaceAmbient == b.surfaceAmbient &&
+           a.surfaceDiffuse == b.surfaceDiffuse && a.specularity == b.specularity && a.envTexture == b.envTexture &&
+           a.envScrolled == b.envScrolled && a.envScales == b.envScales && a.envShininess == b.envShininess;
+}
+
+// Triangle lists stored back to back draw as one; strips would gain bridging triangles.
+inline bool PortVehicleMeshJoins(bool list, uint32_t firstIndex, uint32_t numIndices, bool nextList,
+                                 uint32_t nextFirstIndex)
+{
+    return list && nextList && numIndices % 3 == 0 && firstIndex + numIndices == nextFirstIndex;
+}
+
 inline float PortVehicleBatchMatrixDeterminant3x3(const float m[4][3])
 {
     const float c0 = m[1][1] * m[2][2] - m[1][2] * m[2][1];

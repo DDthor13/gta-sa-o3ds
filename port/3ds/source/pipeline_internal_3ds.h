@@ -320,9 +320,9 @@ void FillStaticInstanceSource(RpGeometry *geometry, const RpInterpolator &interp
 // Vehicle panel-batch hooks defined in vehicle_panel_batch_3ds.cpp.
 void DestroyPanelBatch(PanelBatch *batch);
 bool ActivePanelBatchMeshMask(RwUInt16 meshIndex, const PanelBatch **outBatch, RwUInt32 *outMask);
-bool RenderPanelBatchMesh(const GeometryInstance *instance, const PanelBatch *batch, RwUInt16 i, RwUInt32 activeMask,
-                          RwUInt32 flags, PortAtomicRender render, bool lit, const PortWorldVertex *vertices,
-                          bool counted, PortDrawClass drawClass);
+bool RenderPanelBatchMesh(const GeometryInstance *instance, const PanelBatch *batch, RwUInt16 i, RwUInt16 count,
+                          RwUInt32 activeMask, RwUInt32 flags, PortAtomicRender render, bool lit,
+                          const PortWorldVertex *vertices, bool counted, PortDrawClass drawClass);
 int PanelBatchAtomicModelTriangles(const RpAtomic *atomic, int defaultTriangles);
 
 // Geometry cache capture hook defined in geocache_build_3ds.cpp.
