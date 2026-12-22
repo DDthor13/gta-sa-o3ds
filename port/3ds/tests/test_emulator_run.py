@@ -18,6 +18,7 @@ import time
 from types import SimpleNamespace
 import unittest
 from unittest import mock
+import zlib
 
 ROOT = Path(__file__).resolve().parents[3]
 SPEC = importlib.util.spec_from_file_location("emulator_run", ROOT / "port" / "3ds" / "tools" / "emulator-run.py")
@@ -60,6 +61,79 @@ class GameLog:
 
     def everything(self):
         return b"".join(self.lines)
+
+
+def read_png(path):
+    # Width, height and RGB rows of a picture the runner wrote
+    data = Path(path).read_bytes()
+    width, height = struct.unpack(">II", data[16:24])
+    position, packed = 8, b""
+    while position < len(data):
+        size, kind = struct.unpack(">I4s", data[position:position + 8])
+        if kind == b"IDAT":
+            packed += data[position + 8:position + 8 + size]
+        position += 12 + size
+    lines = zlib.decompress(packed)
+    stride = width * 3 + 1
+    return width, height, b"".join(lines[y * stride + 1:(y + 1) * stride] for y in range(height))
+
+
+def top_screen_frame(columns, colour):
+    # A top screen frame as the game holds it: column after column, bottom up, blue first
+    frame = bytearray()
+    for x in range(columns):
+        for up in range(240):
+            frame.extend(bytes(reversed(colour(x, 239 - up))))
+    return bytes(frame)
+
+
+class FakeGame(emulator_run.RPCClient):
+    # Answers the memory requests of a capture from a game with two top screen frames
+    PAGE = 0x10002000
+    FRAMES = (0x3008CA00, 0x30000000)
+
+    def __init__(self, frames, mode=0x101, processes=(11,), clock=None, present_during=(), slow_chunks=()):
+        self.frames = frames
+        self.mode = mode
+        self.processes = processes
+        self.clock = clock
+        # Numbers of the 32 KiB reads the game presents a frame during, or that take long
+        self.present_during = set(present_during)
+        self.slow_chunks = set(slow_chunks)
+        self.shown = 0
+        self.selected = None
+        self.reads = []
+        self.chunks = 0
+
+    def record(self):
+        slots = b"".join(struct.pack("<7I", 1 - slot, address, address, 720, self.mode, 1 - slot, 0)
+                         for slot, address in enumerate(self.FRAMES))
+        return bytes([self.shown, 0, 0, 0]) + slots
+
+    def request(self, packet_type, arguments=(0, 0)):
+        first, second = arguments
+        if packet_type == emulator_run.RPC_PROCESS_LIST:
+            return struct.pack("<I", len(self.processes)) + b"".join(
+                struct.pack("<IQ8s", process, 0, b"game") for process in self.processes)
+        if packet_type == emulator_run.RPC_SELECT_PROCESS:
+            self.selected = second
+            return b""
+        if packet_type != emulator_run.RPC_READ_MEMORY:
+            raise AssertionError(f"unexpected packet type {packet_type}")
+        self.reads.append((first, second))
+        page = first & ~0xFFF
+        if page == self.PAGE and first - page >= 0x200:
+            return self.record()[first - page - 0x200:][:second]
+        for slot, address in enumerate(self.FRAMES):
+            if address <= first < address + len(self.frames[slot]):
+                if second > 8:
+                    self.chunks += 1
+                    if self.chunks in self.present_during:
+                        self.shown = 1 - self.shown
+                    if self.chunks in self.slow_chunks:
+                        self.clock.now += 0.03
+                return self.frames[slot][first - address:][:second]
+        return bytes(second)
 
 
 class EmulatorRunTests(unittest.TestCase):
@@ -127,6 +201,125 @@ sdmc_directory=/private/assets/
             data = (output / name).read_bytes()
             self.assertTrue(data.startswith(b"\x89PNG\r\n\x1a\n"))
             self.assertEqual(struct.unpack(">II", data[16:24]), dimensions)
+
+    def test_wide_capture_holds_the_full_width_with_the_bottom_screen_centred(self):
+        screenshot = bytearray([255, 0, 0] * (400 * 480))
+        for y in range(240, 480):
+            for x in range(40, 360):
+                screenshot[(y * 400 + x) * 3:(y * 400 + x) * 3 + 3] = b"\x00\xff\x00"
+        wide = b"".join(bytes([x % 256, y, x // 256]) for y in range(240) for x in range(800))
+        output = Path(self.temporary.name)
+        emulator_run.save_screenshots(output, 400, 480, bytes(screenshot), wide)
+        self.assertEqual(read_png(output / "top.png"), (800, 240, wide))
+        self.assertEqual(read_png(output / "bottom.png"), (320, 240, b"\x00\xff\x00" * (320 * 240)))
+        width, height, rows = read_png(output / "screens.png")
+        self.assertEqual((width, height), (800, 480))
+        self.assertEqual(rows[:800 * 240 * 3], wide)
+        lower = b"\x00\x00\x00" * 240 + b"\x00\xff\x00" * 320 + b"\x00\x00\x00" * 240
+        self.assertEqual(rows[800 * 240 * 3:], lower * 240)
+
+    def test_capture_in_the_400_pixel_mode_is_the_screenshot_as_before(self):
+        screenshot = bytes(range(256)) * (400 * 480 * 3 // 256)
+        output = Path(self.temporary.name)
+        emulator_run.save_screenshots(output, 400, 480, screenshot, None)
+        self.assertEqual(read_png(output / "screens.png"), (400, 480, screenshot))
+        self.assertEqual(read_png(output / "top.png"), (400, 240, screenshot[:400 * 240 * 3]))
+        self.assertEqual(read_png(output / "bottom.png")[:2], (320, 240))
+        for mode in (0x141, 0x121):
+            game = FakeGame((b"", b""), mode=mode)
+            with mock.patch.object(emulator_run, "time", StepClock()):
+                self.assertIsNone(game.wide_top())
+            # Only the display pages are read: no byte of a frame
+            self.assertTrue(all(address in range(0x10000000, 0x10003000) for address, _ in game.reads))
+
+    def test_top_frame_names_the_presented_slot_and_the_wide_mode(self):
+        def record(shown, mode, stride=720, addresses=FakeGame.FRAMES):
+            return bytes([shown, 1, 0, 0]) + b"".join(struct.pack("<7I", 0, address, address, stride, mode, 0, 0)
+                                                     for address in addresses)
+
+        self.assertEqual(emulator_run.top_frame(record(0, 0x101)), (0, 0x3008CA00, True))
+        self.assertEqual(emulator_run.top_frame(record(1, 0x101)), (1, 0x30000000, True))
+        self.assertEqual(emulator_run.top_frame(record(1, 0x141)), (1, 0x30000000, False))
+        self.assertEqual(emulator_run.top_frame(record(0, 0x121)), (0, 0x3008CA00, False))
+        self.assertEqual(emulator_run.top_frame(record(0, 0x101, addresses=(0x14000000, 0))), (0, 0x14000000, True))
+        # Not a BGR8 top screen record: other pixel format, row size, address, slot or length
+        self.assertIsNone(emulator_run.top_frame(record(0, 0x102)))
+        self.assertIsNone(emulator_run.top_frame(record(0, 0x101, stride=480)))
+        self.assertIsNone(emulator_run.top_frame(record(0, 0x101, addresses=(0x08000000, 0x30000000))))
+        self.assertIsNone(emulator_run.top_frame(record(2, 0x101)))
+        self.assertIsNone(emulator_run.top_frame(bytes(60)))
+        self.assertIsNone(emulator_run.top_frame(b""))
+
+    def test_upright_top_turns_the_frame_into_rows(self):
+        colour = lambda x, y: (x % 256, y, x // 256)
+        rows = emulator_run.upright_top(top_screen_frame(800, colour), 800)
+        self.assertEqual(rows, b"".join(bytes(colour(x, y)) for y in range(240) for x in range(800)))
+
+    def test_wide_top_fetches_the_whole_frame_before_reading_it(self):
+        colour = lambda x, y: (x % 256, y, 7)
+        game = FakeGame((top_screen_frame(800, colour), bytes(576000)))
+        with mock.patch.object(emulator_run, "time", StepClock()):
+            rows = game.wide_top()
+        self.assertEqual(rows, b"".join(bytes(colour(x, y)) for y in range(240) for x in range(800)))
+        self.assertEqual(game.selected, 11)
+        frame_reads = [read for read in game.reads if read[0] >= FakeGame.FRAMES[0]]
+        self.assertEqual(frame_reads[0], (FakeGame.FRAMES[0], 4))
+        self.assertEqual(frame_reads[1:], [(FakeGame.FRAMES[0] + offset, min(32768, 576000 - offset))
+                                           for offset in range(0, 576000, 32768)])
+
+    def test_wide_top_reads_again_when_the_game_presents_a_frame_meanwhile(self):
+        first = top_screen_frame(800, lambda x, y: (1, 2, 3))
+        second = top_screen_frame(800, lambda x, y: (4, 5, 6))
+        # The frame in slot 0 is shown first; a present during the read moves on to slot 1
+        game = FakeGame((first, second), present_during={3})
+        with mock.patch.object(emulator_run, "time", StepClock()):
+            rows = game.wide_top()
+        self.assertEqual(rows, bytes([4, 5, 6]) * (800 * 240))
+        self.assertEqual(game.chunks, 3 + 18)
+
+    def test_wide_top_reads_again_after_a_step_slow_enough_to_hide_two_frames(self):
+        clock = StepClock()
+        game = FakeGame((top_screen_frame(800, lambda x, y: (1, 2, 3)), bytes(576000)), clock=clock, slow_chunks={5})
+        with mock.patch.object(emulator_run, "time", clock):
+            rows = game.wide_top()
+        self.assertEqual(rows, bytes([1, 2, 3]) * (800 * 240))
+        self.assertEqual(game.chunks, 5 + 18)
+
+    def test_wide_top_fails_when_every_read_sees_a_new_frame(self):
+        game = FakeGame((bytes(576000), bytes(576000)), present_during=set(range(1, 100)))
+        with mock.patch.object(emulator_run, "time", StepClock()):
+            with self.assertRaisesRegex(emulator_run.RPCError, "wide top screen changed during each of 12 reads"):
+                game.wide_top()
+        self.assertEqual(game.chunks, 12)
+
+    def test_wide_top_is_none_without_a_game_screen(self):
+        self.assertIsNone(FakeGame((b"", b""), processes=()).wide_top())
+        game = FakeGame((b"", b""))
+        game.PAGE = 0x20000000
+        self.assertIsNone(game.wide_top())
+        self.assertEqual(len(game.reads), len(emulator_run.DISPLAY_PAGES))
+
+    def test_capture_passes_the_wide_top_to_the_pictures(self):
+        client = mock.Mock()
+        client.capture.return_value = (400, 480, b"screenshot")
+        client.wide_top.return_value = b"wide"
+        with mock.patch.object(emulator_run, "RPCClient", return_value=client) as made, \
+                mock.patch.object(emulator_run, "save_screenshots") as save:
+            emulator_run.capture_with_retries(Path("/out"), ("127.0.0.1", 45988))
+        made.assert_called_once_with(address=("127.0.0.1", 45988))
+        save.assert_called_once_with(Path("/out"), 400, 480, b"screenshot", b"wide")
+        client.close.assert_called_once()
+
+    def test_capture_is_tried_again_when_the_wide_top_cannot_be_read(self):
+        client = mock.Mock()
+        client.capture.return_value = (400, 480, b"screenshot")
+        client.wide_top.side_effect = [emulator_run.RPCError("the wide top screen changed"), b"wide"]
+        with mock.patch.object(emulator_run, "RPCClient", return_value=client), \
+                mock.patch.object(emulator_run, "time", StepClock()), \
+                mock.patch.object(emulator_run, "save_screenshots") as save:
+            emulator_run.capture_with_retries(Path("/out"))
+        save.assert_called_once_with(Path("/out"), 400, 480, b"screenshot", b"wide")
+        self.assertEqual(client.capture.call_count, 2)
 
     def test_new_game_marker_exists_only_inside_the_run(self):
         profile = Path(self.temporary.name)

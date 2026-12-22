@@ -79,6 +79,15 @@ instead of copying them and have their own user directory. Azahar binds its
 screenshot RPC server to UDP port 45987 with no setting, so slot N moves it to
 45987+N with rpc-port-shim.c. Without --output a slot above 0 writes its
 artifacts to build/3ds/emulator/latest-slotN.
+
+Each capture writes screens.png, top.png and bottom.png. In the 400-pixel top
+screen modes they come from Azahar's screenshot: 400x480, 400x240 and 320x240.
+Azahar shows only the left 400 columns of the 800x240 top screen mode, so in
+that mode the runner reads the frame the game presented from the game's memory:
+top.png is 800x240 and screens.png is 800x480, with the bottom screen centred
+below. A pixel of that top screen is half as wide as it is tall on the
+console. The read counts only when the game presented no frame during it and
+is repeated otherwise, so the capture fails when no such read succeeds.
 """
 
 import argparse
@@ -138,10 +147,26 @@ COPIED_DIRECTORIES = ("config", "sysdata", "nand", "shaders")
 COPY_LIMIT = 64 * 1024 * 1024
 SEED_FILES = ("sa.ini", "gta_sa.set", "GTASAsf*.b")
 RPC_VERSION = 2
+RPC_READ_MEMORY = 1
+RPC_PROCESS_LIST = 3
+RPC_SELECT_PROCESS = 4
 RPC_TAKE_SCREENSHOT = 5
 RPC_READ_SCREENSHOT = 6
 RPC_RAW_RGB = 2
 RPC_MAX_READ = 32 * 1024
+# Pages where the game may map the display service's shared memory
+DISPLAY_PAGES = range(0x10000000, 0x10008000, 0x1000)
+# The top screen's record in it: the slot last presented, then two frame slots
+TOP_RECORD = 0x200
+TOP_RECORD_BYTES = 60
+LINEAR_HEAPS = ((0x14000000, 0x1C000000), (0x30000000, 0x40000000))
+WIDE_COLUMNS = 800
+WIDE_BYTES = WIDE_COLUMNS * 240 * 3
+WIDE_TRIES = 12
+# How long a wide read waits for the game's next frame before it starts
+PRESENT_WAIT_SECONDS = 0.05
+# A slower step of a wide read could hide two presented frames
+STEADY_STEP_SECONDS = 0.025
 USER_DIRECTORY = Path("3ds/gtasa/user")
 NATIVE_LOG = Path("3ds/gtasa/user/headless.log")
 PREVIOUS_NATIVE_LOG = Path("3ds/gtasa/user/headless.prev.log")
@@ -805,6 +830,79 @@ class RPCClient:
             pixels.extend(chunk)
         return width, height, bytes(pixels)
 
+    def read_memory(self, address, size):
+        data = bytearray()
+        while len(data) < size:
+            amount = min(RPC_MAX_READ, size - len(data))
+            chunk = self.request(RPC_READ_MEMORY, (address + len(data), amount))
+            if len(chunk) != amount:
+                raise RPCError(f"memory read of {amount} bytes at {address + len(data):#x} returned {len(chunk)}")
+            data.extend(chunk)
+        return bytes(data)
+
+    def find_top_record(self):
+        # Address of the top screen's record in the game process, or None
+        listing = self.request(RPC_PROCESS_LIST, (0, 16))
+        count = struct.unpack_from("<I", listing)[0] if len(listing) >= 4 else 0
+        for position in range(min(count, (len(listing) - 4) // 20)):
+            self.request(RPC_SELECT_PROCESS, (1, struct.unpack_from("<I", listing, 4 + 20 * position)[0]))
+            for page in DISPLAY_PAGES:
+                record = self.request(RPC_READ_MEMORY, (page + TOP_RECORD, TOP_RECORD_BYTES))
+                if top_frame(record) is not None:
+                    return page + TOP_RECORD
+        return None
+
+    def wide_top(self):
+        # The 800x240 top screen as RGB rows, or None in any other mode
+        record = self.find_top_record()
+        if record is None:
+            return None
+        for _ in range(WIDE_TRIES):
+            # The frame just presented stays untouched longest, so wait for one
+            shown = self.read_memory(record, 1)[0]
+            deadline = time.monotonic() + PRESENT_WAIT_SECONDS
+            while time.monotonic() < deadline and self.read_memory(record, 1)[0] == shown:
+                time.sleep(0.001)
+            frame = top_frame(self.read_memory(record, TOP_RECORD_BYTES))
+            if frame is None or not frame[2]:
+                return None
+            shown, address, _ = frame
+            # A read of up to 8 bytes makes Azahar fetch the whole frame at once
+            # - larger reads fetch page by page and return a broken picture
+            self.read_memory(address, 4)
+            data = bytearray()
+            steady = True
+            while steady and len(data) < WIDE_BYTES:
+                began = time.monotonic()
+                data.extend(self.read_memory(address + len(data), min(RPC_MAX_READ, WIDE_BYTES - len(data))))
+                steady = self.read_memory(record, 1)[0] == shown and time.monotonic() - began < STEADY_STEP_SECONDS
+            if steady:
+                return upright_top(bytes(data), WIDE_COLUMNS)
+        raise RPCError(f"the wide top screen changed during each of {WIDE_TRIES} reads")
+
+
+def top_frame(record):
+    # (slot, address, wide) of the frame last presented, or None without a BGR8 top screen
+    if len(record) != TOP_RECORD_BYTES or record[0] > 1:
+        return None
+    _, address, _, stride, mode, _, _ = struct.unpack_from("<7I", record, 4 + 28 * record[0])
+    if stride != 720 or mode & 7 != 1 or not any(low <= address < high for low, high in LINEAR_HEAPS):
+        return None
+    # Bit 6 marks the 400-pixel mode and bit 5 stereo; the 800-pixel mode sets neither
+    return record[0], address, not mode & 0x60
+
+
+def upright_top(data, columns):
+    # Screen columns left to right, each bottom up, as blue, green, red
+    rows = bytearray()
+    for y in range(240):
+        start = (239 - y) * 3
+        row = bytearray(columns * 3)
+        for channel in range(3):
+            row[2 - channel::3] = data[start + channel:start + channel + columns * 720:720]
+        rows.extend(row)
+    return bytes(rows)
+
 
 def png_chunk(kind, data):
     checksum = binascii.crc32(kind + data) & 0xFFFFFFFF
@@ -821,16 +919,23 @@ def write_png(path, width, height, pixels):
     path.write_bytes(data)
 
 
-def save_screenshots(output, width, height, pixels):
+def save_screenshots(output, width, height, pixels, wide_top=None):
     if (width, height) != (400, 480):
         raise RunnerError(f"unexpected screenshot layout {width}x{height}; expected 400x480")
-    write_png(output / "screens.png", width, height, pixels)
-    write_png(output / "top.png", 400, 240, pixels[:400 * 240 * 3])
     bottom = bytearray()
     for y in range(240, 480):
         row = pixels[(y * width + 40) * 3:(y * width + 360) * 3]
         bottom.extend(row)
     write_png(output / "bottom.png", 320, 240, bytes(bottom))
+    if wide_top is None:
+        write_png(output / "screens.png", width, height, pixels)
+        write_png(output / "top.png", 400, 240, pixels[:400 * 240 * 3])
+        return
+    # The screenshot's top screen is the left half only, so the game's frame replaces it
+    write_png(output / "top.png", WIDE_COLUMNS, 240, wide_top)
+    margin = bytes((WIDE_COLUMNS - 320) // 2 * 3)
+    lower = b"".join(margin + bottom[y * 960:(y + 1) * 960] + margin for y in range(240))
+    write_png(output / "screens.png", WIDE_COLUMNS, 480, wide_top + lower)
 
 
 def capture_with_retries(output, address=RPC_ADDRESS):
@@ -839,7 +944,7 @@ def capture_with_retries(output, address=RPC_ADDRESS):
         client = RPCClient(address=address)
         try:
             width, height, pixels = client.capture()
-            save_screenshots(output, width, height, pixels)
+            save_screenshots(output, width, height, pixels, client.wide_top())
             return
         except RPCError as error:
             last_error = error
