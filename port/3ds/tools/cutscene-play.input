@@ -1,0 +1,37 @@
+# Test input script: cutscenes played by name, outside their missions.
+# The cutscene command loads and plays a cutscene the way a mission script
+# does: the screen fades out, the area the mission would make visible becomes
+# the visible one, the cutscene loads its own place and actors, plays, and
+# play resumes where the player stood. A mission names the area in its script
+# before it loads the cutscene; the open world is area 0.
+# SWEET2B is the order at the drive-through, in the middle of its mission,
+# and EPILOG the last cutscene of the story, in the Johnson house (area 3).
+# Each is skipped after its pictures by cutscenes 0, which a later cutscene
+# command undoes. The last step names no cutscene and must only log a line.
+# Log: "test input: cutscene: NAME started clock=N" gives the script clock at
+# the cutscene's first frame, so a moment T ms into it is the step time N + T.
+# "test switch: kept cutscene: NAME" and "test switch: cutscene over: NAME
+# after N ms" bracket it, and "test input: cutscene: NAME over" or "skipped"
+# follows once the game is given back.
+# Use: emulator-run.py --until-control --hold 300 --hold-until "clean exit"
+#      --capture-on 'test input: snap: \S+ ' --input-script FILE
+0 name cutplay
+# Captures hold 400 columns, so the 800-column mono picture would be cut
+150 top2d 0
+300 endmission
+1000 cutscene SWEET2B
+# The order is spoken from 18.3 to 32.9 s of the cutscene
+22000 snap order.20
+27000 snap order.25
+32000 snap order.30
+35500 cutscenes 0
+39500 snap play.1
+40500 cutscene EPILOG 3
+62000 snap epilog.20
+85000 snap epilog.43
+102500 snap epilog.60
+104000 snap epilog.62
+106000 cutscenes 0
+110000 snap play.2
+111000 cutscene NOSUCH
+112000 quit

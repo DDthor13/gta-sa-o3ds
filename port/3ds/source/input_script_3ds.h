@@ -235,6 +235,19 @@ enum Port3dsScriptCommand
     // soundfile LABEL / soundfile -: write the mixed sound to a WAV file, or complete that file:
     // - a new label completes the running file first, and so does the end of the run
     PORT3DS_SCRIPT_SOUND_FILE,
+    // cutscene NAME [AREA]: load and play the cutscene NAME the way a mission script does:
+    // - AREA is the interior area its mission makes visible first, 0 by default
+    // - the screen fades out, the cutscene plays, and play resumes where the player stood
+    // - it turns cutscenes 1 on; cutscenes 0 while it plays skips the rest of it
+    // - a name the cutscene archive does not hold is refused with a log line
+    PORT3DS_SCRIPT_CUTSCENE,
+    // hud 0|1: hide the top screen HUD and help texts for a shot, or put them back:
+    // - 0 holds the game's script switches for player info, radar, names and markers off
+    // - the crosshair, mission timers and frame rate counter are left out as well
+    // - a help text on screen or coming up meanwhile is dropped
+    // - mission text lines, subtitles and titles are not hidden
+    // - 1 puts the switches back as they stood; the bottom screen is never changed
+    PORT3DS_SCRIPT_HUD,
 };
 
 // Camera command lengths are stored in hundredths of a metre.
@@ -253,6 +266,13 @@ enum
 enum
 {
     PORT3DS_SAVE_SLOTS = 8,
+};
+
+// Limits of the cutscene command: its name's storage and the last interior area.
+enum
+{
+    PORT3DS_CUTSCENE_NAME = 8,
+    PORT3DS_CUTSCENE_AREA_MAX = 18,
 };
 
 // Subcommands accepted by the firetest script command.
@@ -303,6 +323,8 @@ struct Port3dsScriptStep
     // clothes: part, then the texture name packed four characters to an argument, model name as label
     // body: FAT, MUSCLE
     // vehicle and train: X, Y, H, SPEED, Z or PORT3DS_SCRIPT_NO_HEIGHT, model or kind as label
+    // cutscene: AREA
+    // hud: shown
     int args[5];
     char label[PORT3DS_SCRIPT_LABEL];
 };

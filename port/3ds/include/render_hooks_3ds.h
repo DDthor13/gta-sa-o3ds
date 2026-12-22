@@ -43,6 +43,8 @@ void PortPipeAccountFarLodAtomic(RpAtomic *atomic, bool cullBackface);
 // Test harness callbacks invoked from game render passes during scripted runs.
 void PortPostEffectsNoteFilter(RwRGBA col1, RwRGBA col2);
 void PortTestDrawIm2DLines();
+// True while a script hides the top screen HUD for a shot.
+bool PortTestHudHidden();
 #endif
 
 #endif

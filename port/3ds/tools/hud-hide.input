@@ -1,0 +1,32 @@
+# Test input script: the top screen HUD hidden for a camera move, then back.
+# hud 0 holds the game's script switches off that hide the player info, the
+# wanted stars, the radar, the zone and vehicle names and the marker cones,
+# and leaves out the crosshair, the mission timers and the frame rate
+# counter, which no script switch hides. A help text on screen or coming up
+# meanwhile is dropped. hud 1 puts the switches back as they stood. The
+# bottom screen is the same throughout, and mission text lines stay.
+# The run starts in the alley of the opening, whose mission prints one help
+# text as play starts and another when the player stands beside the bike.
+# The first is on screen when hud 0 comes and is dropped; the second comes up
+# after hud 1, at the warp, and shows with the HUD in the last picture.
+# Log: "test input: hud: hidden", "test input: hud: help text dropped" for
+# each help text dropped, and "test input: hud: shown".
+# A capture can land up to two seconds after its snap.
+# Use: emulator-run.py --until-control --hold 300 --hold-until "clean exit"
+#      --capture-on 'test input: snap: \S+ ' --input-script FILE
+0 name hudhide
+# Captures hold 400 columns, so the 800-column mono picture would be cut
+150 top2d 0
+1000 snap before
+3500 hud 0
+# Half a turn around the standing player, close enough to clear the walls
+4000 camorbit 1.6 0.6 16000 8000
+4500 snap orbit.start
+7500 snap orbit.mid
+10000 snap orbit.end
+# The game camera is back and the HUD still hidden
+14000 snap hidden
+16500 hud 1
+17000 warp 2245 -1263 270
+20000 snap after
+22500 quit

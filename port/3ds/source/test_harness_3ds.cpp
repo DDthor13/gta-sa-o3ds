@@ -59,6 +59,7 @@
 #include "Control/script.h"
 #include "Core/Camera.h"
 #include "Core/Clock.h"
+#include "Core/Directory.h"
 #include "Core/FileMgr.h"
 #include "Core/Fire.h"
 #include "Core/Game.h"
@@ -120,6 +121,24 @@ bool testCutscenesKept;
 // Name and last timer value of the kept cutscene now playing.
 char testCutsceneKeptName[CUTSCENE_NAME_LENGTH + 1];
 uint32 testCutsceneKeptTime;
+// Cutscene that a script plays by name: its stage, name and interior area.
+enum { TEST_CUT_IDLE, TEST_CUT_FADING, TEST_CUT_LOADING, TEST_CUT_PLAYING, TEST_CUT_ENDING };
+int testCutStage;
+char testCutName[CUTSCENE_NAME_LENGTH];
+int testCutArea;
+// Area that was visible before it, given back at its end.
+int testCutAreaBefore;
+// Frames left for it to load before the harness gives it up.
+int testCutLoadFrames;
+const int TEST_CUT_LOAD_FRAMES = 1800;
+// Seconds of the fades around it, the length most missions use.
+const float TEST_CUT_FADE = 1.0f;
+static_assert(PORT3DS_CUTSCENE_NAME == CUTSCENE_NAME_LENGTH, "a cutscene step holds any cutscene name");
+static_assert(PORT3DS_CUTSCENE_AREA_MAX == MAX_VISIBLE_AREAS - 1, "a cutscene step names any interior area");
+// Set while a script hides the top screen HUD and help texts.
+bool testHudHidden;
+// The game's script switches as they stood before, put back afterwards.
+bool testHudInfo, testHudRadarOff, testHudAreaOff, testHudVehicleOff, testHudMarkers;
 // Slot index of the saved game a script starts from, or -1 for a new game.
 int testLoadSlot = -1;
 bool testLoadAsked;
@@ -401,6 +420,8 @@ void TestSkipUpdate()
     if (scripted && !testScript) {
         testScript = scripted;
         testScriptEnd = scripted->EndOfScriptedCutscenePC;
+        if (testCutscenesKept)
+            PortDiagEvent("test switch: kept scripted cutscene in", scripted->ScriptName);
     }
 
     bool disabled = CPad::GetPad(0)->IsDisabled();
@@ -3474,6 +3495,159 @@ void TestInputVehicleCreate(CPlayerPed *ped)
     PortDiagEvent("test input: vehicle", detail);
 }
 
+// Return whether the cutscene archive holds a cutscene of this name.
+bool TestCutsceneKnown(const char *name)
+{
+    CDirectory directory(CUTSCENE_DIR_SIZE);
+    directory.ReadDirFile("ANIM\\CUTS.IMG");
+    char file[CUTSCENE_NAME_LENGTH + 4];
+    snprintf(file, sizeof(file), "%s.CUT", name);
+    uint32 posn, size;
+    return directory.FindItem(file, posn, size);
+}
+
+// Make one area's buildings the visible ones, as a mission does around an interior cutscene.
+void TestCutsceneArea(int area)
+{
+    if (CGame::currArea == area)
+        return;
+    CGame::currArea = area;
+    CStreaming::RemoveBuildingsNotInArea(area);
+}
+
+// Start playing a cutscene by name: the screen fades out before it loads.
+void TestInputCutscene(const Port3dsScriptStep &step)
+{
+    char detail[64];
+    const char *refused = NULL;
+    if (!TestCutsceneKnown(step.label))
+        refused = "no such cutscene";
+    else if (testCutStage != TEST_CUT_IDLE || CCutsceneMgr::IsCutsceneProcessing())
+        refused = "cutscene active";
+    else if (CPad::GetPad(0)->IsDisabled() || TheCamera.GetScreenFadeStatus() != CLEAR_SCREEN ||
+             CWorld::Players[0].PlayerState != CPlayerInfo::PLAYERSTATE_PLAYING)
+        refused = "no player control";
+    if (refused) {
+        snprintf(detail, sizeof(detail), "%s %s", step.label, refused);
+        PortDiagEvent("test input: cutscene failed", detail);
+        return;
+    }
+    snprintf(testCutName, sizeof(testCutName), "%s", step.label);
+    testCutArea = step.args[0];
+    // The skip presses of a scripted run would end it in its first frames.
+    testCutscenesKept = true;
+    TheCamera.SetFadeColour(0, 0, 0);
+    TheCamera.Fade(TEST_CUT_FADE, CCamera::FADE_OUT);
+    testCutStage = TEST_CUT_FADING;
+    snprintf(detail, sizeof(detail), "%s area=%d", testCutName, testCutArea);
+    PortDiagEvent("test input: cutscene", detail);
+}
+
+// End the cutscene played by name and give the game back, as a mission does.
+void TestCutsceneEnd(const char *result, bool failed)
+{
+    char detail[64];
+    CCutsceneMgr::DeleteCutsceneData();
+    TestCutsceneArea(testCutAreaBefore);
+    // The cutscene loaded its own place, which may be far from the player.
+    CPlayerPed *ped = FindPlayerPed();
+    if (ped) {
+        CTimer::Stop();
+        CStreaming::LoadScene(ped->GetPosition());
+        CTimer::Update();
+    }
+    TheCamera.RestoreWithJumpCut();
+    TheCamera.SetCameraDirectlyBehindForFollowPed_CamOnAString();
+    TheCamera.Fade(TEST_CUT_FADE, CCamera::FADE_IN);
+    testCutStage = TEST_CUT_IDLE;
+    snprintf(detail, sizeof(detail), "%s %s", testCutName, result);
+    PortDiagEvent(failed ? "test input: cutscene failed" : "test input: cutscene", detail);
+}
+
+// Carry the cutscene played by name through the steps a mission script takes.
+void TestCutsceneUpdate()
+{
+    char detail[64];
+    switch (testCutStage) {
+    case TEST_CUT_FADING:
+        if (TheCamera.GetFading())
+            break;
+        testCutAreaBefore = CGame::currArea;
+        TestCutsceneArea(testCutArea);
+        CCutsceneMgr::LoadCutsceneData(testCutName);
+        testCutLoadFrames = TEST_CUT_LOAD_FRAMES;
+        testCutStage = TEST_CUT_LOADING;
+        break;
+    case TEST_CUT_LOADING:
+        if (!CCutsceneMgr::IsCutsceneLoaded()) {
+            if (--testCutLoadFrames <= 0)
+                TestCutsceneEnd("not loaded", true);
+            break;
+        }
+        // Cars and people at its place would stand in the picture.
+        CWorld::ClearExcitingStuffFromArea(CCutsceneMgr::GetCutsceneOffset(), CUTSCENE_CLEAR_AREA_RADIUS, true);
+        CCutsceneMgr::StartCutscene();
+        TheCamera.Fade(TEST_CUT_FADE, CCamera::FADE_IN);
+        testCutStage = TEST_CUT_PLAYING;
+        snprintf(detail, sizeof(detail), "%s started clock=%u", testCutName, (unsigned)testInputClock);
+        PortDiagEvent("test input: cutscene", detail);
+        break;
+    case TEST_CUT_PLAYING:
+        if (!CCutsceneMgr::HasCutsceneFinished())
+            break;
+        TheCamera.Fade(0.0f, CCamera::FADE_OUT);
+        testCutStage = TEST_CUT_ENDING;
+        break;
+    case TEST_CUT_ENDING:
+        if (!TheCamera.GetFading())
+            TestCutsceneEnd(CCutsceneMgr::WasCutsceneSkipped() ? "skipped" : "over", false);
+        break;
+    default:
+        break;
+    }
+}
+
+// Hold the game's HUD switches off and drop a help text that is up.
+void TestHudHold()
+{
+    CTheScripts::bDisplayHud = false;
+    CHud::bScriptDontDisplayRadar = true;
+    CHud::bScriptDontDisplayAreaName = true;
+    CHud::bScriptDontDisplayVehicleName = true;
+    CHud::m_Wants_To_Draw_3dMarkers = false;
+    if (CHud::m_HelpMessage[0]) {
+        CHud::SetHelpMessage(NULL, true, false, false);
+        // The game keeps a help text while a cutscene or a title is up.
+        if (!CHud::m_HelpMessage[0])
+            PortDiagEvent("test input: hud", "help text dropped");
+    }
+}
+
+// Hide the top screen HUD for a shot, or put it back as it was.
+void TestInputHud(bool shown)
+{
+    if (shown == !testHudHidden) {
+        PortDiagEvent("test input: hud", shown ? "already shown" : "already hidden");
+        return;
+    }
+    testHudHidden = !shown;
+    if (shown) {
+        CTheScripts::bDisplayHud = testHudInfo;
+        CHud::bScriptDontDisplayRadar = testHudRadarOff;
+        CHud::bScriptDontDisplayAreaName = testHudAreaOff;
+        CHud::bScriptDontDisplayVehicleName = testHudVehicleOff;
+        CHud::m_Wants_To_Draw_3dMarkers = testHudMarkers;
+    } else {
+        testHudInfo = CTheScripts::bDisplayHud;
+        testHudRadarOff = CHud::bScriptDontDisplayRadar;
+        testHudAreaOff = CHud::bScriptDontDisplayAreaName;
+        testHudVehicleOff = CHud::bScriptDontDisplayVehicleName;
+        testHudMarkers = CHud::m_Wants_To_Draw_3dMarkers;
+        TestHudHold();
+    }
+    PortDiagEvent("test input: hud", shown ? "shown" : "hidden");
+}
+
 // Run pending script commands and release holds once streaming finishes.
 void TestInputCommandUpdate()
 {
@@ -3988,6 +4162,8 @@ void TestInputCommandUpdate()
                 TestInputFireTestClear(ped);
             PortGyroCaptureStop();
             TestInputPhotoRestore();
+            if (testHudHidden)
+                TestInputHud(true);
             testHealthHold = 0;
             TestInputCarFiresClear();
             PortFxFillSetFlameShare(-1);
@@ -4051,6 +4227,12 @@ void TestInputCommandUpdate()
             break;
         case PORT3DS_SCRIPT_SOUND_FILE:
             TestInputSoundFile(step.label);
+            break;
+        case PORT3DS_SCRIPT_CUTSCENE:
+            TestInputCutscene(step);
+            break;
+        case PORT3DS_SCRIPT_HUD:
+            TestInputHud(step.args[0] != 0);
             break;
         default:
             break;
@@ -4393,6 +4575,8 @@ void PortTestHarnessTickPlaying()
     // Run scripted warp and snap commands before the idle step.
     if (testInputActive)
         TestInputCommandUpdate();
+    if (testCutStage != TEST_CUT_IDLE)
+        TestCutsceneUpdate();
     // Advance draw-comparison captures once player control has started.
     if (testDrawCompare && testControlLogged)
         DrawCompareUpdate();
@@ -4438,6 +4622,11 @@ int PortTestHarnessBottomScreenMode(int persisted)
 int PortTestHarnessTopHudMode(int persisted)
 {
     return testTopHudOverride >= 0 ? testTopHudOverride : persisted;
+}
+
+bool PortTestHudHidden()
+{
+    return testHudHidden;
 }
 
 bool PortTestHarnessNewGameActive()
@@ -4571,9 +4760,12 @@ void PortTestDrawIm2DLines()
 }
 
 // Run the scripted camera after the world has moved and before the camera is processed.
+// A hidden HUD is held here too, after the frame's mission scripts have run.
 void PortTestCameraUpdate()
 {
     TestCameraUpdate();
+    if (testHudHidden)
+        TestHudHold();
 }
 
 #endif

@@ -150,6 +150,8 @@ const CommandName commandNames[] = {
     {"clothes", PORT3DS_SCRIPT_CLOTHES}, {"body", PORT3DS_SCRIPT_BODY}, {"rebuild", PORT3DS_SCRIPT_REBUILD},
     {"vehicle", PORT3DS_SCRIPT_VEHICLE}, {"train", PORT3DS_SCRIPT_TRAIN},
     {"soundfile", PORT3DS_SCRIPT_SOUND_FILE},
+    {"cutscene", PORT3DS_SCRIPT_CUTSCENE},
+    {"hud", PORT3DS_SCRIPT_HUD},
 };
 
 struct ButtonName
@@ -321,6 +323,24 @@ bool ParseName(const char *field, char *name)
             return false;
     }
     memcpy(name, field, length + 1);
+    return true;
+}
+
+// Parse a cutscene name of letters, digits, or "_", stored in upper case.
+bool ParseCutsceneName(const char *field, char *name)
+{
+    size_t length = strlen(field);
+    if (length == 0 || length >= PORT3DS_CUTSCENE_NAME)
+        return false;
+    for (size_t i = 0; i < length; i++) {
+        char c = field[i];
+        if (c >= 'a' && c <= 'z')
+            c = (char)(c - 'a' + 'A');
+        if (!((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'))
+            return false;
+        name[i] = c;
+    }
+    name[length] = '\0';
     return true;
 }
 
@@ -924,6 +944,15 @@ bool ParseCommand(int command, char **fields, int count, Port3dsScriptStep *step
         break;
     case PORT3DS_SCRIPT_SOUND_FILE:
         if (count != 1 || !ParseLabel(fields[0], step->label))
+            return false;
+        break;
+    case PORT3DS_SCRIPT_CUTSCENE:
+        if (count < 1 || count > 2 || !ParseCutsceneName(fields[0], step->label) ||
+            (count == 2 && !ParseNumber(fields[1], 0, PORT3DS_CUTSCENE_AREA_MAX, &value[0])))
+            return false;
+        break;
+    case PORT3DS_SCRIPT_HUD:
+        if (count != 1 || !ParseNumber(fields[0], 0, 1, &value[0]))
             return false;
         break;
     }

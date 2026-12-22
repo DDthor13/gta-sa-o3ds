@@ -27,6 +27,8 @@ bool PortTestHarnessApplyTouch(int *x, int *y, unsigned touchKey, uint32_t *down
 bool PortTestHarnessDefaultLayout();
 int PortTestHarnessBottomScreenMode(int persisted);
 int PortTestHarnessTopHudMode(int persisted);
+// True while a script hides the top screen HUD for a shot.
+bool PortTestHudHidden();
 bool PortTestHarnessNewGameActive();
 bool PortTestHarnessShouldAutoStartNewGame();
 bool PortTestControlLogged();
@@ -64,6 +66,10 @@ static inline int PortTestHarnessBottomScreenMode(int persisted)
 static inline int PortTestHarnessTopHudMode(int persisted)
 {
     return persisted;
+}
+static inline bool PortTestHudHidden()
+{
+    return false;
 }
 static inline bool PortTestHarnessNewGameActive()
 {
