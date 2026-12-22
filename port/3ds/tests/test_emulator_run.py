@@ -161,6 +161,42 @@ Stack Dump:
         self.assertIn("Exception Type: Data Abort", fault["report"])
         self.assertIsNone(emulator_run.find_fault("ordinary emulator output"))
 
+    def test_unmapped_accesses_fail_a_run_that_reached_its_marker(self):
+        prefix = "[ 112.189310] HW.Memory <Error> core/memory.cpp:UnmappedAccess:579: unmapped "
+        log = (prefix + "Read8 @ 0x00000036 at PC 0x001EA990\n"
+               + prefix + "Write32 0x0085B760 @ 0x00000024 at PC 0x001EA994\n")
+        found = emulator_run.find_unmapped(log)
+        self.assertEqual(found, [{"access": "Read8", "target": 0x36, "address": 0x1EA990},
+                                 {"access": "Write32", "target": 0x24, "address": 0x1EA994}])
+        options = SimpleNamespace(mode="jit", marker="state: GS_FRONTEND")
+        attempt = {"marker_seen": True, "screenshots": True, "fault": None, "error": None}
+        self.assertEqual(emulator_run.summarize(options, [attempt])[0], "pass")
+        attempt["unmapped"] = {"count": 2, **found[0], "resolution": "0x001ea990 Restore Camera.cpp:5664"}
+        self.assertEqual(emulator_run.summarize(options, [attempt]),
+                         ("port-defect", "FAIL: 2 accesses to unmapped memory, which stop the console; first Read8 at "
+                                         "0x00000036 from 0x001ea990 Restore Camera.cpp:5664"))
+
+    def test_the_runners_own_display_page_reads_are_no_unmapped_accesses(self):
+        line = ("[ 3.8] HW.Memory <Error> core/memory.cpp:ReadBlockImpl:193: unmapped ReadBlock @ 0x{0:08X} "
+                "(start address = 0x{0:08X}, size = 60) at PC 0x005BE15C\n")
+        self.assertEqual(emulator_run.find_unmapped(line.format(0x10007200)), [])
+        self.assertEqual(emulator_run.find_unmapped("ordinary emulator output"), [])
+        self.assertEqual([entry["target"] for entry in emulator_run.find_unmapped(line.format(0x10008200)
+                                                                                  + line.format(0x200))],
+                         [0x10008200, 0x200])
+
+    def test_an_attempt_records_its_first_unmapped_access(self):
+        def marker(game):
+            game.write("[4005887140000] test switch: player control")
+
+        def stray(_game):
+            log = Path(self.temporary.name) / "profile" / emulator_run.AZAHAR_DATA / "log" / "azahar_log.txt"
+            log.write_text("unmapped Read32 @ 0x00000598 at PC 0x001EA990\n", encoding="utf-8")
+
+        result, _, _ = self.run_scripted_attempt([marker, stray], hold=2, limit=400)
+        self.assertEqual((result["unmapped"]["count"], result["unmapped"]["target"]), (1, 0x598))
+        self.assertFalse(emulator_run.completed(result))
+
     def test_profile_update_preserves_existing_settings(self):
         config = Path(self.temporary.name) / "qt-config.ini"
         config.write_text("""[Core]
