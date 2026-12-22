@@ -20,8 +20,9 @@ const float kMaxValidCoeff = 100.0f;
 const float kTicksPerSec = 268111856.0f;
 const float kMinPeriodSec = 0.002f;
 const float kMaxPeriodSec = 0.05f;
-const float kDeadbandDps = 1.5f;
 const float kMaxRateDps = 300.0f;
+// Slower motion than this shrinks in proportion to its rate; faster motion passes whole.
+const float kTightenDps = 2.5f;
 const float kDegToRad = 3.14159265f / 180.0f;
 const float kMinFovDeg = 5.0f;
 const float kMaxFovDeg = 120.0f;
@@ -85,15 +86,6 @@ float ClampFloat(float value, float minVal, float maxVal)
     if (value > maxVal)
         return maxVal;
     return value;
-}
-
-float ApplySoftDeadband(float value, float deadband)
-{
-    if (value > deadband)
-        return value - deadband;
-    if (value < -deadband)
-        return value + deadband;
-    return 0.0f;
 }
 
 float ClampFovDeg(float fovDeg)
@@ -735,8 +727,13 @@ bool PortGyroStep(PortGyroState *state, const PortGyroConfig &cfg, const PortGyr
         float yawDps = wx * state->upX + wy * state->upY + wz * state->upZ;
         float pitchDps = -wx;
 
-        yawDps = ApplySoftDeadband(yawDps, kDeadbandDps);
-        pitchDps = ApplySoftDeadband(pitchDps, kDeadbandDps);
+        // Both axes shrink together, so a slow diagonal keeps its direction.
+        const float lengthSq = yawDps * yawDps + pitchDps * pitchDps;
+        if (lengthSq < kTightenDps * kTightenDps) {
+            const float share = sqrtf(lengthSq) * (1.0f / kTightenDps);
+            yawDps *= share;
+            pitchDps *= share;
+        }
 
         yawSum += ClampFloat(yawDps, -kMaxRateDps, kMaxRateDps);
         pitchSum += ClampFloat(pitchDps, -kMaxRateDps, kMaxRateDps);
