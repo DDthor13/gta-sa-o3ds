@@ -1,20 +1,26 @@
-# Rhino run down the Las Venturas Strip and back under four wanted stars.
+# Rhino run down the Las Venturas Strip and back under five wanted stars.
 # Use: emulator-run.py --until-control --hold 300 --hold-until 'clean exit'
 #      --capture-on 'test input: snap: \S+ ' --input-script FILE
 # Expected duration: about two and a half minutes from control to the exit.
 # The tank is driven, aimed and fired by scripted pad input: north on the
 # east road, a turn at the junction, and south on the west road, with the
-# traffic on both. Police helicopters pursue it, and roadblocks with SWAT
-# vans stand across both roads. The scripted ones keep clear of the places
-# where the game puts its own, at y 1229, 1316, 1396 and 1495. It halts
+# traffic on both. The script holds five stars and places nothing itself:
+# the game sends the helicopters, the roadblocks and the ground units, so
+# their numbers differ from run to run. Helicopters go down only by the
+# cannon. The tank command keeps its tank whole, whatever hits it. It halts
 # twice a leg to fire; on the move only helicopters ahead of it are aimed at.
 # The camera is steered at up to 40 degrees a second, eased in and out;
 # its own swing behind the tank can exceed that for a moment.
 # A drive that arrives moves the clock on to the next step's time, so the
 # gap between them is a time limit and not a wait.
-# Log lines: cannon, heli hit, roadblock, leg, road, aim, tally, aim cone,
-# aim turn, road tally, stuck, stuck pair. The road tally counts samples
-# off the road, and the stuck lines name vehicles wedged into each other.
+# Log lines: cannon, heli hit, roadblock, leg, road, aim, pursuit, tally,
+# aim cone, aim turn, road tally, stuck, stuck pair. The pursuit line gives
+# at each snap the stars, the police helicopters in the air, the roadblocks
+# met, the tank's health and the law enforcement vehicles by model. The road
+# tally counts samples off the road, and the stuck lines name vehicles
+# wedged into each other.
+# A run passes on two leg lines, a road tally near zero, the tally line and
+# a clean exit. No number of units the game sent is a condition.
 0      name strip
 5      endmission
 100    fpslimit 30
@@ -23,12 +29,9 @@
 250    density 100 100
 300    tophud auto
 350    bottom full
-400    roadblock 2038 1348 2076 1352
-420    roadblock 2038 1418 2076 1422
-450    roadblock 2038 1578 2076 1582
+400    top2d 0
 1000   tank 2066 1220 0 0
-1400   wanted 4 4  # five stars would bring other units
-2000   helis 3
+1400   wanted 5 5  # held for the ride; six stars would bring army tanks
 2100   aimheli 1
 9000   snap out.start
 # Outbound leg, north

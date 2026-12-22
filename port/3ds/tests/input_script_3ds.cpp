@@ -1741,6 +1741,45 @@ static void CheckHaltAndRoad()
     CHECK(!Port3dsScriptRoadSurface(4) && !Port3dsScriptRoadSurface(9) && !Port3dsScriptRoadSurface(74));
 }
 
+// Verify the pursuit count by model, its order, its overflow and its text.
+static void CheckPursuit()
+{
+    CHECK(Port3dsParseInputScript("0 wanted 5 5\n", &script) == 0);
+    CHECK(script.steps[0].command == PORT3DS_SCRIPT_WANTED && script.steps[0].args[0] == 5 &&
+          script.steps[0].args[1] == 5);
+
+    Port3dsPursuitCount count;
+    char text[64];
+    memset(&count, 0, sizeof(count));
+    CHECK(Port3dsPursuitText(count, text, sizeof(text)) == 0 && text[0] == '\0');
+    static const int seen[] = {433, 432, 433, 598, 433, 427};
+    for (unsigned i = 0; i < sizeof(seen) / sizeof(seen[0]); i++)
+        Port3dsPursuitAdd(&count, seen[i]);
+    CHECK(count.total == 6 && count.kinds == 4 && count.unlisted == 0);
+    CHECK(count.models[0] == 427 && count.models[1] == 432 && count.models[2] == 433 && count.models[3] == 598);
+    CHECK(count.counts[0] == 1 && count.counts[1] == 1 && count.counts[2] == 3 && count.counts[3] == 1);
+    CHECK(Port3dsPursuitText(count, text, sizeof(text)) == 24);
+    CHECK(strcmp(text, " 427:1 432:1 433:3 598:1") == 0);
+    // An item is written whole or not at all
+    CHECK(Port3dsPursuitText(count, text, 14) == 12 && strcmp(text, " 427:1 432:1") == 0);
+    CHECK(Port3dsPursuitText(count, text, 13) == 12 && strcmp(text, " 427:1 432:1") == 0);
+    CHECK(Port3dsPursuitText(count, text, 12) == 6 && strcmp(text, " 427:1") == 0);
+    CHECK(Port3dsPursuitText(count, text, 1) == 0 && text[0] == '\0');
+
+    // Models past the last slot are counted together
+    memset(&count, 0, sizeof(count));
+    for (int model = 400 + PORT3DS_PURSUIT_MODELS + 1; model >= 400; model--)
+        Port3dsPursuitAdd(&count, model);
+    Port3dsPursuitAdd(&count, 400);
+    Port3dsPursuitAdd(&count, 402);
+    CHECK(count.kinds == PORT3DS_PURSUIT_MODELS && count.total == PORT3DS_PURSUIT_MODELS + 4);
+    CHECK(count.unlisted == 3 && count.models[0] == 402 && count.counts[0] == 2);
+    CHECK(count.models[PORT3DS_PURSUIT_MODELS - 1] == 400 + PORT3DS_PURSUIT_MODELS + 1);
+    char longText[160];
+    int length = Port3dsPursuitText(count, longText, sizeof(longText));
+    CHECK(length == (int)strlen(longText) && strcmp(longText + length - 8, " other:3") == 0);
+}
+
 // Verify clothing by body part, the body statistics, and the player rebuild.
 static void CheckOutfit()
 {
@@ -1979,6 +2018,7 @@ int main()
     CheckCamera();
     CheckAimTurn();
     CheckHaltAndRoad();
+    CheckPursuit();
     CheckOutfit();
     CheckVehicleStart();
     CheckSoundFile();

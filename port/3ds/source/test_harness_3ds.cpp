@@ -323,7 +323,8 @@ TestRoadBlock testRoadBlocks[TEST_ROADBLOCK_MAX];
 int testRoadBlockCount;
 CVehicle *testRoadBlockCars[TEST_ROADBLOCK_CARS];
 int testRoadBlockCarCount;
-int testRoadBlocksScript, testRoadBlocksDynamic, testRoadBlocksSwat, testRoadBlockSwatPeds;
+int testRoadBlocksScript, testRoadBlocksDynamic, testRoadBlocksSwat, testRoadBlocksFbi, testRoadBlocksArmy;
+int testRoadBlockCrew;
 bool testRoadBlockWatch;
 const float ROADBLOCK_REGISTER_RANGE = 140.0f;
 const float ROADBLOCK_MATCH_RANGE = 25.0f;
@@ -718,7 +719,8 @@ void TestInputStripReset()
     testRoadSamples = testRoadOff = 0;
     testRoadWorst = -100.0f;
     testRoadBlockCount = testRoadBlockCarCount = 0;
-    testRoadBlocksScript = testRoadBlocksDynamic = testRoadBlocksSwat = testRoadBlockSwatPeds = 0;
+    testRoadBlocksScript = testRoadBlocksDynamic = testRoadBlocksSwat = testRoadBlocksFbi = testRoadBlocksArmy = 0;
+    testRoadBlockCrew = 0;
     testRoadBlockWatch = false;
     testStuckPairCount = testStuckFrames = testStuckBodies = 0;
 }
@@ -862,12 +864,18 @@ CAutomobile *TestInputPlayerRhino()
     return vehicle && vehicle->GetModelIndex() == MODEL_RHINO ? (CAutomobile *)vehicle : NULL;
 }
 
-// Return true for a police helicopter still flying under its own control.
-bool TestInputHeliFlying(CVehicle *vehicle)
+// Return true for a police helicopter that has not been brought down.
+bool TestInputHeliAlive(CVehicle *vehicle)
 {
     return vehicle && vehicle->GetModelIndex() == MODEL_POLMAV && !vehicle->m_nPhysicalFlags.bRenderScorched &&
            !vehicle->m_nVehicleFlags.bIsDrowning && vehicle->m_nHealth > 0.0f &&
-           vehicle->AutoPilot.Mission != CAutoPilot::MISSION_HELI_CRASH_AND_BURN &&
+           vehicle->AutoPilot.Mission != CAutoPilot::MISSION_HELI_CRASH_AND_BURN;
+}
+
+// Return true for a police helicopter still flying under its own control.
+bool TestInputHeliFlying(CVehicle *vehicle)
+{
+    return TestInputHeliAlive(vehicle) &&
            vehicle->AutoPilot.Mission != CAutoPilot::MISSION_HELI_FLY_AWAY_FROM_PLAYER;
 }
 
@@ -2185,6 +2193,36 @@ void TestInputSnapFires(const Port3dsScriptStep &step)
     PortDiagEvent("test input: fires", detail);
 }
 
+// Log what the game has sent after the player, as a labeled snap finds it:
+// - the wanted stars, police helicopters not brought down, and roadblocks met so far
+// - the health of the player's vehicle
+// - law enforcement vehicles on the ground by model, without wrecks and the player's own
+void TestInputSnapPursuit(const char *label)
+{
+    CPlayerPed *ped = FindPlayerPed();
+    CVehicle *own = FindPlayerVehicle();
+    Port3dsPursuitCount units;
+    memset(&units, 0, sizeof(units));
+    int helis = 0;
+    CVehiclePool &pool = CPools::GetVehiclePool();
+    for (int i = 0; i < pool.GetSize(); i++) {
+        CVehicle *vehicle = pool.GetSlot(i);
+        if (!vehicle || vehicle == own)
+            continue;
+        if (TestInputHeliAlive(vehicle))
+            helis++;
+        else if (vehicle->IsLawEnforcementVehicle() && vehicle->GetStatus() != STATUS_WRECKED)
+            Port3dsPursuitAdd(&units, vehicle->GetModelIndex());
+    }
+    char detail[200];
+    int used = snprintf(detail, sizeof(detail), "%s wanted=%d helis=%d roadblocks=%d vehicle=%.0f units=%d", label,
+                        ped ? (int)ped->GetWantedLevel() : 0, helis, testRoadBlocksScript + testRoadBlocksDynamic,
+                        own ? own->m_nHealth : 0.0f, units.total);
+    if (used < (int)sizeof(detail))
+        Port3dsPursuitText(units, detail + used, (int)sizeof(detail) - used);
+    PortDiagEvent("test input: pursuit", detail);
+}
+
 // Record frame counters and linear heap memory for a labeled snap.
 void TestInputSnapCounters(const Port3dsScriptStep &step)
 {
@@ -2193,6 +2231,8 @@ void TestInputSnapCounters(const Port3dsScriptStep &step)
     if (strcmp(step.label, "-") != 0) {
         PortRenderLinearSnap(step.label);
         TestInputSnapFires(step);
+        if (testRoadBlockWatch)
+            TestInputSnapPursuit(step.label);
     }
 }
 
@@ -2309,14 +2349,13 @@ void TestInputRoadBlockWatch()
     memcpy(testRoadBlockCars, flagged, flaggedCount * sizeof(flagged[0]));
     testRoadBlockCarCount = flaggedCount;
 
-    int swat = 0;
+    int crew = 0;
     CPedPool &peds = CPools::GetPedPool();
     for (int i = 0; i < peds.GetSize(); i++) {
         CPed *ped = peds.GetSlot(i);
-        swat += ped && ped->GetModelIndex() == MODEL_SWAT && ped->GetPedType() == PEDTYPE_COP &&
-                ((CCopPed *)ped)->m_bRoadBlockCop;
+        crew += ped && ped->GetPedType() == PEDTYPE_COP && ((CCopPed *)ped)->m_bRoadBlockCop;
     }
-    testRoadBlockSwatPeds = MAX(testRoadBlockSwatPeds, swat);
+    testRoadBlockCrew = MAX(testRoadBlockCrew, crew);
 
     if (!fresh && triggered < 0)
         return;
@@ -2336,11 +2375,16 @@ void TestInputRoadBlockWatch()
         else
             testRoadBlocksDynamic++;
         testRoadBlocksSwat += model == MODEL_ENFORCER;
+        testRoadBlocksFbi += model == MODEL_FBIRANCH;
+        testRoadBlocksArmy += model == MODEL_BARRACKS;
     }
+    const char *unit = model == MODEL_ENFORCER   ? " swat"
+                       : model == MODEL_FBIRANCH ? " fbi"
+                       : model == MODEL_BARRACKS ? " army"
+                                                 : "";
     snprintf(detail, sizeof(detail), "%d %s at %.0f,%.0f cars=%d model=%d%s dist=%.0f wanted=%d",
              testRoadBlocksScript + testRoadBlocksDynamic, script ? "script" : "dynamic", freshCentre.x, freshCentre.y,
-             fresh, model, model == MODEL_ENFORCER ? " swat" : "", (freshCentre - player).Magnitude(),
-             (int)FindPlayerPed()->GetWantedLevel());
+             fresh, model, unit, (freshCentre - player).Magnitude(), (int)FindPlayerPed()->GetWantedLevel());
     PortDiagEvent("test input: roadblock", detail);
 }
 
@@ -2533,15 +2577,15 @@ void TestInputRoadWatch()
     }
 }
 
-// Log the counters of scripted aiming, driving and roadblocks.
+// Log the counters of scripted aiming, driving and roadblocks, then the pursuit as it stands.
 void TestInputTally()
 {
     char detail[200];
-    snprintf(detail, sizeof(detail), "shots=%d hits=%d kills=%d roadblocks=%d script=%d dynamic=%d swat=%d "
-                                     "officers=%d legs=%d stalls=%d",
+    snprintf(detail, sizeof(detail), "shots=%d hits=%d kills=%d roadblocks=%d script=%d dynamic=%d swat=%d fbi=%d "
+                                     "army=%d officers=%d legs=%d stalls=%d",
              testAimShots, testAimHits, testAimKills, testRoadBlocksScript + testRoadBlocksDynamic,
-             testRoadBlocksScript, testRoadBlocksDynamic, testRoadBlocksSwat, testRoadBlockSwatPeds, testDriveLegs,
-             testDriveStalls);
+             testRoadBlocksScript, testRoadBlocksDynamic, testRoadBlocksSwat, testRoadBlocksFbi, testRoadBlocksArmy,
+             testRoadBlockCrew, testDriveLegs, testDriveStalls);
     PortDiagEvent("test input: tally", detail);
     snprintf(detail, sizeof(detail), "frames=%d range=%d reachable=%d aligned=%d need=%.1f..%.1f gunmax=%.1f",
              testAimFrames, testAimInRange, testAimReachable, testAimAligned, testAimNeedMin, testAimNeedMax,
@@ -2552,6 +2596,7 @@ void TestInputTally()
     PortDiagEvent("test input: aim turn", detail);
     snprintf(detail, sizeof(detail), "off=%d samples=%d worst=%.1f", testRoadOff, testRoadSamples, testRoadWorst);
     PortDiagEvent("test input: road tally", detail);
+    TestInputSnapPursuit("tally");
 }
 
 // Apply and log a GPU cost tuning step during script playback.
