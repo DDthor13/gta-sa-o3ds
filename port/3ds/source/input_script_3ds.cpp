@@ -127,6 +127,7 @@ const CommandName commandNames[] = {
     {"flameshare", PORT3DS_SCRIPT_FLAME_SHARE}, {"carfires", PORT3DS_SCRIPT_CAR_FIRES},
     {"gyrorate", PORT3DS_SCRIPT_GYRO_RATE}, {"locktest", PORT3DS_SCRIPT_LOCK_TEST},
     {"maproads", PORT3DS_SCRIPT_MAP_ROADS}, {"mapupscale", PORT3DS_SCRIPT_MAP_UPSCALE},
+    {"clothes", PORT3DS_SCRIPT_CLOTHES}, {"body", PORT3DS_SCRIPT_BODY}, {"rebuild", PORT3DS_SCRIPT_REBUILD},
 };
 
 struct ButtonName
@@ -318,6 +319,25 @@ bool VertexPathValue(int part, long value)
     default:
         return value == 0 || value == 1;
     }
+}
+
+// Body part names of the clothes command, as the game's clothing rules spell them.
+const char *const clothesPartNames[PORT3DS_CLOTHES_PARTS] = {"torso", "head",    "legs", "feet",  "necklace",
+                                                             "watch", "glasses", "hat",  "extra1"};
+
+// Pack a clothing texture name into four values, four characters to each.
+bool ParseTextureName(const char *field, long *value)
+{
+    size_t length = strlen(field);
+    if (length == 0 || length > PORT3DS_CLOTHES_TEXTURE)
+        return false;
+    for (size_t i = 0; i < length; i++) {
+        char c = field[i];
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-'))
+            return false;
+        value[i / 4] |= (long)c << (8 * (i % 4));
+    }
+    return true;
 }
 
 bool ParseCommand(int command, char **fields, int count, Port3dsScriptStep *step)
@@ -726,6 +746,23 @@ bool ParseCommand(int command, char **fields, int count, Port3dsScriptStep *step
         else if (!ParseNumber(fields[0], PORT_GYRO_LOCK_BREAK_OFF, PORT_GYRO_LOCK_BREAK_LARGE, &value[0]))
             return false;
         break;
+    case PORT3DS_SCRIPT_CLOTHES:
+        if (count != 3 || !ParseTextureName(fields[1], &value[1]) || !ParseLabel(fields[2], step->label))
+            return false;
+        while (value[0] < PORT3DS_CLOTHES_PARTS && strcasecmp(fields[0], clothesPartNames[value[0]]) != 0)
+            value[0]++;
+        if (value[0] == PORT3DS_CLOTHES_PARTS)
+            return false;
+        break;
+    case PORT3DS_SCRIPT_BODY:
+        if (count != 2 || !ParseNumber(fields[0], 0, PORT3DS_BODY_STAT_MAX, &value[0]) ||
+            !ParseNumber(fields[1], 0, PORT3DS_BODY_STAT_MAX, &value[1]))
+            return false;
+        break;
+    case PORT3DS_SCRIPT_REBUILD:
+        if (count != 0)
+            return false;
+        break;
     }
     step->command = command;
     for (int i = 0; i < 5; i++)
@@ -1072,4 +1109,16 @@ int Port3dsInputScriptStep(const Port3dsInputScript &script, int current, unsign
     if (current + 1 < script.count && (script.steps[current + 1].time <= elapsed || (current >= 0 && arrived)))
         return current + 1;
     return current;
+}
+
+const char *Port3dsScriptClothesPart(int part)
+{
+    return part >= 0 && part < PORT3DS_CLOTHES_PARTS ? clothesPartNames[part] : NULL;
+}
+
+void Port3dsScriptClothesTexture(const Port3dsScriptStep &step, char *name)
+{
+    for (int i = 0; i < PORT3DS_CLOTHES_TEXTURE; i++)
+        name[i] = (char)(step.args[1 + i / 4] >> (8 * (i % 4)));
+    name[PORT3DS_CLOTHES_TEXTURE] = '\0';
 }

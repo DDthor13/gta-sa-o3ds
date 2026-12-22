@@ -187,6 +187,15 @@ enum Port3dsScriptCommand
     PORT3DS_SCRIPT_MAP_ROADS,
     // mapupscale 0|1: toggle 2x upscaled map tiles and reload the resident tiles.
     PORT3DS_SCRIPT_MAP_UPSCALE,
+    // clothes PART TEXTURE MODEL: put a clothing item on a body part, - for none:
+    // - PART is torso, head, legs, feet, necklace, watch, glasses, hat or extra1
+    // - TEXTURE and MODEL are the item's names in the player image
+    // - the player model shows it after the next rebuild
+    PORT3DS_SCRIPT_CLOTHES,
+    // body FAT MUSCLE: set the fat and muscle statistics (0..1000), shown after the next rebuild.
+    PORT3DS_SCRIPT_BODY,
+    // rebuild: rebuild the player model from its clothes and body statistics, on foot only.
+    PORT3DS_SCRIPT_REBUILD,
 };
 
 // Cars that the carfires command can hold.
@@ -233,6 +242,8 @@ struct Port3dsScriptStep
     // carfires: COUNT
     // gyrorate: X, Y, Z
     // locktest: lock release setting, or -1 to clear
+    // clothes: part, then the texture name packed four characters to an argument, model name as label
+    // body: FAT, MUSCLE
     int args[5];
     char label[PORT3DS_SCRIPT_LABEL];
 };
@@ -338,5 +349,19 @@ void Port3dsAimStick(float yawError, float elevationError, int *stickX, int *sti
 float Port3dsAimBias(float bias, float error, float seconds);
 // Return true when both angle errors place the shot on the target body.
 bool Port3dsAimAligned(float yawError, float elevationError, float distance);
+
+// Body parts of the clothes command and the longest texture name it carries.
+enum
+{
+    PORT3DS_CLOTHES_PARTS = 9,
+    PORT3DS_CLOTHES_TEXTURE = 16,
+};
+// Highest value of the fat and muscle statistics.
+const int PORT3DS_BODY_STAT_MAX = 1000;
+
+// Return the clothes command's body part name, or NULL if out of range.
+const char *Port3dsScriptClothesPart(int part);
+// Copy a clothes step's texture name, at most PORT3DS_CLOTHES_TEXTURE characters and a NUL.
+void Port3dsScriptClothesTexture(const Port3dsScriptStep &step, char *name);
 
 #endif

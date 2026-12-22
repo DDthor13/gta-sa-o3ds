@@ -42,6 +42,8 @@
 #include "view_aspect_3ds.h"
 #include "Audio/audiozones.h"
 #include "Animation/CutsceneMgr.h"
+#include "Clothes/ClothesBuilder.h"
+#include "Clothes/clothes.h"
 #include "Collision/ColPoint.h"
 #include "Collision/ColTriangle.h"
 #include "Collision/Collision.h"
@@ -59,6 +61,7 @@
 #include "Core/ModelIds.h"
 #include "Core/Pad.h"
 #include "Core/Pools.h"
+#include "Core/Stats.h"
 #include "Core/TimeCycle.h"
 #include "Core/Timer.h"
 #include "Core/Wanted.h"
@@ -2668,6 +2671,49 @@ void TestInputLockLog(CPlayerPed *ped)
     testLockStep = 0.0f;
 }
 
+// Texture slots of the clothes command's body parts, in the order of their names.
+const int testClothesSlots[PORT3DS_CLOTHES_PARTS] = {
+    CLOTHES_TEX_SHIRT, CLOTHES_TEX_HEAD,    CLOTHES_TEX_TROUSERS, CLOTHES_TEX_SHOES,  CLOTHES_TEX_NECKLACE,
+    CLOTHES_TEX_WATCH, CLOTHES_TEX_GLASSES, CLOTHES_TEX_HAT,      CLOTHES_TEX_EXTRA1,
+};
+
+// Put a clothing item into the player's clothes description, as a shop does.
+void TestInputClothes(CPlayerPed *ped, const Port3dsScriptStep &step)
+{
+    char detail[96];
+    char texture[PORT3DS_CLOTHES_TEXTURE + 1];
+    Port3dsScriptClothesTexture(step, texture);
+    const int slot = testClothesSlots[step.args[0]];
+    CPedClothesDesc *clothes = ped->GetPlayerData()->m_pClothes;
+    const uint32 oldTexture = clothes->GetTexture(slot);
+    const uint32 oldModel = clothes->GetModel(CClothes::GetTextureDependency(slot));
+    clothes->SetTextureAndModel(strcmp(texture, "-") ? texture : NULL, strcmp(step.label, "-") ? step.label : NULL,
+                                slot);
+    snprintf(detail, sizeof(detail), "%s %s %s", Port3dsScriptClothesPart(step.args[0]), texture, step.label);
+    // A name missing from the player image would crash the next rebuild.
+    if (!CClothesBuilder::AreClothesKeysInImage(*clothes)) {
+        clothes->SetTextureAndModel(oldTexture, oldModel, slot);
+        PortDiagEvent("test input: clothes failed", detail);
+        return;
+    }
+    PortDiagEvent("test input: clothes", detail);
+}
+
+// Rebuild the player model from the clothes description and the body statistics.
+void TestInputRebuild(CPlayerPed *ped)
+{
+    char detail[96];
+    // The game itself leaves a driving player as he is.
+    if (ped->GetPedState() == PED_DRIVING) {
+        PortDiagEvent("test input: rebuild failed", "in a vehicle");
+        return;
+    }
+    CClothes::RebuildPlayer(ped, false);
+    snprintf(detail, sizeof(detail), "fat=%.0f muscle=%.0f", CStats::GetStatValue(FAT),
+             CStats::GetStatValue(BODY_MUSCLE));
+    PortDiagEvent("test input: rebuild", detail);
+}
+
 // Run pending script commands and release holds once streaming finishes.
 void TestInputCommandUpdate()
 {
@@ -2764,6 +2810,12 @@ void TestInputCommandUpdate()
             break;
         case PORT3DS_SCRIPT_PLACE:
             failedTag = "test input: place failed";
+            break;
+        case PORT3DS_SCRIPT_CLOTHES:
+            failedTag = "test input: clothes failed";
+            break;
+        case PORT3DS_SCRIPT_REBUILD:
+            failedTag = "test input: rebuild failed";
             break;
         default:
             break;
@@ -3193,6 +3245,18 @@ void TestInputCommandUpdate()
                 testHelis[i] = NULL;
             }
             PortRequestExit("Script");
+            break;
+        case PORT3DS_SCRIPT_CLOTHES:
+            TestInputClothes(ped, step);
+            break;
+        case PORT3DS_SCRIPT_BODY:
+            CStats::SetStatValue(FAT, (float)step.args[0]);
+            CStats::SetStatValue(BODY_MUSCLE, (float)step.args[1]);
+            snprintf(detail, sizeof(detail), "fat=%d muscle=%d", step.args[0], step.args[1]);
+            PortDiagEvent("test input: body", detail);
+            break;
+        case PORT3DS_SCRIPT_REBUILD:
+            TestInputRebuild(ped);
             break;
         default:
             break;
