@@ -47,6 +47,7 @@
 #include "Collision/Collision.h"
 #include "Control/carctrl.h"
 #include "Control/cheat.h"
+#include "Control/commands.h"
 #include "Control/entryexits.h"
 #include "Control/roadblocks.h"
 #include "Control/script.h"
@@ -85,7 +86,9 @@
 #include "Vehicles/Heli.h"
 #include "Vehicles/Planes.h"
 #include "Vehicles/Vehicle.h"
+#include "Weapons/ProjectileInfo.h"
 #include "Weapons/Weapon.h"
+#include "Weapons/WeaponInfo.h"
 #include "skeleton/skeleton.h"
 
 namespace {
@@ -260,6 +263,16 @@ FxSystem_c *testFireSmoke[TEST_FIRE_SMOKE_COUNT];
 Int32 testFireIds[TEST_FIRE_COUNT] = {-1, -1, -1, -1};
 bool testFireCorridorActive;
 bool testFireCjBurn;
+// Minimum player health held by the scripted health command, 0 when released.
+int testHealthHold;
+CAutomobile *testCarFires[PORT3DS_CAR_FIRES_MAX];
+Int32 testCarFireIds[PORT3DS_CAR_FIRES_MAX];
+// Gallery saving forced on until the scripted photo is written.
+bool testPhotoForced;
+// Bytecode of the script that launches a mission: launch, mission index, terminate.
+UInt8 testMissionCode[7];
+// First mission local after the timers, by convention the mission's stage and goal.
+enum { TEST_MISSION_FIRST_LOCAL = 34 };
 // Pending snap waiting for streaming to settle and remaining freeze frames.
 const Port3dsScriptStep *testSnap;
 int testSnapFreeze;
@@ -540,6 +553,14 @@ void TestInputPostFxApply(int mode)
     }
 }
 
+// Put back the player's gallery setting after a forced scripted photo.
+void TestInputPhotoRestore()
+{
+    if (testPhotoForced)
+        FrontEndMenuManager.m_PrefsSavePhotosToGallery = false;
+    testPhotoForced = false;
+}
+
 void TestInputEnexReset()
 {
     if (testInteriorEnex)
@@ -601,6 +622,7 @@ void TestInputLoad()
         testFireIds[i] = -1;
     testFireCorridorActive = false;
     testFireCjBurn = false;
+    testHealthHold = 0;
     char text[8192];
     int length = PortReadTestInputScript(text, sizeof(text));
     if (length < 0)
@@ -1859,13 +1881,47 @@ void TestInputSnapLine(const Port3dsScriptStep &step)
     }
 }
 
+// Log area, player state, mission progress, and fires near the camera at a labeled snap.
+void TestInputSnapFires(const Port3dsScriptStep &step)
+{
+    int fires = 0, nearFires = 0;
+    float nearest = 0.0f;
+    const CVector &camera = TheCamera.GetPosition();
+    for (int i = 0; i < MAX_NUM_FIRES; i++) {
+        const CFire &fire = gFireManager.m_Fires[i];
+        if (!fire.m_bActive)
+            continue;
+        float distance = (fire.m_vLocation - camera).Magnitude();
+        if (!fires || distance < nearest)
+            nearest = distance;
+        fires++;
+        if (distance < 40.0f)
+            nearFires++;
+    }
+    CPlayerPed *ped = FindPlayerPed();
+    CVector position = ped ? ped->GetPosition() : CVector(0.0f, 0.0f, 0.0f);
+    bool mission = CTheScripts::bAlreadyRunningAMissionScript != FALSE;
+    char detail[256];
+    snprintf(detail, sizeof(detail),
+             "%s area=%d step_ms=%u fires=%d near=%d nearest=%.1f pos=%.1f,%.1f,%.1f health=%.0f burning=%d weapon=%d "
+             "mission=%d stage=%d,%d",
+             step.label, (int)CGame::currArea, (unsigned)CTimer::GetTimeElapsedInMilliseconds(), fires, nearFires,
+             nearest, position.x, position.y, position.z, ped ? (double)ped->m_nHealth : 0.0,
+             ped && ped->m_pFire ? 1 : 0, ped ? (int)ped->GetWeapon()->GetWeaponType() : -1, mission ? 1 : 0,
+             mission ? (int)CTheScripts::LocalVariablesForCurrentMission[TEST_MISSION_FIRST_LOCAL] : 0,
+             mission ? (int)CTheScripts::LocalVariablesForCurrentMission[TEST_MISSION_FIRST_LOCAL + 1] : 0);
+    PortDiagEvent("test input: fires", detail);
+}
+
 // Record frame counters and linear heap memory for a labeled snap.
 void TestInputSnapCounters(const Port3dsScriptStep &step)
 {
     PortCountersSnap(step.label);
     // Snapshot linear heap usage only when the snap carries a label.
-    if (strcmp(step.label, "-") != 0)
+    if (strcmp(step.label, "-") != 0) {
         PortRenderLinearSnap(step.label);
+        TestInputSnapFires(step);
+    }
 }
 
 // Log cannon shots and helicopter damage from the game's own state.
@@ -2365,6 +2421,137 @@ void TestInputFireTestCjBurn(CPlayerPed *ped)
     PortDiagEvent("test input: firetest", detail);
 }
 
+void TestInputCarFiresClear()
+{
+    for (int i = 0; i < PORT3DS_CAR_FIRES_MAX; i++) {
+        if (!testCarFires[i])
+            continue;
+        int32 fire = CTheScripts::GetActualScriptThingIndex(testCarFireIds[i], SCRIPT_THING_FIRE);
+        if (fire >= 0 && fire < MAX_NUM_FIRES)
+            gFireManager.RemoveScriptFire((Int16)fire);
+        if (CPools::GetVehiclePool().IsValidPtr(testCarFires[i])) {
+            CWorld::Remove(testCarFires[i]);
+            delete testCarFires[i];
+        }
+        testCarFires[i] = NULL;
+    }
+}
+
+// Park cars in rows of four facing the camera, each with an engine fire and a body fire.
+void TestInputCarFires(CPlayerPed *ped, int count)
+{
+    TestInputCarFiresClear();
+    char detail[64];
+    int made = 0;
+    if (count) {
+        CStreaming::RequestModel(MODEL_ADMIRAL, STRFLAG_DONTDELETE);
+        CStreaming::LoadAllRequestedModels(false);
+        CVector forward = TheCamera.GetForward();
+        forward.z = 0.0f;
+        forward.Normalise();
+        const CVector right(forward.y, -forward.x, 0.0f);
+        const CVector base = ped->GetPosition();
+        for (int i = 0; i < count && CStreaming::HasModelLoaded(MODEL_ADMIRAL); i++) {
+            CVector position = base + forward * (7.0f + 7.0f * (i / 4)) + right * (4.0f * (i % 4) - 6.0f);
+            bool ground = false;
+            float z = CWorld::FindGroundZFor3DCoord(position.x, position.y, base.z + 3.0f, &ground, NULL);
+            if (!ground || fabsf(z - base.z) > 6.0f)
+                continue;
+            CAutomobile *car = new CAutomobile(MODEL_ADMIRAL, MISSION_VEHICLE, true);
+            car->SetPosition(CVector(position.x, position.y, z + car->GetDistanceFromCentreOfMassToBaseOfModel()));
+            car->SetHeading(atan2f(forward.x, -forward.y));
+            CWorld::Add(car);
+            testCarFireIds[made] = gFireManager.StartScriptFire(car->GetPosition(), car, FIRE_DEFAULT_SIZE, true, 0, 2);
+            testCarFires[made++] = car;
+        }
+    }
+    snprintf(detail, sizeof(detail), "%d of %d", made, count);
+    PortDiagEvent(made == count ? "test input: carfires" : "test input: carfires failed", detail);
+}
+
+// Hold each car below the burning health and restart its explosion countdown.
+void TestInputCarFiresHold()
+{
+    for (int i = 0; i < PORT3DS_CAR_FIRES_MAX; i++) {
+        if (!CPools::GetVehiclePool().IsValidPtr(testCarFires[i]))
+            continue;
+        testCarFires[i]->m_nHealth = VEHICLE_HEALTH_ON_FIRE - 1.0f;
+        testCarFires[i]->m_BlowUpTimer = 0.0f;
+    }
+}
+
+// Launch a main.scm mission by running the game's own launch command in a new script.
+void TestInputMission(int index)
+{
+    char detail[96];
+    const char *refused = NULL;
+    if (CTheScripts::IsPlayerOnAMission() || CTheScripts::bAlreadyRunningAMissionScript)
+        refused = "mission active";
+    else if (CPad::GetPad(0)->IsDisabled() || CCutsceneMgr::IsCutsceneProcessing() ||
+             TheCamera.GetScreenFadeStatus() != CLEAR_SCREEN ||
+             CWorld::Players[0].PlayerState != CPlayerInfo::PLAYERSTATE_PLAYING)
+        refused = "no player control";
+    else if (index >= CTheScripts::NumberOfMissionScripts || !CTheScripts::MultiScriptArray[index].StartOfScriptIndex)
+        refused = "no such mission";
+    else if (CTheScripts::AllScriptsRunning())
+        refused = "no free script";
+    if (refused) {
+        snprintf(detail, sizeof(detail), "%d %s", index, refused);
+        PortDiagEvent("test input: mission failed", detail);
+        return;
+    }
+    testMissionCode[0] = COMMAND_LOAD_AND_LAUNCH_MISSION_INTERNAL & 0xff;
+    testMissionCode[1] = COMMAND_LOAD_AND_LAUNCH_MISSION_INTERNAL >> 8;
+    testMissionCode[2] = ARGLIST_VALUE16;
+    testMissionCode[3] = index & 0xff;
+    testMissionCode[4] = index >> 8;
+    testMissionCode[5] = COMMAND_TERMINATE_THIS_SCRIPT & 0xff;
+    testMissionCode[6] = COMMAND_TERMINATE_THIS_SCRIPT >> 8;
+    // The world script raises the mission flag before it launches a mission.
+    if (CTheScripts::OnAMissionFlag)
+        *(Int32 *)&CTheScripts::ScriptSpace[CTheScripts::OnAMissionFlag] = 1;
+    CTheScripts::StartNewScript(testMissionCode);
+    snprintf(detail, sizeof(detail), "%d offset=%d", index,
+             (int)CTheScripts::MultiScriptArray[index].StartOfScriptIndex);
+    PortDiagEvent("test input: mission", detail);
+}
+
+// Release a live molotov at a point so mission projectile checks see a real throw.
+void TestInputMolotov(CPlayerPed *ped, const Port3dsScriptStep &step)
+{
+    char detail[96];
+    int32 model = CWeaponInfo::GetWeaponInfo(WEAPONTYPE_MOLOTOV, WEAPONSKILL_STD)->GetModelId();
+    CStreaming::RequestModel(model, STRFLAG_DONTDELETE);
+    CStreaming::LoadAllRequestedModels(true);
+    bool added = CStreaming::HasModelLoaded(model) &&
+                 CProjectileInfo::AddProjectile(ped, WEAPONTYPE_MOLOTOV,
+                                                CVector((float)step.args[0], (float)step.args[1], (float)step.args[2]),
+                                                0.0f, NULL, NULL);
+    snprintf(detail, sizeof(detail), "%d,%d,%d", step.args[0], step.args[1], step.args[2]);
+    PortDiagEvent(added ? "test input: molotov" : "test input: molotov failed", detail);
+}
+
+// Move the player inside the current area, standing on the nearest floor.
+void TestInputPlace(CPlayerPed *ped, const Port3dsScriptStep &step)
+{
+    char detail[96];
+    if (FindPlayerVehicle()) {
+        PortDiagEvent("test input: place failed", "in vehicle");
+        return;
+    }
+    float x = (float)step.args[0], y = (float)step.args[1], z = (float)step.args[3];
+    bool ground = false;
+    float groundZ = CWorld::FindGroundZFor3DCoord(x, y, z + 1.0f, &ground, NULL);
+    if (ground && fabsf(groundZ - z) <= 2.0f)
+        z = groundZ;
+    ped->Teleport(CVector(x, y, z + ped->GetDistanceFromCentreOfMassToBaseOfModel()), false);
+    ped->SetMoveSpeed(0.0f, 0.0f, 0.0f);
+    TestInputLook(ped, (float)step.args[2]);
+    snprintf(detail, sizeof(detail), "%.0f,%.0f,%.1f ground=%d area=%d", x, y, z, ground ? 1 : 0,
+             (int)CGame::currArea);
+    PortDiagEvent("test input: place", detail);
+}
+
 // Run pending script commands and release holds once streaming finishes.
 void TestInputCommandUpdate()
 {
@@ -2397,6 +2584,10 @@ void TestInputCommandUpdate()
             ped->SetWantedLevelNoDrop(testWantedLevel);
         TestInputSyncHelis();
     }
+    if (testPhotoForced && !CWeapon::ms_bTakePhoto)
+        TestInputPhotoRestore();
+    if (testHealthHold && ped && ped->m_nHealth > 0.0f && ped->m_nHealth < (float)testHealthHold)
+        ped->m_nHealth = (float)testHealthHold;
     // Keep burning CJ alive and visibly alight while the cjburn fixture is active.
     if (testFireCjBurn && ped) {
         if (ped->m_nHealth < 80.0f)
@@ -2445,6 +2636,18 @@ void TestInputCommandUpdate()
             break;
         case PORT3DS_SCRIPT_FIRE_TEST:
             failedTag = "test input: firetest failed";
+            break;
+        case PORT3DS_SCRIPT_MISSION:
+            failedTag = "test input: mission failed";
+            break;
+        case PORT3DS_SCRIPT_MOLOTOV:
+            failedTag = "test input: molotov failed";
+            break;
+        case PORT3DS_SCRIPT_CAR_FIRES:
+            failedTag = "test input: carfires failed";
+            break;
+        case PORT3DS_SCRIPT_PLACE:
+            failedTag = "test input: place failed";
             break;
         default:
             break;
@@ -2730,9 +2933,13 @@ void TestInputCommandUpdate()
             TestInputEndMission();
             break;
         case PORT3DS_SCRIPT_PHOTO:
-            CWeapon::ms_bTakePhoto = true;
             PortDiagEvent("test input: photo",
-                          FrontEndMenuManager.m_PrefsSavePhotosToGallery ? "gallery=on" : "gallery=off");
+                          FrontEndMenuManager.m_PrefsSavePhotosToGallery ? "gallery=on" : "gallery=forced");
+            if (!FrontEndMenuManager.m_PrefsSavePhotosToGallery) {
+                FrontEndMenuManager.m_PrefsSavePhotosToGallery = true;
+                testPhotoForced = true;
+            }
+            CWeapon::ms_bTakePhoto = true;
             break;
         case PORT3DS_SCRIPT_FIRE_TEST:
             if (step.args[0] == PORT3DS_FIRE_TEST_CORRIDOR)
@@ -2783,6 +2990,28 @@ void TestInputCommandUpdate()
         case PORT3DS_SCRIPT_TALLY:
             TestInputTally();
             break;
+        case PORT3DS_SCRIPT_MISSION:
+            TestInputMission(step.args[0]);
+            break;
+        case PORT3DS_SCRIPT_HEALTH:
+            testHealthHold = step.args[0];
+            snprintf(detail, sizeof(detail), "health %d", testHealthHold);
+            PortDiagEvent("test input", detail);
+            break;
+        case PORT3DS_SCRIPT_CAR_FIRES:
+            TestInputCarFires(ped, step.args[0]);
+            break;
+        case PORT3DS_SCRIPT_FLAME_SHARE:
+            PortFxFillSetFlameShare(step.args[0]);
+            snprintf(detail, sizeof(detail), "flameshare %d", step.args[0]);
+            PortDiagEvent("test input", detail);
+            break;
+        case PORT3DS_SCRIPT_MOLOTOV:
+            TestInputMolotov(ped, step);
+            break;
+        case PORT3DS_SCRIPT_PLACE:
+            TestInputPlace(ped, step);
+            break;
         case PORT3DS_SCRIPT_OPAQUE_SORT: {
             bool enabled = step.args[0] != 0;
             snprintf(detail, sizeof(detail), "opaque_sort %d", enabled ? 1 : 0);
@@ -2801,6 +3030,10 @@ void TestInputCommandUpdate()
             if (testFireCorridorActive || testFireCjBurn)
                 TestInputFireTestClear(ped);
             PortGyroCaptureStop();
+            TestInputPhotoRestore();
+            testHealthHold = 0;
+            TestInputCarFiresClear();
+            PortFxFillSetFlameShare(-1);
             TestInputEnexReset();
             testIm2DLines = false;
             TestInputPostFxReset();
@@ -2838,6 +3071,7 @@ void TestInputCommandUpdate()
     }
     if (testDriveStep >= 0)
         TestInputDriveUpdate();
+    TestInputCarFiresHold();
     if (!testInputHold) {
         testSweepSnapHold = false;
         return;

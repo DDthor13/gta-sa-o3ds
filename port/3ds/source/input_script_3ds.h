@@ -164,6 +164,25 @@ enum Port3dsScriptCommand
     PORT3DS_SCRIPT_ROADBLOCK,
     // tally: log shots, helicopter hits, roadblocks, legs and aiming geometry.
     PORT3DS_SCRIPT_TALLY,
+    // mission N: launch a main.scm mission by table index while no mission runs.
+    PORT3DS_SCRIPT_MISSION,
+    // health N: hold the player's health at N or above, 0 releases it.
+    PORT3DS_SCRIPT_HEALTH,
+    // molotov X Y Z: release a live molotov owned by the player at a point.
+    PORT3DS_SCRIPT_MOLOTOV,
+    // place X Y H Z: move the player within the current area without scene loading.
+    PORT3DS_SCRIPT_PLACE,
+    // flameshare PERCENT: fixed part of the particle fill budget kept for flames:
+    // - 0 draws as before flames had a share, -1 restores the built-in rule
+    PORT3DS_SCRIPT_FLAME_SHARE,
+    // carfires COUNT: hold COUNT parked cars burning ahead of the camera, 0 removes them.
+    PORT3DS_SCRIPT_CAR_FIRES,
+};
+
+// Cars that the carfires command can hold.
+enum
+{
+    PORT3DS_CAR_FIRES_MAX = 12,
 };
 
 // Subcommands accepted by the firetest script command.
@@ -196,6 +215,12 @@ struct Port3dsScriptStep
     // touch: X, Y, held
     // drive: X, Y, SPEED, leg end
     // roadblock: X1, Y1, X2, Y2
+    // mission: N
+    // health: N
+    // molotov: X, Y, Z
+    // place: X, Y, H, Z
+    // flameshare: PERCENT
+    // carfires: COUNT
     int args[5];
     char label[PORT3DS_SCRIPT_LABEL];
 };

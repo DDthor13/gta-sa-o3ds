@@ -1440,6 +1440,57 @@ static void CheckAim()
     CHECK(Port3dsAimAligned(358.5f, 0.0f, 50.0f) && !Port3dsAimAligned(2.5f, 0.0f, 50.0f));
 }
 
+// Verify mission launch, health hold, molotov, and in-area placement commands.
+static void CheckMission()
+{
+    CHECK(Port3dsParseInputScript("0 mission 23\n10 MISSION 0\n20 mission 199\n", &script) == 0);
+    CHECK(script.count == 3);
+    CHECK(script.steps[0].command == PORT3DS_SCRIPT_MISSION && script.steps[0].args[0] == 23);
+    CHECK(script.steps[1].command == PORT3DS_SCRIPT_MISSION && script.steps[1].args[0] == 0);
+    CHECK(script.steps[2].args[0] == 199);
+    CHECK(Port3dsParseInputScript("0 mission\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 mission -1\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 mission 200\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 mission crash1\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 mission 23 1\n", &script) == 1);
+
+    CHECK(Port3dsParseInputScript("0 health 100\n10 health 0\n", &script) == 0);
+    CHECK(script.steps[0].command == PORT3DS_SCRIPT_HEALTH && script.steps[0].args[0] == 100);
+    CHECK(script.steps[1].command == PORT3DS_SCRIPT_HEALTH && script.steps[1].args[0] == 0);
+    CHECK(Port3dsParseInputScript("0 health\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 health -1\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 health 101\n", &script) == 1);
+
+    CHECK(Port3dsParseInputScript("0 molotov 2346 -1189 29\n", &script) == 0);
+    CHECK(script.steps[0].command == PORT3DS_SCRIPT_MOLOTOV && script.steps[0].args[0] == 2346 &&
+          script.steps[0].args[1] == -1189 && script.steps[0].args[2] == 29);
+    CHECK(Port3dsParseInputScript("0 molotov 2346 -1189\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 molotov 4001 -1189 29\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 molotov 2346 -4001 29\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 molotov 2346 -1189 2001\n", &script) == 1);
+
+    CHECK(Port3dsParseInputScript("0 flameshare 75\n", &script) == 0);
+    CHECK(script.steps[0].command == PORT3DS_SCRIPT_FLAME_SHARE && script.steps[0].args[0] == 75);
+    CHECK(Port3dsParseInputScript("0 flameshare\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 flameshare 89\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 flameshare -1\n", &script) == 0);
+    CHECK(Port3dsParseInputScript("0 flameshare -2\n", &script) == 1);
+
+    CHECK(Port3dsParseInputScript("0 carfires 12\n10 carfires 0\n", &script) == 0);
+    CHECK(script.steps[0].command == PORT3DS_SCRIPT_CAR_FIRES && script.steps[0].args[0] == 12);
+    CHECK(Port3dsParseInputScript("0 carfires\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 carfires 13\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 carfires -1\n", &script) == 1);
+
+    CHECK(Port3dsParseInputScript("0 place 2337 -1181 279 1031\n", &script) == 0);
+    CHECK(script.steps[0].command == PORT3DS_SCRIPT_PLACE && script.steps[0].args[0] == 2337 &&
+          script.steps[0].args[1] == -1181 && script.steps[0].args[2] == 279 && script.steps[0].args[3] == 1031);
+    CHECK(Port3dsParseInputScript("0 place 2337 -1181 279\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 place 2337 -1181 361 1031\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 place 2337 -1181 0 2001\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 place 4001 -1181 0 1031\n", &script) == 1);
+}
+
 int main()
 {
     CheckCommands();
@@ -1488,6 +1539,7 @@ int main()
     CheckStripCommands();
     CheckDrive();
     CheckAim();
+    CheckMission();
     CheckSteer();
     CheckPace();
     CheckParse();

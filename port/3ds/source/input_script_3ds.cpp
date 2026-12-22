@@ -60,6 +60,11 @@ const long VERTEX_PATH_MAX = 200;
 // Maximum grass fade distance in metres.
 const long GRASS_REACH_MAX = 300;
 const long TEX_REFUSE_MAX_MS = 600000;
+// Highest slot of the game's mission offset table.
+const long MISSION_MAX = 199;
+const long HEALTH_MAX = 100;
+// Flames and smoke together stay below 88 percent of the fill budget.
+const long FLAME_SHARE_MAX = 88;
 // Internal parser tag normalizing sweepz into PORT3DS_SCRIPT_SWEEP with guided height.
 const int PARSE_SWEEP_Z = -1;
 
@@ -115,6 +120,9 @@ const CommandName commandNames[] = {
     {"remap", PORT3DS_SCRIPT_REMAP},
     {"aimheli", PORT3DS_SCRIPT_AIM_HELI}, {"drive", PORT3DS_SCRIPT_DRIVE},
     {"roadblock", PORT3DS_SCRIPT_ROADBLOCK}, {"tally", PORT3DS_SCRIPT_TALLY},
+    {"mission", PORT3DS_SCRIPT_MISSION}, {"health", PORT3DS_SCRIPT_HEALTH},
+    {"molotov", PORT3DS_SCRIPT_MOLOTOV}, {"place", PORT3DS_SCRIPT_PLACE},
+    {"flameshare", PORT3DS_SCRIPT_FLAME_SHARE}, {"carfires", PORT3DS_SCRIPT_CAR_FIRES},
 };
 
 struct ButtonName
@@ -662,6 +670,35 @@ bool ParseCommand(int command, char **fields, int count, Port3dsScriptStep *step
         break;
     case PORT3DS_SCRIPT_TALLY:
         if (count != 0)
+            return false;
+        break;
+    case PORT3DS_SCRIPT_MISSION:
+        if (count != 1 || !ParseNumber(fields[0], 0, MISSION_MAX, &value[0]))
+            return false;
+        break;
+    case PORT3DS_SCRIPT_HEALTH:
+        if (count != 1 || !ParseNumber(fields[0], 0, HEALTH_MAX, &value[0]))
+            return false;
+        break;
+    case PORT3DS_SCRIPT_FLAME_SHARE:
+        if (count != 1 || !ParseNumber(fields[0], -1, FLAME_SHARE_MAX, &value[0]))
+            return false;
+        break;
+    case PORT3DS_SCRIPT_CAR_FIRES:
+        if (count != 1 || !ParseNumber(fields[0], 0, PORT3DS_CAR_FIRES_MAX, &value[0]))
+            return false;
+        break;
+    case PORT3DS_SCRIPT_MOLOTOV:
+        if (count != 3 || !ParseNumber(fields[0], -MAP_MAX, MAP_MAX, &value[0]) ||
+            !ParseNumber(fields[1], -MAP_MAX, MAP_MAX, &value[1]) ||
+            !ParseNumber(fields[2], -HEIGHT_MAX, INTERIOR_HEIGHT_MAX, &value[2]))
+            return false;
+        break;
+    case PORT3DS_SCRIPT_PLACE:
+        if (count != 4 || !ParseNumber(fields[0], -MAP_MAX, MAP_MAX, &value[0]) ||
+            !ParseNumber(fields[1], -MAP_MAX, MAP_MAX, &value[1]) ||
+            !ParseNumber(fields[2], -HEADING_MAX, HEADING_MAX, &value[2]) ||
+            !ParseNumber(fields[3], -HEIGHT_MAX, INTERIOR_HEIGHT_MAX, &value[3]))
             return false;
         break;
     }

@@ -552,6 +552,8 @@ void FxEmitterBP_c::Render(RwCamera *camPtr, uint32 txdHashKey, float brightness
     const int emitterPriority = m_isFlamePriority ? PORT_FX_FILL_PLAYER_FLAME : PORT_FX_FILL_NORMAL;
     if (PortFxFillExhausted(emitterPriority))
     {
+        if (m_isFlamePriority)
+            PortFxFlameLost(PORT_FX_FLAME_BUDGET, m_particleList.GetNumItems());
         return;
     }
     if (!m_coarseBoundsReady)
@@ -594,7 +596,11 @@ void FxEmitterBP_c::Render(RwCamera *camPtr, uint32 txdHashKey, float brightness
     {
 #ifdef PLATFORM_3DS
         if (PortFxFillExhausted(emitterPriority))
+        {
+            for (; m_isFlamePriority && prtPtr; prtPtr = (FxEmitterPrt_c *)m_particleList.GetNext(prtPtr))
+                PortFxFlameLost(PORT_FX_FLAME_BUDGET);
             break;
+        }
         if (m_isFlamePriority)
         {
             const int prtEarlyPriority = (prtPtr->m_fxSysPtr && prtPtr->m_fxSysPtr->m_mustCreatePrts)
@@ -602,6 +608,7 @@ void FxEmitterBP_c::Render(RwCamera *camPtr, uint32 txdHashKey, float brightness
                                              : PORT_FX_FILL_FLAME;
             if (PortFxFillExhausted(prtEarlyPriority))
             {
+                PortFxFlameLost(PORT_FX_FLAME_BUDGET);
                 if (!m_isSelfLit && prtPtr->m_brightness <= FX_PRT_FULL_BRIGHTNESS)
                     brightness = prtPtr->m_brightness * 0.01f;
                 prtPtr = (FxEmitterPrt_c *)m_particleList.GetNext(prtPtr);
@@ -634,6 +641,8 @@ void FxEmitterBP_c::Render(RwCamera *camPtr, uint32 txdHashKey, float brightness
         const float sideMargin = 0.06f * (depth > 0.0f ? depth : 0.0f) + 0.3f;
         if (m_canCoarseCull && IsParticleOutsideFrustum(frustumPlanes, prtPos, m_maxVisualRadius, sideMargin))
         {
+            if (m_isFlamePriority)
+                PortFxFlameLost(PORT_FX_FLAME_CULLED);
             if (!m_isSelfLit && prtPtr->m_brightness <= FX_PRT_FULL_BRIGHTNESS)
                 brightness = prtPtr->m_brightness * 0.01f;
             prtPtr = (FxEmitterPrt_c *)m_particleList.GetNext(prtPtr);
@@ -757,6 +766,8 @@ void FxEmitterBP_c::Render(RwCamera *camPtr, uint32 txdHashKey, float brightness
 #ifdef PLATFORM_3DS
         if (IsParticleOutsideFrustum(frustumPlanes, prtPos, maxRadius, sideMargin))
         {
+            if (m_isFlamePriority)
+                PortFxFlameLost(PORT_FX_FLAME_CULLED);
             if (!renderInfo.isSelfLit && prtPtr->m_brightness <= FX_PRT_FULL_BRIGHTNESS)
                 brightness = prtPtr->m_brightness * 0.01f;
             prtPtr = (FxEmitterPrt_c *)m_particleList.GetNext(prtPtr);
@@ -771,6 +782,8 @@ void FxEmitterBP_c::Render(RwCamera *camPtr, uint32 txdHashKey, float brightness
         }
         if (alphaOn && (renderInfo.colour.alpha == 0 || prtPtr->m_multA == 0 || (int)alpha == 0))
         {
+            if (m_isFlamePriority)
+                PortFxFlameLost(PORT_FX_FLAME_ALPHA);
             if (!renderInfo.isSelfLit && prtPtr->m_brightness <= FX_PRT_FULL_BRIGHTNESS)
                 brightness = prtPtr->m_brightness * 0.01f;
             prtPtr = (FxEmitterPrt_c *)m_particleList.GetNext(prtPtr);
@@ -792,6 +805,8 @@ void FxEmitterBP_c::Render(RwCamera *camPtr, uint32 txdHashKey, float brightness
                                                       midY, effDepth, viewWindow->x, viewWindow->y, unrotatedBillboard);
         if (screens <= 0.0f)
         {
+            if (m_isFlamePriority)
+                PortFxFlameLost(PORT_FX_FLAME_CLIPPED);
             if (!renderInfo.isSelfLit && prtPtr->m_brightness <= FX_PRT_FULL_BRIGHTNESS)
                 brightness = prtPtr->m_brightness * 0.01f;
             prtPtr = (FxEmitterPrt_c *)m_particleList.GetNext(prtPtr);
@@ -811,8 +826,16 @@ void FxEmitterBP_c::Render(RwCamera *camPtr, uint32 txdHashKey, float brightness
             }
             bool clamped = false;
             float flameScale = PortFxFlameScaleForCap(unclampedScreens, effDepth, &clamped);
+            const int prtPriority = (prtPtr->m_fxSysPtr && prtPtr->m_fxSysPtr->m_mustCreatePrts)
+                                        ? PORT_FX_FILL_PLAYER_FLAME
+                                        : PORT_FX_FILL_FLAME;
+            // Shrink flames past the share, those far from the player first.
+            const float nearness = PortFxFlameNearness(prtPos.x, prtPos.y, prtPos.z);
+            if (prtPriority == PORT_FX_FILL_FLAME)
+                flameScale *= PortFxFlameFit(nearness);
             if (flameScale <= 0.0f)
             {
+                PortFxFlameLost(PORT_FX_FLAME_CLIPPED);
                 if (!renderInfo.isSelfLit && prtPtr->m_brightness <= FX_PRT_FULL_BRIGHTNESS)
                     brightness = prtPtr->m_brightness * 0.01f;
                 prtPtr = (FxEmitterPrt_c *)m_particleList.GetNext(prtPtr);
@@ -833,16 +856,14 @@ void FxEmitterBP_c::Render(RwCamera *camPtr, uint32 txdHashKey, float brightness
                                                         unrotatedBillboard);
                 if (screens <= 0.0f)
                 {
+                    PortFxFlameLost(PORT_FX_FLAME_CLIPPED);
                     if (!renderInfo.isSelfLit && prtPtr->m_brightness <= FX_PRT_FULL_BRIGHTNESS)
                         brightness = prtPtr->m_brightness * 0.01f;
                     prtPtr = (FxEmitterPrt_c *)m_particleList.GetNext(prtPtr);
                     continue;
                 }
             }
-            const int prtPriority = (prtPtr->m_fxSysPtr && prtPtr->m_fxSysPtr->m_mustCreatePrts)
-                                        ? PORT_FX_FILL_PLAYER_FLAME
-                                        : PORT_FX_FILL_FLAME;
-            fillTaken = PortFxFillTake(screens, false, prtPriority, clamped);
+            fillTaken = PortFxFillTake(screens, false, prtPriority, clamped, nearness);
         }
         else
         {
@@ -1666,6 +1687,10 @@ bool8 FxEmitterBP_c::FreePrtFromPrim(FxSystem_c *pFxSys)
 
         if (pPrt->m_fxSysPtr == pFxSys)
         {
+#ifdef PLATFORM_3DS
+            if (m_isFlamePriority)
+                PortFxFlameLost(PORT_FX_FLAME_EVICTED);
+#endif
             m_particleList.RemoveItem(pPrt);
 
             g_fxMan.ReturnParticle(pPrt);
@@ -1883,6 +1908,15 @@ FxEmitterPrt_c *FxEmitter_c::CreateParticle(EmissionInfo_t *emissionInfo, RwMatr
         prtPtr = (FxEmitterPrt_c *)g_fxMan.GetParticle(FX_PRIM_EMITTER);
     }
 
+#ifdef PLATFORM_3DS
+    if (((FxEmitterBP_c *)m_bpPtr)->m_isFlamePriority)
+    {
+        if (prtPtr)
+            PortFxFlameEmitted();
+        else
+            PortFxFlameLost(PORT_FX_FLAME_NO_POOL);
+    }
+#endif
     if (prtPtr)
     {
         prtPtr->m_life =

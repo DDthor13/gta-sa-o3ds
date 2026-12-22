@@ -1,5 +1,8 @@
 # Test input script: fire flame visibility amid heavy smoke and stereo 3D.
-# Use: emulator-run.py --until-control --repeatable --input-script FILE
+# Snaps wait more than 5 and more than 10 seconds after ignition, since smoke
+# takes a few seconds to build up and flames must last through it.
+# Use: emulator-run.py --until-control --repeatable --input-script FILE, then
+# flame-check.py --none base --none in-base
 0 name firevis
 10 time 23:00
 20 weather 1
@@ -12,13 +15,21 @@
 1500 snap -
 2500 snap base
 2600 firetest corridor
-4600 snap -
-5400 snap smoke
-5500 firetest cjburn
-6500 snap -
-7300 snap cjburn
-7400 stereo 1 100
-8400 snap -
-9200 snap cj3d
-9300 firetest clear
-9600 quit
+8000 snap -
+8800 snap smoke
+13000 snap smoke10
+13100 firetest cjburn
+14100 snap -
+14900 snap cjburn
+15000 stereo 1 100
+16000 snap -
+16800 snap cj3d
+16900 stereo 0 0
+17000 firetest clear
+18000 enex CARLS
+22000 snap in-base
+22100 firetest corridor
+28000 snap in-smoke
+33000 snap in-smoke10
+33100 firetest clear
+33400 quit

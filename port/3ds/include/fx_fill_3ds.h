@@ -15,6 +15,20 @@ struct PortFxFillTotals
     unsigned flameDrawnParticles;
     float flameDrawnScreens;
     unsigned flameClamped;
+    // Flame particles lost per reason, indexed by PortFxFlameLoss.
+    unsigned flameLost[6];
+    unsigned flameEmitted;
+};
+
+// Reasons a flame particle is not created or not drawn.
+enum PortFxFlameLoss {
+    PORT_FX_FLAME_NO_POOL,   // no free particle at creation
+    PORT_FX_FLAME_EVICTED,   // freed early for another effect
+    PORT_FX_FLAME_CULLED,    // outside the view frustum
+    PORT_FX_FLAME_ALPHA,     // fully transparent
+    PORT_FX_FLAME_CLIPPED,   // no screen coverage
+    PORT_FX_FLAME_BUDGET,    // frame fill budget exhausted
+    PORT_FX_FLAME_LOSSES
 };
 
 // Priority tiers partitioning the per-frame particle screen-fill budget.
@@ -97,16 +111,29 @@ float PortFxClippedQuadScreens(float offsetRight, float offsetUp, float halfW, f
                                float vwY);
 // Compute soft size scale keeping close flame quads within cap.
 float PortFxFlameScaleForCap(float unclampedScreens, float depth, bool *clamped);
+// Set the player's place, since flames keep a larger share indoors and near the player.
+void PortFxFlameSetContext(bool indoors, float playerX, float playerY, float playerZ);
+// Weight of a flame by player distance, one when near and zero when far.
+float PortFxFlameNearness(float x, float y, float z);
+// Return the size factor that fits this frame's flames into their reserved share.
+float PortFxFlameFit(float nearness = 1.0f);
 // Compute clipped screen fraction of a rotated 2D billboard quad.
 float PortFxScreenQuadScreens(float screenX, float screenY, float halfWidth, float halfHeight, float screenWidth,
                               float screenHeight);
 void PortFxFillSetCap(int percent);
 void PortFxFillSetBudget(int tenths);
+// Fix one flame share in percent for tests, negative for the built-in rule.
+void PortFxFillSetFlameShare(int percent);
 // Scale particle fill budget and per-particle cap while stereoscopic rendering is active.
 void PortFxFillSetStereoActive(bool active);
 void PortFxFillBeginFrame();
 bool PortFxFillExhausted(int priority = PORT_FX_FILL_NORMAL);
-bool PortFxFillTake(float screens, bool applyCap = true, int priority = PORT_FX_FILL_NORMAL, bool flameClamped = false);
+// Take a particle's fill from the budget; flames weigh their demand by nearness.
+bool PortFxFillTake(float screens, bool applyCap = true, int priority = PORT_FX_FILL_NORMAL, bool flameClamped = false,
+                    float flameNearness = 1.0f);
+// Count flame particles emitted, and flame particles lost for one reason.
+void PortFxFlameEmitted();
+void PortFxFlameLost(PortFxFlameLoss reason, unsigned count = 1);
 // Track drawn heat-haze particle bounds in normalized screen coordinates for post-processing.
 void PortFxHeatHazeBegin();
 void PortFxHeatHazeRecordQuad(float minX, float minY, float maxX, float maxY);
