@@ -125,6 +125,11 @@ typedef u64 FS_Archive;
 extern "C" FS_Path fsMakePath(FS_PathType type, const void *path);
 extern "C" Result FSUSER_OpenArchive(FS_Archive *archive, FS_ArchiveID id, FS_Path path);
 extern "C" Result FSUSER_CloseArchive(FS_Archive archive);
+typedef struct { u32 sectorSize; u32 clusterSize; u32 totalClusters; u32 freeClusters; } FS_ArchiveResource;
+extern "C" Result FSUSER_GetSdmcArchiveResource(FS_ArchiveResource *resource);
+// Applet hooks that hold off HOME and sleep during an install
+extern "C" void aptSetHomeAllowed(bool allowed);
+extern "C" void aptSetSleepAllowed(bool allowed);
 #define CUR_THREAD_HANDLE 0xFFFF8000
 extern "C" Result svcGetThreadPriority(s32 *out, Handle handle);
 // NDSP audio output and linear buffer stubs for host tests

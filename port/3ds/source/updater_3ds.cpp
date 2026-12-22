@@ -40,7 +40,7 @@ const char STAGED_CIA_DIR[] = "sdmc:/cias";
 const size_t UPDATER_STACK_SIZE = 96 * 1024;
 const size_t DOWNLOAD_FILE_BUFFER_BYTES = 64 * 1024;
 const uint64_t DOWNLOAD_SPACE_MARGIN = 1024 * 1024;
-const u64 SUSPEND_WAIT_MAX_MS = 250;
+const u64 WORKER_WAIT_MAX_MS = 250;
 const uint64_t AUTO_RESTART_DELAY_MS = 1000;
 const size_t MAX_JSON_BYTES = 256 * 1024;
 const size_t MAX_CHECKSUM_BYTES = 32 * 1024;
@@ -128,6 +128,29 @@ void ReapWorkerIfDone()
     }
     __atomic_store_n(&workerDone, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&workerRunning, 0, __ATOMIC_RELEASE);
+}
+
+bool WritingPackage()
+{
+    LockState();
+    const bool writing = currentStatus.state == PORT_UPDATE_INSTALLING;
+    UnlockState();
+    return writing;
+}
+
+// Cancel the worker and wait a bounded time for it to end:
+// - a name lookup cannot be cancelled, so PortUpdatePoll reaps a late worker
+// - finishWrite waits longer, because a package cut off mid-write stays half installed
+void CancelWorker(bool finishWrite)
+{
+    __atomic_store_n(&cancelFlag, 1, __ATOMIC_RELEASE);
+    const u64 start = osGetTime();
+    while (__atomic_load_n(&workerRunning, __ATOMIC_ACQUIRE) && !__atomic_load_n(&workerDone, __ATOMIC_ACQUIRE)) {
+        if (osGetTime() - start >= WORKER_WAIT_MAX_MS && !(finishWrite && WritingPackage()))
+            break;
+        svcSleepThread(5000000ULL);
+    }
+    ReapWorkerIfDone();
 }
 
 bool HasEnoughSdSpace(uint64_t fileBytes)
@@ -783,10 +806,7 @@ extern "C" void PortUpdateShutdown()
 {
     if (!stateInitialized)
         return;
-    __atomic_store_n(&cancelFlag, 1, __ATOMIC_RELEASE);
-    while (__atomic_load_n(&workerRunning, __ATOMIC_ACQUIRE) && !__atomic_load_n(&workerDone, __ATOMIC_ACQUIRE))
-        svcSleepThread(5000000ULL);
-    ReapWorkerIfDone();
+    CancelWorker(true);
     ReleaseInstallAptLock();
 }
 
@@ -797,14 +817,7 @@ void PortUpdateSuspend()
         return;
     if (!workerThread && !__atomic_load_n(&workerRunning, __ATOMIC_ACQUIRE))
         return;
-    __atomic_store_n(&cancelFlag, 1, __ATOMIC_RELEASE);
-    u64 start = osGetTime();
-    while (__atomic_load_n(&workerRunning, __ATOMIC_ACQUIRE) && !__atomic_load_n(&workerDone, __ATOMIC_ACQUIRE)) {
-        if (osGetTime() - start >= SUSPEND_WAIT_MAX_MS)
-            break;
-        svcSleepThread(5000000ULL);
-    }
-    ReapWorkerIfDone();
+    CancelWorker(false);
 }
 
 extern "C" void PortUpdateGetStatus(PortUpdateStatus *out)
