@@ -1089,16 +1089,19 @@ void WriteVisibility(const Totals &t, const char *label = NULL)
     char fill[384];
     size_t fillStart = label ? (size_t)snprintf(fill, sizeof(fill), "label=%s ", label) : 0;
     // Append flame drawn/submitted counts, screen coverage, soft-clamped and budget-dropped counts.
+    // Quads of the spray share follow: drawn/submitted counts and screen coverage.
     snprintf(fill + fillStart, sizeof(fill) - fillStart,
              "frames=%u particles=%.2f screens=%.2f largest=%.2f drawn=%.2f screens_drawn=%.2f "
              "small=%.2f/%.2f mid=%.2f/%.2f large=%.2f/%.2f huge=%.2f/%.2f "
-             "flame=%.2f/%.2f flame_screens=%.2f flame_clamped=%.2f flame_dropped=%.2f",
+             "flame=%.2f/%.2f flame_screens=%.2f flame_clamped=%.2f flame_dropped=%.2f "
+             "spray=%.2f/%.2f spray_screens=%.2f",
              fx.frames, fx.particles / frames, fx.screens / frames, fx.largest, fx.drawnParticles / frames,
              fx.drawnScreens / frames, fx.sizeParticles[0] / frames, fx.sizeScreens[0] / frames,
              fx.sizeParticles[1] / frames, fx.sizeScreens[1] / frames, fx.sizeParticles[2] / frames,
              fx.sizeScreens[2] / frames, fx.sizeParticles[3] / frames, fx.sizeScreens[3] / frames,
              fx.flameDrawnParticles / frames, fx.flameParticles / frames, fx.flameDrawnScreens / frames,
-             fx.flameClamped / frames, fx.flameLost[PORT_FX_FLAME_BUDGET] / frames);
+             fx.flameClamped / frames, fx.flameLost[PORT_FX_FLAME_BUDGET] / frames,
+             fx.sprayDrawnParticles / frames, fx.sprayParticles / frames, fx.sprayDrawnScreens / frames);
     PortDiagReport(label ? "counters fx fill snap" : "counters fx fill", fill);
     // Flame particles per frame: emitted, drawn, and lost by reason.
     if (fx.flameEmitted || fx.flameParticles || fx.flameLost[PORT_FX_FLAME_NO_POOL]) {

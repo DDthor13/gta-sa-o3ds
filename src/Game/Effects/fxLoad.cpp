@@ -40,6 +40,12 @@ static bool IsPriorityEmissiveBlueprint(uint32 hashName)
     }
     return false;
 }
+
+// Identify the player's extinguisher, whose spray keeps a reserved fill share.
+static bool IsPlayerSprayBlueprint(uint32 hashName)
+{
+    return hashName == CKeyGen::GetUppercaseKey("extinguisher");
+}
 #endif
 
 // effects.fxp's version numbers: each `version >` or `>=` test below is the file version a line was added in (100 to
@@ -114,6 +120,7 @@ bool8 FxSystemBP_c::Load(char *filename, s_native fileId, int32 version)
     FxName32_t textureInfo[FX_MAX_PRIMS][FX_NUM_PRIM_TEXTURES];
 #ifdef PLATFORM_3DS
     const bool isPriorityEmissive = IsPriorityEmissiveBlueprint(m_hashName);
+    const bool isPlayerSpray = IsPlayerSprayBlueprint(m_hashName);
 #endif
 
     for (int32 i = 0; i < m_numFxPrimBPs; i++)
@@ -141,6 +148,7 @@ bool8 FxSystemBP_c::Load(char *filename, s_native fileId, int32 version)
                 isPriorityEmissive && !emitterBP->m_hasHeatHazeFxInfo &&
                 (emitterBP->IsFxInfoPresent(FX_INFO_SELFLIT_DATA) ||
                  (emitterBP->m_alphaOn && emitterBP->m_srcBlendId == 4 && emitterBP->m_dstBlendId == 1));
+            emitterBP->m_isSprayPriority = isPlayerSpray;
 #endif
         }
     }

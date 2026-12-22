@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Check that flames are visible in the labelled pictures of a scripted run.
 
-usage: flame-check.py [--snap LABEL ...] [--none LABEL ...] [--min PERCENT]
-                      RUN | PICTURE [PICTURE ...]
+usage: flame-check.py [--snap LABEL ...] [--none LABEL ...] [--show LABEL ...]
+                      [--min PERCENT] RUN | PICTURE [PICTURE ...]
 
 RUN is the output directory of an emulator-run.py run with --capture-on at the
 snap lines. Its log gives the snap labels in the order of captures/log-NN, and
@@ -13,11 +13,13 @@ between 0.25 and 0.92 of red, blue at most 0.30 of red. The share of such
 pixels is measured over the picture without the HUD corner at the upper right.
 
 --snap names a snap that must show flames (default: every snap or picture),
---none a snap that must not, which guards the measure itself. --min is the
-least share of flame pixels in percent (default 4.0). In steady pictures of the
-firetest corridor fixture, starved fires stay below 0.7 and sustained ones reach
-8.8 or more, by night, by day and indoors. Take pictures at least 5 seconds after
-ignition, since the first burst shows even when later flames are lost.
+--none a snap that must not, which guards the measure itself. --show names a
+snap whose share is printed without a rule, for a view where the game itself
+draws next to no flame. --min is the least share of flame pixels in percent
+(default 4.0). In steady pictures of the firetest corridor fixture, starved
+fires stay below 0.7 and sustained ones reach 8.8 or more, by night, by day and
+indoors. Take pictures at least 5 seconds after ignition, since the first burst
+shows even when later flames are lost.
 
 The exit status is 0 when every named picture meets its rule, 1 when one does
 not, 2 when a picture or a snap is missing.
@@ -82,15 +84,18 @@ def collect(sources):
     return {str(source): Path(source) for source in sources}
 
 
-def check(pictures, required, forbidden, least):
+def check(pictures, required, forbidden, shown, least):
     failures = 0
-    for label in required + forbidden:
+    for label in required + forbidden + shown:
         if label not in pictures:
             raise FlameError(f"no snap {label}")
         path = pictures[label]
         if not path.is_file():
             raise FlameError(f"{label}: no picture {path}")
         share = flame_share(picture_compare.read_png(path))
+        if label in shown:
+            print(f"show {label}: {share:.2f}% flame pixels, not checked")
+            continue
         good = share < least if label in forbidden else share >= least
         rule = "below" if label in forbidden else "at least"
         print(f"{'ok  ' if good else 'FAIL'} {label}: {share:.2f}% flame pixels, {rule} {least:.2f}% expected")
@@ -103,14 +108,16 @@ def main(arguments=None):
     parser.add_argument("sources", nargs="+")
     parser.add_argument("--snap", action="append", default=[])
     parser.add_argument("--none", action="append", default=[])
+    parser.add_argument("--show", action="append", default=[])
     parser.add_argument("--min", type=float, default=DEFAULT_MIN)
     options = parser.parse_args(arguments)
     try:
         pictures = collect(options.sources)
-        required = options.snap or [label for label in pictures if label not in options.none]
-        if not required and not options.none:
+        unruled = options.none + options.show
+        required = options.snap or [label for label in pictures if label not in unruled]
+        if not required and not unruled:
             raise FlameError("no snaps to check")
-        failures = check(pictures, required, options.none, options.min)
+        failures = check(pictures, required, options.none, options.show, options.min)
     except (FlameError, picture_compare.CompareError, OSError) as error:
         print(f"flame-check: {error}", file=sys.stderr)
         return 2
