@@ -16,7 +16,6 @@
 #include "gyro_3ds.h"
 #include "radar_tiles_3ds.h"
 #include "render_stage_3ds.h"
-#include "screen_grab_3ds.h"
 #include "skin_3ds.h"
 #include "skin_jobs_3ds.h"
 #include "skin_palette_3ds.h"
@@ -2730,21 +2729,25 @@ void PortRenderClearBottomScissor()
 }
 
 #ifdef GTASA_3DS_TEST_HARNESS
-bool PortRenderGrabBottomScreen(RwUInt8 *rgbxOut, int width, int height)
+bool PortRenderCopyBottomFrame(void *out, size_t outBytes, int *fbWidth, int *fbHeight)
 {
-    if (!rgbxOut || !graphicsOpen || frameActive || !gspHasGpuRight() || PortSuspendExiting())
+    if (!out || !graphicsOpen || frameActive || !gspHasGpuRight() || PortSuspendExiting())
         return false;
     // Let the pending transfer and buffer swap finish before reading back.
     DrainGxQueueNow();
     u16 fbW = 0;
     u16 fbH = 0;
     u8 *fb = gfxGetFramebuffer(GFX_BOTTOM, GFX_LEFT, &fbW, &fbH);
-    if (!fb || gfxGetScreenFormat(GFX_BOTTOM) != GSP_RGB565_OES)
+    const size_t bytes = (size_t)fbW * fbH * 2u;
+    if (!fb || gfxGetScreenFormat(GFX_BOTTOM) != GSP_RGB565_OES || bytes > outBytes)
         return false;
     // Only a buffer the GPU wrote can differ from the CPU's cached copy.
     if (bottomOutputActive)
-        GSPGPU_InvalidateDataCache(fb, (u32)fbW * (u32)fbH * 2u);
-    return PortScreenGrabUnrotateRgb565ToRgbx((const unsigned short *)fb, fbW, fbH, rgbxOut, width, height);
+        GSPGPU_InvalidateDataCache(fb, (u32)bytes);
+    memcpy(out, fb, bytes);
+    *fbWidth = fbW;
+    *fbHeight = fbH;
+    return true;
 }
 #endif
 
