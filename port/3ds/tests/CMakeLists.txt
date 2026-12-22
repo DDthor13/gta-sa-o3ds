@@ -387,9 +387,10 @@ set_property(TARGET corona_batch_3ds_test PROPERTY CXX_STANDARD 98)
 target_include_directories(corona_batch_3ds_test PRIVATE ../include)
 add_test(NAME corona_batch_3ds COMMAND corona_batch_3ds_test)
 
-# Test AI plane terrain heading search and clearance helpers
+# Compare the AI plane heading search with a copy of the game's own search
 add_executable(plane_terrain_3ds_test plane_terrain_3ds.cpp)
 set_property(TARGET plane_terrain_3ds_test PROPERTY CXX_STANDARD 98)
+target_compile_options(plane_terrain_3ds_test PRIVATE -ffp-contract=off)
 target_include_directories(plane_terrain_3ds_test PRIVATE ../include)
 add_test(NAME plane_terrain_3ds COMMAND plane_terrain_3ds_test)
 
