@@ -4,6 +4,7 @@
 #include "AEVorbisDecoder.h"
 #ifdef PLATFORM_3DS
 #include <stdint.h>
+#include <new>
 #include "memory_3ds.h"
 #endif
 
@@ -97,7 +98,13 @@ bool CAEVorbisDecoder::Initialise()
 #endif
     bool bResult = false;
 
+#ifdef PLATFORM_3DS
+    m_pOggFile = new (std::nothrow) OggVorbis_File;
+    if (!m_pOggFile)
+        return false;
+#else
     m_pOggFile = new OggVorbis_File;
+#endif
     if (ov_open_callbacks(m_pDataStream, m_pOggFile, NULL, 0, m_Callbacks) == 0)
     {
         m_pInfo = ov_info(m_pOggFile, -1);

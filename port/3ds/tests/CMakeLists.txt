@@ -611,3 +611,37 @@ add_executable(garage_reach_3ds_test garage_reach_3ds.cpp)
 set_property(TARGET garage_reach_3ds_test PROPERTY CXX_STANDARD 98)
 target_include_directories(garage_reach_3ds_test PRIVATE ../include)
 add_test(NAME garage_reach_3ds COMMAND garage_reach_3ds_test)
+
+# Verify Ogg Vorbis tracks with large covers and refused allocations under the decoder budget
+set(VORBIS_TEST_DIR ../../../thirdparty/libvorbis-1.3.7)
+set(OGG_TEST_DIR ../../../thirdparty/libogg-1.3.6)
+set(VORBIS_TEST_SOURCES ${OGG_TEST_DIR}/src/bitwise.c ${OGG_TEST_DIR}/src/framing.c)
+foreach(unit bitrate block codebook envelope floor0 floor1 info lookup lpc lsp mapping0 mdct psy registry res0
+        sharedbook smallft synthesis vorbisfile window)
+  list(APPEND VORBIS_TEST_SOURCES ${VORBIS_TEST_DIR}/lib/${unit}.c)
+endforeach()
+add_library(vorbis_memory_3ds_codec OBJECT ${VORBIS_TEST_SOURCES})
+target_compile_definitions(vorbis_memory_3ds_codec PRIVATE PLATFORM_3DS HAVE_ALLOCA_H)
+target_compile_options(vorbis_memory_3ds_codec PRIVATE
+  "SHELL:-include ${CMAKE_CURRENT_SOURCE_DIR}/wrapped_alloc_3ds.h")
+target_include_directories(vorbis_memory_3ds_codec PRIVATE ../include ${OGG_TEST_DIR}/include
+                           ${VORBIS_TEST_DIR}/include ${VORBIS_TEST_DIR}/lib)
+add_executable(vorbis_memory_3ds_test
+  vorbis_memory_3ds.cpp
+  ../source/memory_3ds.cpp
+  ../source/gpu_release_3ds.cpp
+  ../../../src/Game/Audio/AEVorbisDecoder.cpp
+  ../../../src/Game/Audio/AEStreamingDecoder.cpp
+  $<TARGET_OBJECTS:vorbis_memory_3ds_codec>)
+target_compile_features(vorbis_memory_3ds_test PRIVATE cxx_std_98)
+target_compile_definitions(vorbis_memory_3ds_test PRIVATE PLATFORM_3DS PLATFORM_LINUX NOASM __int64=long\ long
+  __real_malloc=hostMalloc __real_calloc=calloc __real_realloc=hostRealloc __real_free=hostFree
+  __real_memalign=hostMemalign __real__free_r=hostFreeR)
+target_compile_options(vorbis_memory_3ds_test PRIVATE -Wno-ignored-attributes)
+target_include_directories(vorbis_memory_3ds_test PRIVATE stubs ../include ../source ../../linux/include
+                           ../../../src/Game ../../../src/RenderWare/include ${OGG_TEST_DIR}/include
+                           ${VORBIS_TEST_DIR}/include)
+if(NOT APPLE)
+  target_link_libraries(vorbis_memory_3ds_test PRIVATE m)
+endif()
+add_test(NAME vorbis_memory_3ds COMMAND vorbis_memory_3ds_test)

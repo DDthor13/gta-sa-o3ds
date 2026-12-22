@@ -80,6 +80,7 @@ ogg_uint32_t *_make_words(char *l,long n,long sparsecount){
   long i,j,count=0;
   ogg_uint32_t marker[33];
   ogg_uint32_t *r=_ogg_malloc((sparsecount?sparsecount:n)*sizeof(*r));
+  if(!r)return(NULL);
   memset(marker,0,sizeof(marker));
 
   for(i=0;i<n;i++){
@@ -214,6 +215,7 @@ float *_book_unquantize(const static_codebook *b,int n,int *sparsemap){
     float mindel=_float32_unpack(b->q_min);
     float delta=_float32_unpack(b->q_delta);
     float *r=_ogg_calloc(n*b->dim,sizeof(*r));
+    if(!r)return(NULL);
 
     /* maptype 1 and 2 both use a quantized value vector, but
        different sizes */
@@ -365,6 +367,10 @@ int vorbis_book_init_decode(codebook *c,const static_codebook *s){
 
     sortindex=alloca(n*sizeof(*sortindex));
     c->codelist=_ogg_malloc(n*sizeof(*c->codelist));
+    if(!c->codelist){
+      _ogg_free(codes);
+      goto err_out;
+    }
     /* the index is a reverse index */
     for(i=0;i<n;i++){
       int position=codep[i]-codes;
@@ -376,13 +382,17 @@ int vorbis_book_init_decode(codebook *c,const static_codebook *s){
     _ogg_free(codes);
 
     c->valuelist=_book_unquantize(s,n,sortindex);
+    /* a book with no value mapping has no value list */
+    if(!c->valuelist && s->maptype && s->dim>0)goto err_out;
     c->dec_index=_ogg_malloc(n*sizeof(*c->dec_index));
+    if(!c->dec_index)goto err_out;
 
     for(n=0,i=0;i<s->entries;i++)
       if(s->lengthlist[i]>0)
         c->dec_index[sortindex[n++]]=i;
 
     c->dec_codelengths=_ogg_malloc(n*sizeof(*c->dec_codelengths));
+    if(!c->dec_codelengths)goto err_out;
     c->dec_maxlength=0;
     for(n=0,i=0;i<s->entries;i++)
       if(s->lengthlist[i]>0){
@@ -397,6 +407,7 @@ int vorbis_book_init_decode(codebook *c,const static_codebook *s){
        unmodified decode paths. */
       c->dec_firsttablen=1;
       c->dec_firsttable=_ogg_calloc(2,sizeof(*c->dec_firsttable));
+      if(!c->dec_firsttable)goto err_out;
       c->dec_firsttable[0]=c->dec_firsttable[1]=1;
 
     }else{
@@ -406,6 +417,7 @@ int vorbis_book_init_decode(codebook *c,const static_codebook *s){
 
       tabn=1<<c->dec_firsttablen;
       c->dec_firsttable=_ogg_calloc(tabn,sizeof(*c->dec_firsttable));
+      if(!c->dec_firsttable)goto err_out;
 
       for(i=0;i<n;i++){
         if(c->dec_codelengths[i]<=c->dec_firsttablen){

@@ -148,6 +148,7 @@ int vorbis_staticbook_pack(const static_codebook *c,oggpack_buffer *opb){
 static_codebook *vorbis_staticbook_unpack(oggpack_buffer *opb){
   long i,j;
   static_codebook *s=_ogg_calloc(1,sizeof(*s));
+  if(!s)return(NULL);
   s->allocedp=1;
 
   /* make sure alignment is correct */
@@ -170,6 +171,7 @@ static_codebook *vorbis_staticbook_unpack(oggpack_buffer *opb){
       goto _eofout;
     /* unordered */
     s->lengthlist=_ogg_malloc(sizeof(*s->lengthlist)*s->entries);
+    if(!s->lengthlist && s->entries>0)goto _errout;
 
     /* allocated but unused entries? */
     if(unused){
@@ -200,6 +202,7 @@ static_codebook *vorbis_staticbook_unpack(oggpack_buffer *opb){
       long length=oggpack_read(opb,5)+1;
       if(length==0)goto _eofout;
       s->lengthlist=_ogg_malloc(sizeof(*s->lengthlist)*s->entries);
+      if(!s->lengthlist && s->entries>0)goto _errout;
 
       for(i=0;i<s->entries;){
         long num=oggpack_read(opb,ov_ilog(s->entries-i));
@@ -250,6 +253,7 @@ static_codebook *vorbis_staticbook_unpack(oggpack_buffer *opb){
       if(((quantvals*s->q_quant+7)>>3)>opb->storage-oggpack_bytes(opb))
         goto _eofout;
       s->quantlist=_ogg_malloc(sizeof(*s->quantlist)*quantvals);
+      if(!s->quantlist && quantvals>0)goto _errout;
       for(i=0;i<quantvals;i++)
         s->quantlist[i]=oggpack_read(opb,s->q_quant);
 
