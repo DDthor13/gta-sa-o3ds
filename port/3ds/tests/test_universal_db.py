@@ -224,7 +224,7 @@ class UniversalDbManifestTests(unittest.TestCase):
         script_src = textwrap.dedent(match.group(1))
 
         # Run both initial-release and subsequent-release paths against temporary git repos.
-        def run_notes_in_repo(repo_dir, version, sha):
+        def run_notes_in_repo(repo_dir, version, sha, previous):
             (repo_dir / "dist").mkdir(exist_ok=True)
             (repo_dir / "dist" / "SHA256SUMS").write_text(
                 "0" * 64 + f"  gtasa-3ds-{version}.cia\n", encoding="utf-8"
@@ -238,6 +238,7 @@ class UniversalDbManifestTests(unittest.TestCase):
                     "DRAFT": "true",
                     "REPO": "haritos90/gta-sa-3ds",
                     "GITHUB_SHA": sha,
+                    "PREVIOUS": previous,
                     "RUNNER_TEMP": str(runner_temp),
                 }
             )
@@ -276,14 +277,14 @@ class UniversalDbManifestTests(unittest.TestCase):
         git_in(repo_dir, "commit", "-m", "feat(3ds): initial port release baseline commit")
         first_sha = git_in(repo_dir, "rev-parse", "HEAD")
 
-        first_notes = run_notes_in_repo(repo_dir, "v0.1.0", first_sha)
+        first_notes = run_notes_in_repo(repo_dir, "v0.1.0", first_sha, "")
         git_in(repo_dir, "tag", "v0.1.0")
         (repo_dir / "README.md").write_text("update\n", encoding="utf-8")
         git_in(repo_dir, "add", "README.md")
         git_in(repo_dir, "commit", "-m", "fix(3ds): verify subsequent release notes generation branch")
         second_sha = git_in(repo_dir, "rev-parse", "HEAD")
 
-        second_notes = run_notes_in_repo(repo_dir, "v0.1.1", second_sha)
+        second_notes = run_notes_in_repo(repo_dir, "v0.1.1", second_sha, "v0.1.0")
         self.assertIn("Changes since `v0.1.0`.", second_notes)
 
         for notes, version in ((first_notes, "v0.1.0"), (second_notes, "v0.1.1")):

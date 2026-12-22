@@ -31,6 +31,7 @@ jobs:
       version: ${{ steps.version.outputs.version }}
       commit: ${{ steps.version.outputs.commit }}
       draft: ${{ steps.version.outputs.draft }}
+      previous: ${{ steps.version.outputs.previous }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -46,6 +47,12 @@ jobs:
           python3 port/3ds/tools/release-package.py version --tag "$TAG" > "$RUNNER_TEMP/version.txt"
           cat "$RUNNER_TEMP/version.txt" >> "$GITHUB_OUTPUT"
           cat "$RUNNER_TEMP/version.txt" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Check release notes
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          python3 port/3ds/tools/release-package.py notes --version "$VERSION"
 
   candidate:
     name: find release candidate
@@ -373,6 +380,8 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Generate release notes
+        env:
+          PREVIOUS: ${{ needs.version.outputs.previous }}
         run: |
           python3 - <<'PY'
           import os
@@ -382,6 +391,7 @@ jobs:
           version = os.environ["VERSION"]
           draft = os.environ["DRAFT"] == "true"
           repo = os.environ["REPO"]
+          prev = os.environ["PREVIOUS"]
           sha = os.environ["GITHUB_SHA"]
           out_path = os.path.join(os.environ["RUNNER_TEMP"], "notes.md")
 
@@ -389,12 +399,6 @@ jobs:
               return subprocess.run(
                   ["git", *args], check=True, capture_output=True, text=True
               ).stdout.strip()
-
-          prev = subprocess.run(
-              ["git", "describe", "--tags", "--abbrev=0", "--match", "v*", f"{sha}^"],
-              capture_output=True,
-              text=True,
-          ).stdout.strip()
 
           cia_name = f"gtasa-3ds-{version}.cia"
           qr_name = f"gtasa-3ds-{version}-cia-qr.png"

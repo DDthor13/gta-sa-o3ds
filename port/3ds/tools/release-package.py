@@ -4,7 +4,10 @@
 usage: release-package.py COMMAND [options]
 
 version    compare the tag with port/3ds/VERSION, or name the candidate's
-           version when --tag is empty, and print version=, commit= and draft=
+           version when --tag is empty, and print version=, commit=, draft=
+           and previous=, the highest version tag below it
+notes      check .github/release-notes.md against the updater panel's limits
+           and against the notes of every earlier version tag
 candidate  look for the version's draft in a list of releases and print found=
            and release_id=; a new candidate requires that no release exists
 verify     check the files of a package: names, SHA256SUMS, embedded version
@@ -25,6 +28,11 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[3]
 VERSION_FILE = Path("port/3ds/VERSION")
+NOTES_FILE = Path(".github/release-notes.md")
+# The updater panel shows 9 wrapped lines of 276 pixels from a 511-byte text.
+NOTES_LINES = 7
+NOTES_COLUMNS = 46
+NOTES_BYTES = 320
 SUMS_NAME = "SHA256SUMS"
 SEMVER_RE = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?")
 COMMIT_RE = re.compile(r"[0-9a-f]{40}")
@@ -69,6 +77,49 @@ def release_version(root, tag):
     elif git(root, "tag", "--list", version).strip():
         raise ReleaseError(f"{version} is already tagged: raise {VERSION_FILE} before building a candidate")
     return version
+
+
+def version_key(tag):
+    # SemVer precedence: a suffix sorts before its release, numeric parts by value
+    major, minor, patch, suffix = SEMVER_RE.fullmatch(tag[1:]).groups()
+    parts = [(0, int(part), "") if part.isdigit() else (1, 0, part) for part in suffix.split(".")] if suffix else []
+    return int(major), int(minor), int(patch), not suffix, parts
+
+
+def earlier_tags(root, version):
+    """Return the version tags below a version, highest first and whatever their ancestry."""
+    tags = [tag for tag in git(root, "tag", "--list", "v*").decode().split() if SEMVER_RE.fullmatch(tag[1:])]
+    return sorted((tag for tag in tags if version_key(tag) < version_key(version)), key=version_key, reverse=True)
+
+
+def notes_problems(data):
+    """Return every way the release notes break the limits of the updater panel."""
+    problems = []
+    lines = data.decode("latin-1").removesuffix("\n").split("\n")
+    if len(data) > NOTES_BYTES:
+        problems.append(f"{len(data)} bytes, at most {NOTES_BYTES} fit")
+    if len(lines) > NOTES_LINES:
+        problems.append(f"{len(lines)} lines, at most {NOTES_LINES} fit")
+    for number, line in enumerate(lines, 1):
+        if not re.fullmatch(r"- \S(.*\S)?", line):
+            problems.append(f"line {number} is not a '- ' bullet")
+        if len(line) > NOTES_COLUMNS:
+            problems.append(f"line {number} has {len(line)} characters, at most {NOTES_COLUMNS} fit")
+        if not re.fullmatch(r"[ -~]*", line):
+            problems.append(f"line {number} is not plain ASCII")
+    return problems
+
+
+def check_notes(root, version):
+    data = (Path(root) / NOTES_FILE).read_bytes()
+    problems = notes_problems(data)
+    if problems:
+        raise ReleaseError(f"{NOTES_FILE}: {'; '.join(problems)}")
+    # A release cut from a side branch can leave the notes of an older one here.
+    for tag in earlier_tags(root, version):
+        if git(root, "ls-tree", "--name-only", tag, "--", str(NOTES_FILE)) \
+                and git(root, "show", f"{tag}:{NOTES_FILE}") == data:
+            raise ReleaseError(f"{NOTES_FILE} still holds the notes of {tag}: rewrite it for {version}")
 
 
 def read_releases(path):
@@ -165,6 +216,8 @@ def parse_args(arguments):
     commands = parser.add_subparsers(dest="command", required=True)
     command = commands.add_parser("version")
     command.add_argument("--tag", default="", help="pushed tag; empty for a release candidate")
+    command = commands.add_parser("notes")
+    command.add_argument("--version", required=True)
     command = commands.add_parser("candidate")
     command.add_argument("--releases", type=Path, required=True, help="list of releases, one JSON object per line")
     command.add_argument("--version", required=True)
@@ -182,10 +235,14 @@ def run(options):
     if options.command == "version":
         version = release_version(options.root, options.tag)
         commit = git(options.root, "rev-parse", "HEAD").decode().strip()
-        print(f"version={version}\ncommit={commit}\ndraft={'false' if options.tag else 'true'}")
+        previous = next(iter(earlier_tags(options.root, version)), "")
+        print(f"version={version}\ncommit={commit}\ndraft={'false' if options.tag else 'true'}\nprevious={previous}")
         return
     require_file_version(options.root, options.version)
-    if options.command == "candidate":
+    if options.command == "notes":
+        check_notes(options.root, options.version)
+        print(f"OK: {NOTES_FILE}")
+    elif options.command == "candidate":
         release = find_candidate(read_releases(options.releases), options.version, options.commit, options.new)
         if release and options.assets:
             rows = [f"{asset['id']} {asset['name']}\n" for asset in release["assets"]]

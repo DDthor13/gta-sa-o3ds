@@ -57,7 +57,10 @@ class ReleasePackageTests(unittest.TestCase):
         return subprocess.run(["git", *arguments], cwd=self.root, check=True, capture_output=True, text=True,
                               env=environment).stdout.strip()
 
-    def commit(self, version):
+    def commit(self, version, notes=None):
+        if notes is not None:
+            (self.root / ".github").mkdir(exist_ok=True)
+            (self.root / ".github" / "release-notes.md").write_bytes(notes)
         (self.root / "port" / "3ds" / "VERSION").write_text(version + "\n", encoding="utf-8")
         self.git("add", "-A")
         self.git("commit", "-q", "--allow-empty", "-m", "chore: set version")
@@ -97,7 +100,7 @@ class ReleasePackageTests(unittest.TestCase):
         head = self.git("rev-parse", "HEAD")
         self.git("tag", "v1.2.3")
         self.assertEqual(self.run_tool("version", "--tag", "v1.2.3"),
-                         (0, f"version=v1.2.3\ncommit={head}\ndraft=false\n", ""))
+                         (0, f"version=v1.2.3\ncommit={head}\ndraft=false\nprevious=\n", ""))
 
     def test_a_tag_that_differs_from_the_version_file_is_refused(self):
         for tag in ("v1.2.4", "1.2.3", "v1.2.3-rc.1", "v1.2.3 ", "vtest"):
@@ -106,7 +109,7 @@ class ReleasePackageTests(unittest.TestCase):
     def test_a_candidate_takes_its_version_from_the_file(self):
         head = self.git("rev-parse", "HEAD")
         self.assertEqual(self.run_tool("version", "--tag", ""),
-                         (0, f"version=v1.2.3\ncommit={head}\ndraft=true\n", ""))
+                         (0, f"version=v1.2.3\ncommit={head}\ndraft=true\nprevious=\n", ""))
 
     def test_a_candidate_of_a_tagged_version_is_refused(self):
         self.git("tag", "v1.2.3")
@@ -183,6 +186,62 @@ class ReleasePackageTests(unittest.TestCase):
         cia.write_bytes(b"")
         self.write_sums({name: (self.package / name).read_bytes() for name in release_package.package_names("v1.2.3")})
         self.assertIn("is empty", self.refused(*arguments))
+
+    def test_the_previous_release_is_the_highest_lower_version(self):
+        for tag in ("v1.2.0", "v1.2.10", "v1.3.0", "v0.9.9", "v1.2.3-rc.2", "v1.2.3-rc.10", "v1.2.3-beta", "vtest"):
+            self.git("tag", tag)
+        self.assertIn("\nprevious=v1.2.3-rc.10\n", self.run_tool("version")[1])
+        self.assertEqual(release_package.earlier_tags(self.root, "v1.2.3"),
+                         ["v1.2.3-rc.10", "v1.2.3-rc.2", "v1.2.3-beta", "v1.2.0", "v0.9.9"])
+
+    def test_the_previous_release_may_be_on_a_side_branch(self):
+        self.git("tag", "v1.2.1")
+        self.git("checkout", "-q", "-b", "side")
+        self.commit("1.2.2", b"- side\n")
+        self.git("tag", "v1.2.2")
+        self.git("checkout", "-q", "-")
+        self.assertIn("\nprevious=v1.2.2\n", self.run_tool("version")[1])
+        self.commit("1.2.3", b"- side\n")
+        self.assertIn("still holds the notes of v1.2.2", self.refused("notes", "--version", "v1.2.3"))
+
+    def test_unchanged_notes_are_refused(self):
+        self.commit("1.2.1", b"- first\n")
+        self.git("tag", "v1.2.1")
+        self.commit("1.2.2", b"- second\n")
+        self.git("tag", "v1.2.2")
+        for notes, tag in ((b"- second\n", "v1.2.2"), (b"- first\n", "v1.2.1")):
+            self.commit("1.2.3", notes)
+            self.assertIn(f"still holds the notes of {tag}", self.refused("notes", "--version", "v1.2.3"))
+        self.commit("1.2.3", b"- third\n")
+        self.git("tag", "v1.2.3")
+        self.assertEqual(self.run_tool("notes", "--version", "v1.2.3"), (0, "OK: .github/release-notes.md\n", ""))
+
+    def test_missing_notes_are_refused(self):
+        self.assertIn("release-notes.md", self.refused("notes", "--version", "v1.2.3"))
+
+    def test_notes_outside_the_panel_limits_are_refused(self):
+        longest = b"- " + b"x" * 44
+        self.assertEqual(release_package.notes_problems(b"\n".join([longest] * 6)), [])
+        self.assertEqual(release_package.notes_problems(b"- a\n" * 7), [])
+        for notes, reason in (
+            (b"- a\n" * 8, "8 lines"),
+            (longest + b"x\n", "line 1 has 47 characters"),
+            (longest + b"\n" + b"\n".join([longest] * 6), "328 bytes"),
+            ("- caf\u00e9\n".encode(), "line 1 is not plain ASCII"),
+            (b"- a\tb\n", "line 1 is not plain ASCII"),
+            (b"- a\r\n", "line 1 is not"),
+            (b"# Title\n- a\n", "line 1 is not a '- ' bullet"),
+            (b"- a\n\n- b\n", "line 2 is not a '- ' bullet"),
+            (b"- a\n\n", "line 2 is not a '- ' bullet"),
+            (b"- a\n  b\n", "line 2 is not a '- ' bullet"),
+            (b"- \n", "line 1 is not a '- ' bullet"),
+            (b"", "line 1 is not a '- ' bullet"),
+        ):
+            self.assertIn(reason, "; ".join(release_package.notes_problems(notes)), notes)
+
+    def test_the_committed_notes_fit_the_updater_panel(self):
+        notes = (ROOT / ".github" / "release-notes.md").read_bytes()
+        self.assertEqual(release_package.notes_problems(notes), [])
 
     def test_the_title_version_follows_the_build_description(self):
         text = (ROOT / "port" / "3ds" / "CMakeLists.txt").read_text(encoding="utf-8")
