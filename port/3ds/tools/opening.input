@@ -1,0 +1,42 @@
+# Test input script: the opening of a new game, kept playing.
+# A scripted run skips the opening to reach player control, and script steps
+# run only from there. This script ends the opening mission that is then in
+# its play part and starts it again (main.scm mission 2) with cutscenes kept,
+# which replays the whole opening: the airport cutscene PROLOG1, the arrest
+# cutscene PROLOG3, the scripted drive in the police car and the scripted
+# scene of CJ alone in the alley, then play ("Get on the bike").
+# Times on the script clock, which stands still while a cutscene loads:
+#   2.6 to  25.0 s  PROLOG1, 22.4 s long
+#  26.6 to 106.6 s  PROLOG3, 80.0 s long
+# 109.0 to 178.8 s  the drive, a scripted scene
+# 178.8 to 194.7 s  the alley, a scripted scene
+# The log brackets each cutscene ("test switch: kept cutscene: NAME" and
+# "test switch: cutscene over: NAME after N ms") and each scripted scene
+# ("test switch: kept scripted cutscene in: intro" and "test switch: scripted
+# cutscene over in: intro"). A capture can land up to two seconds after its
+# snap.
+# Use: emulator-run.py --until-control --hold 400 --hold-until "clean exit"
+#      --capture-on 'test input: snap: \S+ ' --input-script FILE
+0 name opening
+# Captures hold 400 columns, so the 800-column mono picture would be cut
+150 top2d 0
+300 endmission
+1000 cutscenes 1
+1500 mission 2
+# PROLOG3 at 45.4 and 46.9 s, then the police car from 64.9 to 72.9 s
+72000 snap arrest.45
+73500 snap arrest.47
+91500 snap car.65
+93500 snap car.67
+95500 snap car.69
+97500 snap car.71
+99500 snap car.73
+140000 snap drive
+# CJ leaves the car, then the alley scene with its moving and fixed camera
+177500 snap alley.walk
+183000 snap alley.move
+189000 snap alley.near
+193500 snap alley.fixed
+199000 snap play
+200000 cutscenes 0
+201000 quit

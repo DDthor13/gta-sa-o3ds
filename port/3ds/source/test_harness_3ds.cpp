@@ -353,6 +353,8 @@ void TestSkipUpdate()
     if (scripted && !testScript) {
         testScript = scripted;
         testScriptEnd = scripted->EndOfScriptedCutscenePC;
+        if (testCutscenesKept)
+            PortDiagEvent("test switch: kept scripted cutscene in", scripted->ScriptName);
     }
 
     bool disabled = CPad::GetPad(0)->IsDisabled();
