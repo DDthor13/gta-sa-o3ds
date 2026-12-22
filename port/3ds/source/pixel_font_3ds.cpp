@@ -84,11 +84,56 @@ const int FIT_MAX_FOUND = 32;
 const int FIT_MAX_KNOTS = 2 * FIT_MAX_FEATURES + 8;
 const int FIT_MAX_REFS = FIT_MAX_FEATURES + 4;
 const int FIT_MAX_ZONES = 4;
+const int FIT_MAX_BANDS = 3;
+// Distance within which a knot already marks the edge of an empty band.
+const int FIT_BAND_SNAP = 2;
+// Tallest part above a band that is fitted whole, as an accent is.
+const int FIT_ACCENT_HEIGHT = 32;
+// Most dots one part above a band can hold.
+const int FIT_MAX_DOTS = 4;
+// Share of its box a round dot fills at least; a slanted accent fills less.
+const int FIT_ROUND_FILL_PERCENT = 65;
 // Columns kept left of the cell origin for strokes that snap outwards.
 const int FIT_CELL_PAD = 4;
 const int FIT_CELL_COLS = MAX_CELL_W + 2 * FIT_CELL_PAD;
 const int FIT_FAR = 1000;
 const int FIT_NO_ANCHOR = -FIT_FAR;
+// Background labels of the mask: ink, the outside, each counter, then each bay.
+// - a counter is background the ink encloses
+// - a bay is open background with ink on all four sides of it
+const uint8_t FIT_REGION_INK = 0u;
+const uint8_t FIT_REGION_OUTSIDE = 1u;
+const uint8_t FIT_REGION_COUNTER = 2u;
+const int FIT_MAX_COUNTERS = 6;
+const uint8_t FIT_REGION_BAY = FIT_REGION_COUNTER + FIT_MAX_COUNTERS;
+const int FIT_MAX_BAYS = 8;
+const int FIT_REGION_COUNT = FIT_REGION_BAY + FIT_MAX_BAYS;
+// Fewest samples that make a counter, and that make a bay.
+const int FIT_COUNTER_MIN = 6;
+const int FIT_BAY_MIN = 16;
+// The rendered cell inside a border of background, where shapes are compared with the mask.
+// - one more border of guard entries stops a flood without a bounds test
+const int FIT_GRID_BORDER = 2;
+const int FIT_GRID_W = FIT_CELL_COLS + 2 * FIT_GRID_BORDER;
+const int FIT_GRID_H = MAX_CELL_H + 2 * FIT_GRID_BORDER;
+const int FIT_GRID = FIT_GRID_W * FIT_GRID_H;
+const uint8_t FIT_GRID_OPEN = 255u;
+const int FIT_GRID_FAR = 0xFFFF;
+// Alpha from which a pixel walls a gap in: half ink, a quarter, then any.
+const int FIT_WALL_PASSES = 3;
+const int FIT_WALL_ALPHA[FIT_WALL_PASSES] = {128, 64, 1};
+// A pixel shows a counter or bay that fills one part in this many.
+const int FIT_CARVE_SHARE = 4;
+// Tenths of an ink pixel a bay must fill to have it cleared.
+const int FIT_BAY_TENTHS = 4;
+const int FIT_MAX_REPAIRS = 8;
+const int FIT_MAX_CARVE = 8;
+const int FIT_MAX_CELL_REGIONS = 8;
+// Largest enclosed part of a cell that is compared with the mask sample by sample.
+const int FIT_EXACT_PIXELS = 4;
+// Most mask samples under one pixel that a walk through its background covers.
+const int FIT_PROBE_AREA = 1024;
+const uint8_t FIT_WALL_SOLID = 255u;
 
 // A stem or bar: its two edges along the fitted axis, in mask units.
 struct FitFeature {
@@ -114,6 +159,20 @@ struct FitZone {
     int16_t src;
     bool top;
     uint8_t dst[PORT_PIXEL_FONT_TIER_COUNT];
+};
+
+// Rows of the mask left empty across the whole glyph, between two ink parts.
+struct FitBand {
+    int16_t lo;
+    int16_t hi;
+};
+
+// Mask rectangle that holds one counter or one bay.
+struct FitBox {
+    int16_t u0;
+    int16_t v0;
+    int16_t u1;
+    int16_t v1;
 };
 
 struct FitKnot {
@@ -144,14 +203,44 @@ struct FitWork {
     FitFeature found[FIT_MAX_FOUND];
     FitFeature stems[FIT_MAX_FEATURES];
     FitFeature bars[FIT_MAX_FEATURES];
+    FitBand bands[FIT_MAX_BANDS];
     int stemCount;
     int barCount;
+    int bandCount;
     int minU;
     int maxU;
     int minV;
     int maxV;
     int satStride;
+    // Label of every mask sample, and where each counter and bay lies.
+    uint8_t region[FIT_MASK_H * FIT_MASK_W];
+    FitBox counters[FIT_MAX_COUNTERS];
+    FitBox bays[FIT_MAX_BAYS];
+    int counterCount;
+    int bayCount;
+    bool labelled;
     uint8_t cell[MAX_CELL_H * FIT_CELL_COLS];
+    // Scratch grids of the shape repair, one entry per bordered cell pixel.
+    uint8_t cellRegion[FIT_GRID];
+    uint8_t cellPart[FIT_GRID];
+    uint8_t cellWall[FIT_GRID];
+    uint16_t cellCost[FIT_GRID];
+    uint16_t cellFrom[FIT_GRID];
+    uint16_t cellStack[FIT_GRID];
+    uint8_t probeSeen[FIT_PROBE_AREA];
+    uint16_t probeStack[FIT_PROBE_AREA];
+};
+
+// Pixel rectangle of a rendered glyph and the mask lines bounding each pixel.
+struct FitRaster {
+    int x0;
+    int y0;
+    int x1;
+    int y1;
+    int edgeU[FIT_CELL_COLS + 1];
+    int edgeV[MAX_CELL_H + 1];
+    // Number of rendered pixels from each wall alpha up to the one before.
+    int between[FIT_WALL_PASSES];
 };
 
 struct TierShelf {
@@ -335,6 +424,179 @@ float MaskCover(const FitWork *work, int u0, int v0, int u1, int v1)
     if (u1 <= u0 || v1 <= v0)
         return 0.0f;
     return (float)MaskArea(work, u0, v0, u1, v1) / (float)((u1 - u0) * (v1 - v0));
+}
+
+void GrowBox(FitBox *box, int u, int v)
+{
+    if (u < (int)box->u0)
+        box->u0 = (int16_t)u;
+    if (u >= (int)box->u1)
+        box->u1 = (int16_t)(u + 1);
+    if (v < (int)box->v0)
+        box->v0 = (int16_t)v;
+    if (v >= (int)box->v1)
+        box->v1 = (int16_t)(v + 1);
+}
+
+// Label the mask background: the outside, every counter and every bay.
+// - background with no ink on one of its four sides is the outside
+// - the rest forms parts: one that touches the outside is a bay, another a counter
+// - returns false for a shape too intricate to label
+bool LabelBackground(FitWork *work)
+{
+    // First and last ink of every row and column of the mask.
+    // An empty line keeps its first entry past its last.
+    uint8_t rowLo[FIT_MASK_H];
+    uint8_t rowHi[FIT_MASK_H];
+    uint8_t colLo[FIT_MASK_W];
+    uint8_t colHi[FIT_MASK_W];
+    memset(rowLo, 255, sizeof(rowLo));
+    memset(rowHi, 0, sizeof(rowHi));
+    memset(colLo, 255, sizeof(colLo));
+    memset(colHi, 0, sizeof(colHi));
+    for (int v = work->minV; v <= work->maxV; v++) {
+        const uint8_t *maskRow = work->mask + v * FIT_MASK_W;
+        int lo = work->minU;
+        int hi = work->maxU;
+        while (lo <= hi && !maskRow[lo])
+            lo++;
+        while (hi > lo && !maskRow[hi])
+            hi--;
+        if (lo <= hi) {
+            rowLo[v] = (uint8_t)lo;
+            rowHi[v] = (uint8_t)hi;
+        }
+    }
+    for (int u = work->minU; u <= work->maxU; u++) {
+        const uint8_t *maskColumn = work->columns + u * FIT_MASK_H;
+        int lo = work->minV;
+        int hi = work->maxV;
+        while (lo <= hi && !maskColumn[lo])
+            lo++;
+        while (hi > lo && !maskColumn[hi])
+            hi--;
+        if (lo <= hi) {
+            colLo[u] = (uint8_t)lo;
+            colHi[u] = (uint8_t)hi;
+        }
+    }
+
+    uint8_t parent[256];
+    uint16_t samples[256];
+    uint8_t final[256];
+    bool open[256];
+    int next = 2;
+    work->counterCount = 0;
+    work->bayCount = 0;
+    // Samples beyond the ink box stay outside.
+    memset(work->region, FIT_REGION_OUTSIDE, sizeof(work->region));
+    for (int v = work->minV; v <= work->maxV; v++) {
+        const uint8_t *maskRow = work->mask + v * FIT_MASK_W;
+        uint8_t *row = work->region + v * FIT_MASK_W;
+        // Only samples between the first and last ink of a row can be enclosed.
+        for (int u = (int)rowLo[v]; u <= (int)rowHi[v]; u++) {
+            if (maskRow[u]) {
+                row[u] = FIT_REGION_INK;
+                continue;
+            }
+            int left = (int)row[u - 1];
+            int up = (int)row[u - FIT_MASK_W];
+            while (left > 1 && (int)parent[left] != left)
+                left = (int)parent[left];
+            while (up > 1 && (int)parent[up] != up)
+                up = (int)parent[up];
+            if (v <= (int)colLo[u] || v >= (int)colHi[u]) {
+                if (left > 1)
+                    open[left] = true;
+                if (up > 1)
+                    open[up] = true;
+                continue;
+            }
+            int label = left > 1 ? left : up;
+            if (left > 1 && up > 1 && left != up) {
+                label = left < up ? left : up;
+                const int other = left < up ? up : left;
+                parent[other] = (uint8_t)label;
+                open[label] = open[label] || open[other];
+            } else if (label <= 1) {
+                if (next > 255)
+                    return false;
+                label = next++;
+                parent[label] = (uint8_t)label;
+                samples[label] = 0;
+                open[label] = false;
+            }
+            // The row below may end before this sample, which is then open downwards.
+            if (left == 1 || up == 1 || u < (int)rowLo[v + 1] || u > (int)rowHi[v + 1])
+                open[label] = true;
+            row[u] = (uint8_t)label;
+            if (samples[label] < 0xFFFFu)
+                samples[label]++;
+        }
+    }
+
+    // A set is rooted at its lowest label, so roots resolve before members.
+    for (int label = next - 1; label >= 2; label--) {
+        const int root = (int)parent[label];
+        if (root != label)
+            samples[root] = (uint16_t)ClampInt((int)samples[root] + (int)samples[label], 0, 0xFFFF);
+    }
+    for (int label = 2; label < next; label++) {
+        final[label] = FIT_REGION_OUTSIDE;
+        if ((int)parent[label] != label) {
+            final[label] = final[parent[label]];
+        } else if (!open[label]) {
+            if ((int)samples[label] < FIT_COUNTER_MIN) {
+                final[label] = FIT_REGION_INK;
+                continue;
+            }
+            if (work->counterCount >= FIT_MAX_COUNTERS)
+                return false;
+            final[label] = (uint8_t)(FIT_REGION_COUNTER + work->counterCount++);
+        } else if ((int)samples[label] >= FIT_BAY_MIN && work->bayCount < FIT_MAX_BAYS) {
+            final[label] = (uint8_t)(FIT_REGION_BAY + work->bayCount++);
+        }
+    }
+    const FitBox empty = {(int16_t)FIT_MASK_W, (int16_t)FIT_MASK_H, 0, 0};
+    for (int k = 0; k < FIT_MAX_COUNTERS; k++)
+        work->counters[k] = empty;
+    for (int k = 0; k < FIT_MAX_BAYS; k++)
+        work->bays[k] = empty;
+    for (int v = work->minV; v <= work->maxV; v++) {
+        uint8_t *row = work->region + v * FIT_MASK_W;
+        for (int u = (int)rowLo[v]; u <= (int)rowHi[v]; u++) {
+            if (row[u] <= FIT_REGION_OUTSIDE)
+                continue;
+            row[u] = final[row[u]];
+            if (row[u] >= FIT_REGION_BAY)
+                GrowBox(&work->bays[row[u] - FIT_REGION_BAY], u, v);
+            else if (row[u] >= FIT_REGION_COUNTER)
+                GrowBox(&work->counters[row[u] - FIT_REGION_COUNTER], u, v);
+        }
+    }
+    return true;
+}
+
+// Tell whether a mask label is background that reaches the outside.
+bool OpenRegion(uint8_t region)
+{
+    return region == FIT_REGION_OUTSIDE || region >= FIT_REGION_BAY;
+}
+
+// Count the open background samples inside a mask rectangle.
+int OpenArea(const FitWork *work, int u0, int v0, int u1, int v1)
+{
+    u0 = ClampInt(u0, 0, FIT_MASK_W);
+    u1 = ClampInt(u1, 0, FIT_MASK_W);
+    v0 = ClampInt(v0, 0, FIT_MASK_H);
+    v1 = ClampInt(v1, 0, FIT_MASK_H);
+    int area = 0;
+    for (int v = v0; v < v1; v++) {
+        const uint8_t *row = work->region + v * FIT_MASK_W;
+        for (int u = u0; u < u1; u++)
+            area += OpenRegion(row[u]);
+    }
+    return area;
 }
 
 bool FeaturesOverlap(const FitFeature &a, const FitFeature &b, int margin)
@@ -683,6 +945,24 @@ int DetectFeatures(FitWork *work, bool alongRows, int stroke, FitFeature *out)
     return count;
 }
 
+// Find the empty bands between an accent or dot and its letter.
+int FindBands(const FitWork *work, FitBand *out)
+{
+    int count = 0;
+    for (int v = work->minV + 1; v < work->maxV && count < FIT_MAX_BANDS; v++) {
+        if (MaskArea(work, work->minU, v, work->maxU + 1, v + 1) > 0)
+            continue;
+        int end = v + 1;
+        while (end < work->maxV && MaskArea(work, work->minU, end, work->maxU + 1, end + 1) == 0)
+            end++;
+        out[count].lo = (int16_t)v;
+        out[count].hi = (int16_t)end;
+        count++;
+        v = end;
+    }
+    return count;
+}
+
 float MapRef(const FitMap *map, float src)
 {
     const int n = map->refCount;
@@ -748,6 +1028,19 @@ bool MapAddKnot(FitMap *map, int src, int dst, int owner)
     return true;
 }
 
+// Add a shared zone line unless a fitted stroke leaves it no source to span.
+// - rows squeezed onto a sliver of the mask would come out empty or doubled
+void MapAddZone(FitMap *map, int src, int dst)
+{
+    for (int k = 0; k < map->knotCount; k++) {
+        const int apart = AbsInt(src - (int)map->knots[k].src);
+        const int rows = AbsInt(dst - (int)map->knots[k].dst);
+        if (rows >= 2 && (float)apart * map->scale * 3.0f < (float)rows)
+            return;
+    }
+    MapAddKnot(map, src, dst, -1);
+}
+
 // Map a source position through the knots; beyond them the tier scale applies.
 float MapForward(const FitMap *map, float src)
 {
@@ -782,10 +1075,33 @@ float MapInverse(const FitMap *map, int dst)
     return (float)map->knots[k].src + t * (float)(map->knots[k + 1].src - map->knots[k].src);
 }
 
+// Tell whether two bars face each other across background somewhere along them.
+// - the spans of two bars can miss each other where one ends in a stub
+bool BarsFace(const FitWork *work, const FitFeature &a, const FitFeature &b)
+{
+    const FitFeature &upper = a.lo < b.lo ? a : b;
+    const FitFeature &lower = a.lo < b.lo ? b : a;
+    if ((int)lower.lo - (int)upper.hi < 2)
+        return false;
+    const int from = a.spanLo < b.spanLo ? (int)a.spanLo : (int)b.spanLo;
+    const int to = a.spanHi > b.spanHi ? (int)a.spanHi : (int)b.spanHi;
+    const int middle = ((int)upper.hi + (int)lower.lo) / 2;
+    int facing = 0;
+    for (int u = from; u < to; u++) {
+        if (MaskArea(work, u, (int)upper.hi - 2, u + 1, (int)upper.hi - 1) > 0 &&
+            MaskArea(work, u, middle, u + 1, middle + 1) == 0 &&
+            MaskArea(work, u, (int)lower.lo + 1, u + 1, (int)lower.lo + 2) > 0)
+            facing++;
+    }
+    return facing >= FIT_EDGE_MIN;
+}
+
 // Snap one stroke onto whole pixels with the given thickness.
 // - anchor fixes its low edge; without one the stroke centre is rounded
 // - a stacked neighbour keeps one clear pixel, any other neighbour may touch
-void MapPlaceFeature(FitMap *map, const FitFeature *features, int index, int thickness, int anchor)
+// - bars given with their mask are also stacked where they face across background
+void MapPlaceFeature(FitMap *map, const FitFeature *features, int index, int thickness, int anchor,
+                     const FitWork *faces)
 {
     const FitFeature &feature = features[index];
     for (int k = map->knotCount - 1; k >= 0; k--) {
@@ -801,7 +1117,8 @@ void MapPlaceFeature(FitMap *map, const FitFeature *features, int index, int thi
     int upper = FIT_FAR;
     for (int k = 0; k < map->knotCount; k++) {
         const FitKnot &knot = map->knots[k];
-        const bool stacked = knot.owner >= 0 && FeaturesShareSpan(features[knot.owner], feature);
+        const bool stacked = knot.owner >= 0 && (FeaturesShareSpan(features[knot.owner], feature) ||
+                                                 (faces != NULL && BarsFace(faces, features[knot.owner], feature)));
         if (knot.src < feature.lo) {
             const int bound = (int)knot.dst + (stacked ? 1 : 0);
             if (bound > lower)
@@ -876,7 +1193,7 @@ void FitColumns(const FitWork *work, const TierSpec &spec, FitMap *map)
                 if (natural > width)
                     width = natural;
             }
-            MapPlaceFeature(map, work->stems, next, width, FIT_NO_ANCHOR);
+            MapPlaceFeature(map, work->stems, next, width, FIT_NO_ANCHOR, NULL);
         }
     }
 
@@ -900,8 +1217,154 @@ void FitColumns(const FitWork *work, const TierSpec &spec, FitMap *map)
         map->knots[k].dst = (int16_t)((int)map->knots[k].dst + shift);
 }
 
+// Find a knot inside a range of source lines.
+int MapFindKnot(const FitMap *map, int from, int to)
+{
+    for (int k = 0; k < map->knotCount; k++) {
+        if ((int)map->knots[k].src >= from && (int)map->knots[k].src <= to)
+            return k;
+    }
+    return -1;
+}
+
+// Find the round dots that make up the ink between two mask rows, left to right.
+// - a dot is about as wide as tall and fills most of its box
+// - returns 0 when some of that ink is no dot, or the dots are too many
+int FindDots(const FitWork *work, int top, int bottom, FitBox *out)
+{
+    const int limit = 2 * (bottom - top);
+    const int v = (top + bottom) / 2;
+    const uint8_t *maskRow = work->mask + v * FIT_MASK_W;
+    int dots = 0;
+    for (int u = work->minU; u <= work->maxU; u++) {
+        if (!maskRow[u])
+            continue;
+        int u0 = u;
+        int v0 = v;
+        int u1 = u + 1;
+        int v1 = v + 1;
+        if (dots >= FIT_MAX_DOTS || !GrowBlob(work, limit, &u0, &v0, &u1, &v1))
+            return 0;
+        const int width = u1 - u0;
+        const int height = v1 - v0;
+        if (width * 10 >= height * FIT_DOT_ASPECT_TENTHS || height * 10 >= width * FIT_DOT_ASPECT_TENTHS ||
+            MaskArea(work, u0, v0, u1, v1) * 100 < width * height * FIT_ROUND_FILL_PERCENT)
+            return 0;
+        out[dots].u0 = (int16_t)u0;
+        out[dots].v0 = (int16_t)v0;
+        out[dots].u1 = (int16_t)u1;
+        out[dots].v1 = (int16_t)v1;
+        dots++;
+        u = u1;
+    }
+    return dots;
+}
+
+// Give an empty band whole rows, so the parts beside it stay apart.
+// - the part above keeps its height and rises when its zone is too small
+// - dots stay inside their zone, as the dot of an i does
+// - top is the first ink row of the part above the band
+void MapFitBand(FitMap *map, const FitWork *work, const FitZone *zones, int zoneCount, int tier, int top,
+                const FitBand &band)
+{
+    const FitFeature *bars = work->bars;
+    // A stroke fitted inside an accent would pin it against the letter.
+    // A dot inside the part keeps the fit it already has.
+    const bool accent = (int)band.lo - top <= FIT_ACCENT_HEIGHT;
+    for (int k = map->knotCount - 1; accent && k >= 0; k--) {
+        const FitKnot &knot = map->knots[k];
+        if ((int)knot.src <= (int)band.lo && (knot.owner < 0 || !bars[knot.owner].dot))
+            MapRemoveKnot(map, k);
+    }
+    const int below = MapFindKnot(map, (int)band.lo + 1, (int)band.hi + FIT_BAND_SNAP);
+    const int above = MapFindKnot(map, (int)band.lo - FIT_BAND_SNAP, (int)band.lo);
+    if (below >= 0 && above >= 0)
+        return;
+
+    int belowRow = RoundInt(MapRef(map, (float)band.hi));
+    if (below >= 0)
+        belowRow = (int)map->knots[below].dst;
+    int topZone = -1;
+    for (int z = 0; z < zoneCount; z++) {
+        if (!zones[z].top)
+            continue;
+        if (below < 0 && AbsInt((int)zones[z].src - (int)band.hi) <= FIT_ZONE_OVERSHOOT)
+            belowRow = (int)zones[z].dst[tier];
+        if (AbsInt((int)zones[z].src - top) <= FIT_ZONE_OVERSHOOT)
+            topZone = z;
+    }
+    if (above >= 0) {
+        if (below < 0 && belowRow > (int)map->knots[above].dst)
+            MapAddKnot(map, (int)band.hi, belowRow, -1);
+        return;
+    }
+
+    int gapRows = RoundInt((float)((int)band.hi - (int)band.lo) * map->scale);
+    if (gapRows < 1)
+        gapRows = 1;
+    const int aboveRow = belowRow - gapRows;
+    const bool fitted = MapFindKnot(map, top - FIT_BAND_SNAP, (int)band.lo) >= 0;
+    if (!fitted) {
+        int rows = RoundInt((float)((int)band.lo - top) * map->scale);
+        if (rows < 1)
+            rows = 1;
+        int topRow = aboveRow - rows;
+        if (topZone >= 0) {
+            const int room = aboveRow - (int)zones[topZone].dst[tier];
+            FitBox dots[FIT_MAX_DOTS];
+            if (room >= 1 && (room * 2 > rows || FindDots(work, top, (int)band.lo, dots) > 0))
+                topRow = (int)zones[topZone].dst[tier];
+        }
+        if (topRow < 0)
+            topRow = 0;
+        if (aboveRow <= topRow)
+            return;
+        MapAddKnot(map, top, topRow, -1);
+    }
+    MapAddKnot(map, (int)band.lo, aboveRow, -1);
+    if (below < 0)
+        MapAddKnot(map, (int)band.hi, belowRow, -1);
+}
+
+// Fit one edge of a bar that finds no free row between its neighbours.
+// - the bar then shares a row with one gap, and the other gap stays clear
+// - a gap open to the outside is kept before an enclosed one, then the taller
+void MapShareRow(FitMap *map, const FitWork *work, int index)
+{
+    const FitFeature &bar = work->bars[index];
+    int before = -1;
+    int after = -1;
+    for (int k = 0; k < map->knotCount; k++) {
+        const int src = (int)map->knots[k].src;
+        if (src >= (int)bar.lo && src <= (int)bar.hi)
+            return;
+        if (src < (int)bar.lo)
+            before = k;
+        else if (after < 0)
+            after = k;
+    }
+    if (before < 0 || after < 0 || (int)map->knots[after].dst - (int)map->knots[before].dst < 2)
+        return;
+
+    const int beforeSrc = (int)map->knots[before].src;
+    const int afterSrc = (int)map->knots[after].src;
+    int openBefore = 0;
+    int openAfter = 0;
+    if (work->labelled) {
+        openBefore = OpenArea(work, bar.spanLo, beforeSrc, bar.spanHi, bar.lo);
+        openAfter = OpenArea(work, bar.spanLo, bar.hi, bar.spanHi, afterSrc);
+    }
+    bool keepAfter = afterSrc - (int)bar.hi >= (int)bar.lo - beforeSrc;
+    if ((openBefore > 0) != (openAfter > 0))
+        keepAfter = openAfter > 0;
+    if (keepAfter)
+        MapAddKnot(map, (int)bar.hi, (int)map->knots[after].dst - 1, index);
+    else
+        MapAddKnot(map, (int)bar.lo, (int)map->knots[before].dst + 1, index);
+}
+
 // Fit the horizontal bars of a glyph onto whole rows between the shared zones.
-// - a bar that finds no room stays unfitted and is drawn by coverage
+// - a bar that finds no room at all stays unfitted and is drawn by coverage
 void FitRows(const FitWork *work, const TierSpec &spec, const FitZone *zones, int zoneCount, int tier, FitMap *map)
 {
     const int thickness = BAKE_BAR_ROWS;
@@ -953,17 +1416,23 @@ void FitRows(const FitWork *work, const TierSpec &spec, const FitZone *zones, in
                     rows = thickness;
             }
             const int anchor = zone.top ? (int)zone.dst[tier] : (int)zone.dst[tier] - rows;
-            MapPlaceFeature(map, work->bars, k, rows, anchor);
+            MapPlaceFeature(map, work->bars, k, rows, anchor, work);
             tried[k] = true;
             break;
         }
     }
     for (int k = 0; k < work->barCount; k++) {
-        if (!tried[k])
-            MapPlaceFeature(map, work->bars, k, dotRows[k], FIT_NO_ANCHOR);
+        if (tried[k])
+            continue;
+        MapPlaceFeature(map, work->bars, k, dotRows[k], FIT_NO_ANCHOR, work);
+        if (!work->bars[k].dot)
+            MapShareRow(map, work, k);
     }
+    for (int b = 0; b < work->bandCount; b++)
+        MapFitBand(map, work, zones, zoneCount, tier, b > 0 ? (int)work->bands[b - 1].hi : work->minV,
+                   work->bands[b]);
     for (int z = 0; z < zoneCount; z++)
-        MapAddKnot(map, (int)zones[z].src, (int)zones[z].dst[tier], -1);
+        MapAddZone(map, (int)zones[z].src, (int)zones[z].dst[tier]);
     if (map->knotCount == 0) {
         const int inkLo = work->minV;
         const int inkHi = work->maxV + 1;
@@ -1009,29 +1478,36 @@ float SnapStraightEdge(const FitWork *work, int u0, int v0, int u1, int v1, floa
     return cover >= 0.5f ? 1.0f : 0.0f;
 }
 
-// Render the fitted glyph into the work cell and return its pixel bounds.
+// Render the fitted glyph into the work cell, noting each pixel's mask lines.
 // - column FIT_CELL_PAD of the cell is the glyph origin
-bool RenderFittedGlyph(FitWork *work, const FitMap *columns, const FitMap *rows, int dstH, int *minX, int *maxX,
-                       int *minY, int *maxY, int *strokeMaxX)
+void RenderFittedGlyph(FitWork *work, const FitMap *columns, const FitMap *rows, int dstH, FitRaster *raster)
 {
-    int edgeU[FIT_CELL_COLS + 1];
-    int edgeV[MAX_CELL_H + 1];
     const int x0 = ClampInt((int)floorf(MapForward(columns, (float)work->minU)), -FIT_CELL_PAD,
                             FIT_CELL_COLS - FIT_CELL_PAD - 1);
     const int x1 = ClampInt((int)ceilf(MapForward(columns, (float)(work->maxU + 1))), x0 + 1,
                             FIT_CELL_COLS - FIT_CELL_PAD);
     const int y0 = ClampInt((int)floorf(MapForward(rows, (float)work->minV)), 0, dstH - 1);
     const int y1 = ClampInt((int)ceilf(MapForward(rows, (float)(work->maxV + 1))), y0 + 1, dstH);
-    for (int x = x0; x <= x1; x++)
+    int *edgeU = raster->edgeU;
+    int *edgeV = raster->edgeV;
+    raster->x0 = x0;
+    raster->y0 = y0;
+    raster->x1 = x1;
+    raster->y1 = y1;
+    // Every pixel reads at least one line of the mask, whatever the knots say.
+    for (int x = x0; x <= x1; x++) {
         edgeU[x - x0] = ClampInt(RoundInt(MapInverse(columns, x)), 0, FIT_MASK_W);
-    for (int y = y0; y <= y1; y++)
+        if (x > x0 && edgeU[x - x0] <= edgeU[x - x0 - 1])
+            edgeU[x - x0] = edgeU[x - x0 - 1] + 1;
+    }
+    for (int y = y0; y <= y1; y++) {
         edgeV[y - y0] = ClampInt(RoundInt(MapInverse(rows, y)), 0, FIT_MASK_H);
+        if (y > y0 && edgeV[y - y0] <= edgeV[y - y0 - 1])
+            edgeV[y - y0] = edgeV[y - y0 - 1] + 1;
+    }
 
-    *minX = FIT_CELL_COLS;
-    *maxX = -1;
-    *minY = dstH;
-    *maxY = -1;
-    *strokeMaxX = -1;
+    for (int pass = 0; pass < FIT_WALL_PASSES; pass++)
+        raster->between[pass] = 0;
     memset(work->cell, 0, sizeof(work->cell));
     for (int y = y0; y < y1; y++) {
         const int v0 = edgeV[y - y0];
@@ -1049,8 +1525,675 @@ bool RenderFittedGlyph(FitWork *work, const FitMap *columns, const FitMap *rows,
             if (cover < BAKE_COVER_HI)
                 alpha = ClampInt(RoundInt((cover - BAKE_COVER_LO) / (BAKE_COVER_HI - BAKE_COVER_LO) * 255.0f), 1, 255);
             cellRow[x] = (uint8_t)alpha;
-            const int cx = x + FIT_CELL_PAD;
-            if (alpha >= (int)BAKE_STROKE_ALPHA && cx > *strokeMaxX)
+            for (int pass = 1; pass < FIT_WALL_PASSES; pass++)
+                raster->between[pass] += alpha >= FIT_WALL_ALPHA[pass] && alpha < FIT_WALL_ALPHA[pass - 1];
+        }
+    }
+}
+
+int GridIndex(int x, int y)
+{
+    return (y + FIT_GRID_BORDER) * FIT_GRID_W + x + FIT_CELL_PAD + FIT_GRID_BORDER;
+}
+
+int GridX(int at)
+{
+    return at % FIT_GRID_W - FIT_CELL_PAD - FIT_GRID_BORDER;
+}
+
+int GridY(int at)
+{
+    return at / FIT_GRID_W - FIT_GRID_BORDER;
+}
+
+uint8_t *CellPixel(FitWork *work, int x, int y)
+{
+    return work->cell + y * FIT_CELL_COLS + x + FIT_CELL_PAD;
+}
+
+// Flood the grid entries holding one value, from a start entry, with another value.
+// - guard entries that hold neither value bound the flood
+void FloodGrid(FitWork *work, uint8_t *grid, int start, uint8_t to, bool diagonal)
+{
+    static const int kStep[8] = {1,              -1,             FIT_GRID_W,      -FIT_GRID_W,
+                                 FIT_GRID_W + 1, FIT_GRID_W - 1, -FIT_GRID_W + 1, -FIT_GRID_W - 1};
+    const uint8_t from = grid[start];
+    const int steps = diagonal ? 8 : 4;
+    int top = 0;
+    grid[start] = to;
+    work->cellStack[top++] = (uint16_t)start;
+    while (top > 0) {
+        const int at = (int)work->cellStack[--top];
+        for (int k = 0; k < steps; k++) {
+            const int next = at + kStep[k];
+            if (grid[next] != from)
+                continue;
+            grid[next] = to;
+            work->cellStack[top++] = (uint16_t)next;
+        }
+    }
+}
+
+// Mark every grid entry as ink or not, the background border and the guards included.
+// - an ink entry takes one value, a background entry the other, a guard entry zero
+void MarkGrid(FitWork *work, uint8_t *grid, const FitRaster &raster, int wallAlpha, uint8_t ink, uint8_t background)
+{
+    const int width = raster.x1 - raster.x0;
+    for (int y = raster.y0 - 2; y <= raster.y1 + 1; y++) {
+        uint8_t *row = grid + GridIndex(raster.x0 - 2, y);
+        if (y < raster.y0 - 1 || y > raster.y1) {
+            memset(row, 0, (size_t)(width + 4));
+            continue;
+        }
+        row[0] = 0u;
+        row[1] = background;
+        row[width + 2] = background;
+        row[width + 3] = 0u;
+        if (y < raster.y0 || y >= raster.y1) {
+            memset(row + 2, background, (size_t)width);
+            continue;
+        }
+        const uint8_t *pixels = CellPixel(work, raster.x0, y);
+        for (int k = 0; k < width; k++)
+            row[k + 2] = (int)pixels[k] >= wallAlpha ? ink : background;
+    }
+}
+
+// Label the rendered background: 0 ink, 1 open to the outside, 2 and up enclosed.
+// - returns the number of enclosed parts
+int LabelCell(FitWork *work, const FitRaster &raster, int wallAlpha)
+{
+    uint8_t *grid = work->cellRegion;
+    // Ink and guards share the zero, which no flood ever enters.
+    MarkGrid(work, grid, raster, wallAlpha, FIT_REGION_INK, FIT_GRID_OPEN);
+    FloodGrid(work, grid, GridIndex(raster.x0 - 1, raster.y0 - 1), FIT_REGION_OUTSIDE, false);
+    int enclosed = 0;
+    for (int y = raster.y0; y < raster.y1; y++) {
+        const int rowAt = GridIndex(raster.x0, y);
+        for (int k = 0; k < raster.x1 - raster.x0; k++) {
+            if (grid[rowAt + k] != FIT_GRID_OPEN)
+                continue;
+            // Parts beyond the tracked few join the last label.
+            if (enclosed < FIT_MAX_CELL_REGIONS)
+                enclosed++;
+            FloodGrid(work, grid, rowAt + k, (uint8_t)(FIT_REGION_OUTSIDE + enclosed), false);
+        }
+    }
+    return enclosed;
+}
+
+// Count the separate ink parts of the rendered glyph, joined across corners.
+int CountInkParts(FitWork *work, const FitRaster &raster, int wallAlpha)
+{
+    uint8_t *grid = work->cellPart;
+    MarkGrid(work, grid, raster, wallAlpha, FIT_GRID_OPEN, 0u);
+    int parts = 0;
+    for (int y = raster.y0; y < raster.y1; y++) {
+        const int rowAt = GridIndex(raster.x0, y);
+        for (int k = 0; k < raster.x1 - raster.x0; k++) {
+            if (grid[rowAt + k] != FIT_GRID_OPEN)
+                continue;
+            parts++;
+            FloodGrid(work, grid, rowAt + k, 1u, true);
+        }
+    }
+    return parts;
+}
+
+// Count the mask samples of every background label under one pixel.
+// - returns the number of samples the pixel covers
+int PixelRegions(const FitWork *work, const FitRaster &raster, int x, int y, int *counts)
+{
+    const int u0 = ClampInt(raster.edgeU[x - raster.x0], 0, FIT_MASK_W);
+    const int u1 = ClampInt(raster.edgeU[x - raster.x0 + 1], 0, FIT_MASK_W);
+    const int v0 = ClampInt(raster.edgeV[y - raster.y0], 0, FIT_MASK_H);
+    const int v1 = ClampInt(raster.edgeV[y - raster.y0 + 1], 0, FIT_MASK_H);
+    for (int k = 0; k < FIT_REGION_COUNT; k++)
+        counts[k] = 0;
+    for (int v = v0; v < v1; v++) {
+        const uint8_t *row = work->region + v * FIT_MASK_W;
+        for (int u = u0; u < u1; u++)
+            counts[row[u]]++;
+    }
+    return (u1 - u0) * (v1 - v0);
+}
+
+// Add the mask label under the middle of one pixel to a tally.
+void PixelCentre(const FitWork *work, const FitRaster &raster, int x, int y, int *counts)
+{
+    const int u = (raster.edgeU[x - raster.x0] + raster.edgeU[x - raster.x0 + 1]) / 2;
+    const int v = (raster.edgeV[y - raster.y0] + raster.edgeV[y - raster.y0 + 1]) / 2;
+    if (u >= 0 && u < FIT_MASK_W && v >= 0 && v < FIT_MASK_H)
+        counts[work->region[v * FIT_MASK_W + u]]++;
+}
+
+// Sum the open background in the label counts of one pixel.
+int OpenCount(const int *counts)
+{
+    int open = counts[FIT_REGION_OUTSIDE];
+    for (int k = FIT_REGION_BAY; k < FIT_REGION_COUNT; k++)
+        open += counts[k];
+    return open;
+}
+
+// Cost of clearing an ink pixel to let a sealed gap out through it.
+// - a pixel with no open background in the mask is solid
+uint8_t WallCost(FitWork *work, const FitRaster &raster, int x, int y)
+{
+    uint8_t *cached = work->cellWall + GridIndex(x, y);
+    if (*cached)
+        return *cached;
+    int counts[FIT_REGION_COUNT];
+    const int total = PixelRegions(work, raster, x, y, counts);
+    const int open = OpenCount(counts);
+    *cached = FIT_WALL_SOLID;
+    if (open > 0)
+        *cached = (uint8_t)(4 + (total - open) * 16 / total);
+    return *cached;
+}
+
+bool OutsideSample(const FitWork *work, int u, int v)
+{
+    if (u < 0 || u >= FIT_MASK_W || v < 0 || v >= FIT_MASK_H)
+        return true;
+    return OpenRegion(work->region[v * FIT_MASK_W + u]);
+}
+
+// Tell whether open mask background runs on from one pixel into the next.
+// - two open samples must touch across the line the pixels share
+bool BorderOpen(const FitWork *work, const FitRaster &raster, int x, int y, int nx, int ny)
+{
+    if (nx != x) {
+        const int u = raster.edgeU[(nx > x ? nx : x) - raster.x0];
+        const int v0 = raster.edgeV[ClampInt(y, raster.y0, raster.y1) - raster.y0];
+        const int v1 = raster.edgeV[ClampInt(y + 1, raster.y0, raster.y1) - raster.y0];
+        for (int v = v0; v < v1; v++) {
+            if (OutsideSample(work, u - 1, v) && OutsideSample(work, u, v))
+                return true;
+        }
+        return false;
+    }
+    const int v = raster.edgeV[(ny > y ? ny : y) - raster.y0];
+    const int u0 = raster.edgeU[ClampInt(x, raster.x0, raster.x1) - raster.x0];
+    const int u1 = raster.edgeU[ClampInt(x + 1, raster.x0, raster.x1) - raster.x0];
+    for (int u = u0; u < u1; u++) {
+        if (OutsideSample(work, u, v - 1) && OutsideSample(work, u, v))
+            return true;
+    }
+    return false;
+}
+
+// Tell whether a mask sample meets open background across one side of its pixel.
+bool MeetsAcross(const FitWork *work, int u, int v, int u0, int v0, int u1, int v1, int dx, int dy)
+{
+    if (dx < 0)
+        return u == u0 && OutsideSample(work, u - 1, v);
+    if (dx > 0)
+        return u == u1 - 1 && OutsideSample(work, u + 1, v);
+    if (dy < 0)
+        return v == v0 && OutsideSample(work, u, v - 1);
+    return v == v1 - 1 && OutsideSample(work, u, v + 1);
+}
+
+// Tell whether the open background under one pixel links two of its neighbours.
+// - a pixel can hold two pockets of background that a stroke keeps apart
+bool PixelJoins(FitWork *work, const FitRaster &raster, int at, int from, int to)
+{
+    const int x = GridX(at);
+    const int y = GridY(at);
+    const int fromX = GridX(from) - x;
+    const int fromY = GridY(from) - y;
+    const int toX = GridX(to) - x;
+    const int toY = GridY(to) - y;
+    const int u0 = ClampInt(raster.edgeU[x - raster.x0], 0, FIT_MASK_W);
+    const int u1 = ClampInt(raster.edgeU[x - raster.x0 + 1], 0, FIT_MASK_W);
+    const int v0 = ClampInt(raster.edgeV[y - raster.y0], 0, FIT_MASK_H);
+    const int v1 = ClampInt(raster.edgeV[y - raster.y0 + 1], 0, FIT_MASK_H);
+    const int width = u1 - u0;
+    if (width <= 0 || v1 <= v0 || width * (v1 - v0) > FIT_PROBE_AREA)
+        return true;
+
+    int top = 0;
+    memset(work->probeSeen, 0, (size_t)(width * (v1 - v0)));
+    for (int v = v0; v < v1; v++) {
+        for (int u = u0; u < u1; u++) {
+            if (!OutsideSample(work, u, v) || !MeetsAcross(work, u, v, u0, v0, u1, v1, fromX, fromY))
+                continue;
+            work->probeSeen[(v - v0) * width + u - u0] = 1u;
+            work->probeStack[top++] = (uint16_t)((v - v0) * width + u - u0);
+        }
+    }
+    while (top > 0) {
+        const int sample = (int)work->probeStack[--top];
+        const int u = u0 + sample % width;
+        const int v = v0 + sample / width;
+        if (MeetsAcross(work, u, v, u0, v0, u1, v1, toX, toY))
+            return true;
+        for (int k = 0; k < 4; k++) {
+            const int nu = u + (k == 0) - (k == 1);
+            const int nv = v + (k == 2) - (k == 3);
+            if (nu < u0 || nu >= u1 || nv < v0 || nv >= v1 || !OutsideSample(work, nu, nv))
+                continue;
+            const int next = (nv - v0) * width + nu - u0;
+            if (work->probeSeen[next])
+                continue;
+            work->probeSeen[next] = 1u;
+            work->probeStack[top++] = (uint16_t)next;
+        }
+    }
+    return false;
+}
+
+// Find the cheapest run of pixels from a sealed gap to the outside.
+// - a run follows the open background of the mask from pixel to pixel
+// - a run may cross other sealed gaps, never a counter
+// - returns the grid entry where the run reaches the outside, or -1
+int TraceSealedGap(FitWork *work, const FitRaster &raster, int label, const bool *sealed)
+{
+    static const int kStepX[4] = {1, -1, 0, 0};
+    static const int kStepY[4] = {0, 0, 1, -1};
+    const uint8_t *grid = work->cellRegion;
+    for (int y = raster.y0 - 1; y <= raster.y1; y++) {
+        for (int x = raster.x0 - 1; x <= raster.x1; x++) {
+            const int at = GridIndex(x, y);
+            work->cellCost[at] = (uint16_t)((int)grid[at] == label ? 0 : FIT_GRID_FAR);
+            work->cellFrom[at] = (uint16_t)at;
+        }
+    }
+    bool changed = true;
+    for (int sweep = 0; changed && sweep < FIT_GRID; sweep++) {
+        changed = false;
+        for (int y = raster.y0; y < raster.y1; y++) {
+            for (int x = raster.x0; x < raster.x1; x++) {
+                const int at = GridIndex(x, y);
+                const int cost = (int)work->cellCost[at];
+                // The outside ends a run, so nothing spreads on from it.
+                if (cost == FIT_GRID_FAR || grid[at] == FIT_REGION_OUTSIDE)
+                    continue;
+                for (int k = 0; k < 4; k++) {
+                    const int nx = x + kStepX[k];
+                    const int ny = y + kStepY[k];
+                    const int next = GridIndex(nx, ny);
+                    int step = 0;
+                    if (grid[next] == FIT_REGION_INK) {
+                        const uint8_t wall = WallCost(work, raster, nx, ny);
+                        if (wall == FIT_WALL_SOLID)
+                            continue;
+                        step = (int)wall;
+                    } else if (grid[next] != FIT_REGION_OUTSIDE && !sealed[grid[next]]) {
+                        continue;
+                    }
+                    if (cost + step < (int)work->cellCost[next] && BorderOpen(work, raster, x, y, nx, ny)) {
+                        work->cellCost[next] = (uint16_t)(cost + step);
+                        work->cellFrom[next] = (uint16_t)at;
+                        changed = true;
+                    }
+                }
+            }
+        }
+    }
+
+    int best = -1;
+    for (int y = raster.y0 - 1; y <= raster.y1; y++) {
+        for (int x = raster.x0 - 1; x <= raster.x1; x++) {
+            const int at = GridIndex(x, y);
+            if (grid[at] != FIT_REGION_OUTSIDE || (int)work->cellCost[at] == FIT_GRID_FAR)
+                continue;
+            if (best < 0 || work->cellCost[at] < work->cellCost[best])
+                best = at;
+        }
+    }
+    return best;
+}
+
+// Clear the ink pixels that keep a sealed gap from the outside.
+// - a run that only links two separate pockets of one pixel is dropped for another
+// - a run that would cut the ink into more parts is put back
+bool OpenSealedGap(FitWork *work, const FitRaster &raster, int wallAlpha, int label, const bool *sealed)
+{
+    const uint8_t *grid = work->cellRegion;
+    for (int y = raster.y0 - 1; y <= raster.y1; y++) {
+        for (int x = raster.x0 - 1; x <= raster.x1; x++)
+            work->cellWall[GridIndex(x, y)] = 0u;
+    }
+
+    int carved[FIT_MAX_CARVE];
+    int count = 0;
+    for (int attempt = 0;; attempt++) {
+        const int end = TraceSealedGap(work, raster, label, sealed);
+        if (end < 0 || attempt >= FIT_MAX_REPAIRS)
+            return false;
+        int blocked = -1;
+        int ahead = end;
+        count = 0;
+        for (int at = (int)work->cellFrom[end]; (int)grid[at] != label; at = (int)work->cellFrom[at]) {
+            if (grid[at] == FIT_REGION_INK) {
+                if (count >= FIT_MAX_CARVE)
+                    return false;
+                if (!PixelJoins(work, raster, at, (int)work->cellFrom[at], ahead))
+                    blocked = at;
+                carved[count++] = at;
+            }
+            ahead = at;
+        }
+        if (blocked < 0)
+            break;
+        work->cellWall[blocked] = FIT_WALL_SOLID;
+    }
+
+    uint8_t before[FIT_MAX_CARVE];
+    const int parts = CountInkParts(work, raster, wallAlpha);
+    for (int k = 0; k < count; k++) {
+        uint8_t *pixel = CellPixel(work, GridX(carved[k]), GridY(carved[k]));
+        before[k] = *pixel;
+        *pixel = 0u;
+    }
+    if (CountInkParts(work, raster, wallAlpha) > parts) {
+        for (int k = 0; k < count; k++)
+            *CellPixel(work, GridX(carved[k]), GridY(carved[k])) = before[k];
+        return false;
+    }
+    // The gap itself loses the faint ink left inside it.
+    for (int y = raster.y0; y < raster.y1; y++) {
+        for (int x = raster.x0; x < raster.x1; x++) {
+            if ((int)grid[GridIndex(x, y)] == label)
+                *CellPixel(work, x, y) = 0u;
+        }
+    }
+    return true;
+}
+
+// Clear the pixel that holds most of a counter the rendering filled in.
+// - the pixel must stay walled in by ink on all four sides
+void OpenFilledCounter(FitWork *work, const FitRaster &raster, int wallAlpha, int index)
+{
+    const FitBox &box = work->counters[index];
+    const uint8_t *grid = work->cellRegion;
+    int bestX = 0;
+    int bestY = 0;
+    int bestShare = 0;
+    for (int y = raster.y0; y < raster.y1; y++) {
+        if (raster.edgeV[y - raster.y0 + 1] <= (int)box.v0 || raster.edgeV[y - raster.y0] >= (int)box.v1)
+            continue;
+        for (int x = raster.x0; x < raster.x1; x++) {
+            if (raster.edgeU[x - raster.x0 + 1] <= (int)box.u0 || raster.edgeU[x - raster.x0] >= (int)box.u1)
+                continue;
+            int counts[FIT_REGION_COUNT];
+            const int total = PixelRegions(work, raster, x, y, counts);
+            const int inside = counts[FIT_REGION_COUNTER + index];
+            if (total <= 0 || inside * FIT_CARVE_SHARE < total)
+                continue;
+            const int share = inside * 256 / total;
+            if (share > bestShare) {
+                bestShare = share;
+                bestX = x;
+                bestY = y;
+            }
+        }
+    }
+    if (bestShare == 0 || (int)*CellPixel(work, bestX, bestY) < wallAlpha)
+        return;
+    if (grid[GridIndex(bestX + 1, bestY)] != FIT_REGION_INK || grid[GridIndex(bestX - 1, bestY)] != FIT_REGION_INK ||
+        grid[GridIndex(bestX, bestY + 1)] != FIT_REGION_INK || grid[GridIndex(bestX, bestY - 1)] != FIT_REGION_INK)
+        return;
+    *CellPixel(work, bestX, bestY) = 0u;
+}
+
+// Clear a pixel for a bay that the rendering filled in with ink.
+// - a bay some background pixel already shows is left alone
+// - the pixel beside open background goes first, then the one holding most of the bay
+// - the cell labels match the cell again on return, whatever the outcome
+bool OpenFilledBay(FitWork *work, const FitRaster &raster, int wallAlpha, int index, int enclosed)
+{
+    static const int kStepX[4] = {1, -1, 0, 0};
+    static const int kStepY[4] = {0, 0, 1, -1};
+    const FitBox &box = work->bays[index];
+    const uint8_t *grid = work->cellRegion;
+    int bestX = 0;
+    int bestY = 0;
+    int bestScore = 0;
+    for (int y = raster.y0; y < raster.y1; y++) {
+        if (raster.edgeV[y - raster.y0 + 1] <= (int)box.v0 || raster.edgeV[y - raster.y0] >= (int)box.v1)
+            continue;
+        for (int x = raster.x0; x < raster.x1; x++) {
+            if (raster.edgeU[x - raster.x0 + 1] <= (int)box.u0 || raster.edgeU[x - raster.x0] >= (int)box.u1)
+                continue;
+            int counts[FIT_REGION_COUNT];
+            const int total = PixelRegions(work, raster, x, y, counts);
+            const int inside = counts[FIT_REGION_BAY + index];
+            if (total <= 0 || inside * FIT_CARVE_SHARE < total)
+                continue;
+            if ((int)*CellPixel(work, x, y) < wallAlpha)
+                return false;
+            if (inside * 10 < total * FIT_BAY_TENTHS)
+                continue;
+            int score = inside * 256 / total;
+            for (int k = 0; k < 4; k++) {
+                const int nx = x + kStepX[k];
+                const int ny = y + kStepY[k];
+                if (grid[GridIndex(nx, ny)] == FIT_REGION_OUTSIDE && BorderOpen(work, raster, x, y, nx, ny)) {
+                    score += 256;
+                    break;
+                }
+            }
+            if (score > bestScore) {
+                bestScore = score;
+                bestX = x;
+                bestY = y;
+            }
+        }
+    }
+    if (bestScore == 0)
+        return false;
+    // Neither a stroke may be cut in two nor a counter let out.
+    uint8_t *pixel = CellPixel(work, bestX, bestY);
+    const uint8_t before = *pixel;
+    const int parts = CountInkParts(work, raster, wallAlpha);
+    *pixel = 0u;
+    if (CountInkParts(work, raster, wallAlpha) > parts) {
+        *pixel = before;
+        return false;
+    }
+    if (LabelCell(work, raster, wallAlpha) >= enclosed)
+        return true;
+    *pixel = before;
+    LabelCell(work, raster, wallAlpha);
+    return false;
+}
+
+// Make the rendered glyph hold the same gaps, bays and counters as its mask.
+// - an enclosed part that is mostly open background is a sealed gap, and is opened
+// - a bay with no background pixel of its own is cleared one
+// - a counter with no enclosed part of its own is cleared one
+void RepairShape(FitWork *work, const FitRaster &raster, int wallAlpha)
+{
+    if (!work->labelled)
+        return;
+    int failed[FIT_MAX_REPAIRS];
+    int failedCount = 0;
+    bool counterTried[FIT_MAX_COUNTERS];
+    bool bayTried[FIT_MAX_BAYS];
+    for (int k = 0; k < FIT_MAX_COUNTERS; k++)
+        counterTried[k] = false;
+    for (int k = 0; k < FIT_MAX_BAYS; k++)
+        bayTried[k] = false;
+
+    for (int pass = 0; pass < FIT_MAX_REPAIRS; pass++) {
+        const int enclosed = LabelCell(work, raster, wallAlpha);
+        if (enclosed == 0 && work->counterCount == 0 && work->bayCount == 0)
+            return;
+
+        // Small parts are tallied sample by sample, larger ones by pixel centres.
+        int tally[FIT_MAX_CELL_REGIONS][FIT_REGION_COUNT];
+        int first[FIT_MAX_CELL_REGIONS];
+        int size[FIT_MAX_CELL_REGIONS];
+        for (int r = 0; r < enclosed; r++) {
+            first[r] = -1;
+            size[r] = 0;
+            for (int k = 0; k < FIT_REGION_COUNT; k++)
+                tally[r][k] = 0;
+        }
+        for (int exact = 0; exact < 2 && enclosed > 0; exact++) {
+            for (int y = raster.y0; y < raster.y1; y++) {
+                for (int x = raster.x0; x < raster.x1; x++) {
+                    const int at = GridIndex(x, y);
+                    const int r = (int)work->cellRegion[at] - FIT_REGION_OUTSIDE - 1;
+                    if (r < 0)
+                        continue;
+                    if (!exact) {
+                        size[r]++;
+                        if (first[r] < 0)
+                            first[r] = at;
+                    } else if (size[r] > FIT_EXACT_PIXELS) {
+                        PixelCentre(work, raster, x, y, tally[r]);
+                    } else {
+                        int counts[FIT_REGION_COUNT];
+                        PixelRegions(work, raster, x, y, counts);
+                        for (int k = 0; k < FIT_REGION_COUNT; k++)
+                            tally[r][k] += counts[k];
+                    }
+                }
+            }
+        }
+
+        bool sealed[FIT_MAX_CELL_REGIONS + 2];
+        bool counterFound[FIT_MAX_COUNTERS];
+        for (int k = 0; k < FIT_MAX_COUNTERS; k++)
+            counterFound[k] = false;
+        sealed[FIT_REGION_INK] = false;
+        sealed[FIT_REGION_OUTSIDE] = false;
+        for (int r = 0; r < enclosed; r++) {
+            int best = 0;
+            for (int k = 1; k < work->counterCount; k++) {
+                if (tally[r][FIT_REGION_COUNTER + k] > tally[r][FIT_REGION_COUNTER + best])
+                    best = k;
+            }
+            const int inside = work->counterCount > 0 ? tally[r][FIT_REGION_COUNTER + best] : 0;
+            sealed[FIT_REGION_OUTSIDE + 1 + r] = OpenCount(tally[r]) > inside;
+            if (!sealed[FIT_REGION_OUTSIDE + 1 + r] && inside > 0)
+                counterFound[best] = true;
+        }
+
+        bool changed = false;
+        for (int r = 0; r < enclosed && !changed; r++) {
+            if (!sealed[FIT_REGION_OUTSIDE + 1 + r])
+                continue;
+            bool skip = false;
+            for (int k = 0; k < failedCount; k++)
+                skip = skip || failed[k] == first[r];
+            if (skip)
+                continue;
+            if (OpenSealedGap(work, raster, wallAlpha, FIT_REGION_OUTSIDE + 1 + r, sealed))
+                changed = true;
+            else if (failedCount < FIT_MAX_REPAIRS)
+                failed[failedCount++] = first[r];
+        }
+        for (int k = 0; k < work->bayCount && !changed; k++) {
+            if (bayTried[k])
+                continue;
+            bayTried[k] = true;
+            changed = OpenFilledBay(work, raster, wallAlpha, k, enclosed);
+        }
+        if (changed)
+            continue;
+
+        int lost = -1;
+        for (int k = 0; k < work->counterCount && lost < 0; k++) {
+            if (!counterFound[k] && !counterTried[k])
+                lost = k;
+        }
+        if (lost < 0)
+            return;
+        counterTried[lost] = true;
+        OpenFilledCounter(work, raster, wallAlpha, lost);
+    }
+}
+
+// Redraw the dots above a band as whole pixels where the rendering lost or joined them.
+// - every dot must show as a run of its own that holds a solid pixel
+// - a redrawn dot keeps its rounded width and one clear pixel from the next
+void RestoreDots(FitWork *work, const FitMap *columns, const FitRaster &raster, int top, const FitBand &band)
+{
+    FitBox dots[FIT_MAX_DOTS];
+    if ((int)band.lo - top > FIT_ACCENT_HEIGHT)
+        return;
+    const int count = FindDots(work, top, (int)band.lo, dots);
+    // The rows that hold nothing but the part above the band.
+    int rowLo = -1;
+    int rowHi = -1;
+    for (int y = raster.y0; y < raster.y1 && count > 0; y++) {
+        if (raster.edgeV[y - raster.y0] < top - FIT_BAND_SNAP ||
+            raster.edgeV[y - raster.y0 + 1] > (int)band.lo + FIT_BAND_SNAP)
+            continue;
+        if (rowLo < 0)
+            rowLo = y;
+        rowHi = y + 1;
+    }
+    if (rowLo < 0)
+        return;
+
+    int runs = 0;
+    int solidRuns = 0;
+    bool inRun = false;
+    bool solid = false;
+    for (int x = raster.x0; x <= raster.x1; x++) {
+        int strength = 0;
+        for (int y = rowLo; y < rowHi && x < raster.x1; y++) {
+            if ((int)*CellPixel(work, x, y) > strength)
+                strength = (int)*CellPixel(work, x, y);
+        }
+        if (strength >= FIT_WALL_ALPHA[1]) {
+            inRun = true;
+            solid = solid || strength >= FIT_WALL_ALPHA[0];
+            continue;
+        }
+        if (inRun) {
+            runs++;
+            solidRuns += solid ? 1 : 0;
+        }
+        inRun = false;
+        solid = false;
+    }
+    if (runs == count && solidRuns == count)
+        return;
+
+    int place[FIT_MAX_DOTS];
+    int widths[FIT_MAX_DOTS];
+    int next = raster.x0;
+    for (int k = 0; k < count; k++) {
+        widths[k] = RoundInt((float)((int)dots[k].u1 - (int)dots[k].u0) * columns->scale);
+        if (widths[k] < 1)
+            widths[k] = 1;
+        const float centre = MapForward(columns, (float)((int)dots[k].u0 + (int)dots[k].u1) * 0.5f);
+        place[k] = RoundInt(centre - (float)widths[k] * 0.5f);
+        if (place[k] < next)
+            place[k] = next;
+        if (place[k] + widths[k] > raster.x1)
+            return;
+        next = place[k] + widths[k] + 1;
+    }
+    for (int y = rowLo; y < rowHi; y++) {
+        memset(CellPixel(work, raster.x0, y), 0, (size_t)(raster.x1 - raster.x0));
+        for (int k = 0; k < count; k++)
+            memset(CellPixel(work, place[k], y), 255, (size_t)widths[k]);
+    }
+}
+
+// Find the pixel bounds of the rendered glyph and of its strokes, in cell columns.
+bool MeasureCell(const FitWork *work, const FitRaster &raster, int *minX, int *maxX, int *minY, int *maxY,
+                 int *strokeMaxX)
+{
+    *minX = FIT_CELL_COLS;
+    *maxX = -1;
+    *minY = MAX_CELL_H;
+    *maxY = -1;
+    *strokeMaxX = -1;
+    for (int y = raster.y0; y < raster.y1; y++) {
+        const uint8_t *cellRow = work->cell + y * FIT_CELL_COLS;
+        for (int cx = raster.x0 + FIT_CELL_PAD; cx < raster.x1 + FIT_CELL_PAD; cx++) {
+            if (!cellRow[cx])
+                continue;
+            if (cellRow[cx] >= BAKE_STROKE_ALPHA && cx > *strokeMaxX)
                 *strokeMaxX = cx;
             if (cx < *minX)
                 *minX = cx;
@@ -1058,8 +2201,7 @@ bool RenderFittedGlyph(FitWork *work, const FitMap *columns, const FitMap *rows,
                 *maxX = cx;
             if (y < *minY)
                 *minY = y;
-            if (y > *maxY)
-                *maxY = y;
+            *maxY = y;
         }
     }
     return *maxX >= *minX && *maxY >= *minY;
@@ -1235,6 +2377,8 @@ bool PortPixelFontBakeFromFont1(const uint8_t *srcAlpha, int srcWidth, int srcHe
             continue;
         work->stemCount = DetectFeatures(work, false, stroke, work->stems);
         work->barCount = DetectFeatures(work, true, stroke, work->bars);
+        work->bandCount = FindBands(work, work->bands);
+        work->labelled = LabelBackground(work);
 
         for (int t = 0; t < PORT_PIXEL_FONT_TIER_COUNT; t++) {
             const TierSpec &spec = kTierSpecs[t];
@@ -1248,8 +2392,17 @@ bool PortPixelFontBakeFromFont1(const uint8_t *srcAlpha, int srcWidth, int srcHe
             FitColumns(work, spec, &columns);
             FitRows(work, spec, zones, zoneCount, t, &rows);
 
+            FitRaster raster;
+            RenderFittedGlyph(work, &columns, &rows, dstH, &raster);
+            for (int b = 0; b < work->bandCount; b++)
+                RestoreDots(work, &columns, raster, b > 0 ? (int)work->bands[b - 1].hi : work->minV, work->bands[b]);
+            // A later pass can only differ where a pixel is a wall to it alone.
+            for (int pass = 0; pass < FIT_WALL_PASSES; pass++) {
+                if (pass == 0 || raster.between[pass] > 0)
+                    RepairShape(work, raster, FIT_WALL_ALPHA[pass]);
+            }
             int minX, maxX, minY, maxY, strokeMaxX;
-            if (!RenderFittedGlyph(work, &columns, &rows, dstH, &minX, &maxX, &minY, &maxY, &strokeMaxX))
+            if (!MeasureCell(work, raster, &minX, &maxX, &minY, &maxY, &strokeMaxX))
                 continue;
 
             const int gw = maxX - minX + 1;
