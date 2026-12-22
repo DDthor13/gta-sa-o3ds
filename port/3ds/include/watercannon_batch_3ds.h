@@ -25,10 +25,4 @@ inline bool Port3dsWaterCannonAppendIndices(unsigned short *indices, int *indexC
     return true;
 }
 
-// Tests tip segments every frame and alternates interior segments by frame parity.
-inline bool Port3dsWaterCannonShouldTestLos(unsigned int frameCounter, int segmentOrdinal, bool isLastActive)
-{
-    return isLastActive || (((frameCounter + (unsigned int)segmentOrdinal) & 1u) == 0u);
-}
-
 #endif
