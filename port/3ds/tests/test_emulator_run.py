@@ -543,6 +543,29 @@ sdmc_directory=/private/assets/
         self.assertNotIn("stale", copied.read_text(encoding="utf-8"))
         self.assertNotIn(b"snap", saved)
 
+    def test_sound_files_move_to_the_run_output(self):
+        def scripted(game):
+            sound = game.current.parent / "Sound"
+            sound.mkdir()
+            (sound / "run-a.wav").write_bytes(b"RIFF new")
+            game.write("[1] test switch: player control")
+
+        steps = [scripted, lambda game: game.write("[2] filler"), lambda game: game.write("[3] filler")]
+        result, game, _ = self.run_scripted_attempt(steps, hold=2)
+        self.assertEqual(result["sounds"], ["run-a.wav"])
+        self.assertEqual((Path(result["path"]) / "sound" / "run-a.wav").read_bytes(), b"RIFF new")
+        self.assertEqual(list((game.current.parent / "Sound").iterdir()), [])
+
+    def test_stale_sound_files_are_deleted_and_other_files_stay(self):
+        profile = Path(self.temporary.name) / "profile"
+        self.assertEqual(emulator_run.take_sound_files(profile), [])
+        sound = profile / emulator_run.AZAHAR_DATA / "sdmc" / emulator_run.SOUND_DIRECTORY
+        sound.mkdir(parents=True)
+        (sound / "run-old.wav").write_bytes(b"RIFF old")
+        (sound / "notes.txt").write_text("kept", encoding="utf-8")
+        self.assertEqual(emulator_run.take_sound_files(profile), ["run-old.wav"])
+        self.assertEqual([entry.name for entry in sound.iterdir()], ["notes.txt"])
+
     def test_a_run_without_a_measurement_file_saves_none(self):
         steps = [lambda game: game.write("[1] test switch: player control"), lambda game: game.write("[2] filler"),
                  lambda game: game.write("[3] filler")]

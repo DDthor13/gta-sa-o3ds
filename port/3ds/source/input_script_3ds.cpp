@@ -149,6 +149,7 @@ const CommandName commandNames[] = {
     {"halt", PORT3DS_SCRIPT_HALT},
     {"clothes", PORT3DS_SCRIPT_CLOTHES}, {"body", PORT3DS_SCRIPT_BODY}, {"rebuild", PORT3DS_SCRIPT_REBUILD},
     {"vehicle", PORT3DS_SCRIPT_VEHICLE}, {"train", PORT3DS_SCRIPT_TRAIN},
+    {"soundfile", PORT3DS_SCRIPT_SOUND_FILE},
 };
 
 struct ButtonName
@@ -919,6 +920,10 @@ bool ParseCommand(int command, char **fields, int count, Port3dsScriptStep *step
             if (strcasecmp(fields[0], trainKindNames[i]) == 0)
                 strcpy(step->label, trainKindNames[i]);
         if (!step->label[0])
+            return false;
+        break;
+    case PORT3DS_SCRIPT_SOUND_FILE:
+        if (count != 1 || !ParseLabel(fields[0], step->label))
             return false;
         break;
     }

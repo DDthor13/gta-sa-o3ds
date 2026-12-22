@@ -1537,6 +1537,19 @@ static void CheckLoadSave()
     CHECK(Port3dsParseInputScript("0 -\n100 A\n200 loadsave 3\n", &script) == 3);
 }
 
+// Verify the sound file command, whose label "-" ends the running file.
+static void CheckSoundFile()
+{
+    CHECK(Port3dsParseInputScript("0 soundfile clip_1\n500 SoundFile -\n", &script) == 0);
+    CHECK(script.count == 2);
+    CHECK(script.steps[0].command == PORT3DS_SCRIPT_SOUND_FILE && strcmp(script.steps[0].label, "clip_1") == 0);
+    CHECK(script.steps[1].command == PORT3DS_SCRIPT_SOUND_FILE && strcmp(script.steps[1].label, "-") == 0);
+    static const char *const bad[] = {"0 soundfile", "0 soundfile a b", "0 soundfile a/b",
+                                      "0 soundfile 0123456789abcdef"};
+    for (unsigned i = 0; i < sizeof(bad) / sizeof(bad[0]); i++)
+        CHECK(Port3dsParseInputScript(bad[i], &script) == 1);
+}
+
 // Verify the camera commands, their decimal metres, and the track and orbit places.
 static void CheckCamera()
 {
@@ -1929,6 +1942,7 @@ int main()
     CheckHaltAndRoad();
     CheckOutfit();
     CheckVehicleStart();
+    CheckSoundFile();
     if (failures)
         fprintf(stderr, "%d failure(s)\n", failures);
     return failures ? 1 : 0;

@@ -5,6 +5,9 @@
 #include "audio_reverb_3ds.h"
 #include "diagnostics_3ds.h"
 #include "memory_3ds.h"
+#ifdef GTASA_3DS_TEST_HARNESS
+#include "sound_dump_3ds.h"
+#endif
 #include "suspend_3ds.h"
 #include "threads_3ds.h"
 #ifdef __3DS__
@@ -1209,6 +1212,9 @@ class Device : public IDirectSound8 {
                 continue;
             mixedBlocks++;
             MixOutput(waves[i].data_pcm16);
+#ifdef GTASA_3DS_TEST_HARNESS
+            PortSoundDumpBlock(waves[i].data_pcm16);
+#endif
             DSP_FlushDataCache(waves[i].data_vaddr, OUTPUT_FRAMES * 4);
             ndspChnWaveBufAdd(0, &waves[i]);
         }

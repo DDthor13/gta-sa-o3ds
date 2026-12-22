@@ -320,7 +320,7 @@ if(GTASA_3DS_COUNTERS)
   list(APPEND PLATFORM_OPTIONAL_SOURCES source/counters_3ds.cpp)
 endif()
 if(GTASA_3DS_TEST_HARNESS)
-  list(APPEND PLATFORM_OPTIONAL_SOURCES source/etc1_bench_3ds.cpp)
+  list(APPEND PLATFORM_OPTIONAL_SOURCES source/etc1_bench_3ds.cpp source/sound_dump_3ds.cpp)
 endif()
 
 add_library(gtasa_platform OBJECT

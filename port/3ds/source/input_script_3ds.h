@@ -232,6 +232,9 @@ enum Port3dsScriptCommand
     // - SPEED is its speed in metres per second, 0 by default
     // - other trains are removed, and random trains stay off while it exists
     PORT3DS_SCRIPT_TRAIN,
+    // soundfile LABEL / soundfile -: write the mixed sound to a WAV file, or complete that file:
+    // - a new label completes the running file first, and so does the end of the run
+    PORT3DS_SCRIPT_SOUND_FILE,
 };
 
 // Camera command lengths are stored in hundredths of a metre.
