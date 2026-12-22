@@ -15,6 +15,8 @@ const uint32_t PORT_VRAM_TEX_PROMOTE_PER_FRAME = 4u;
 const uint32_t PORT_VRAM_TEX_STALE_FRAMES = 600u;
 const uint32_t PORT_VRAM_TEX_EVICT_PER_FRAME = 2u;
 const size_t PORT_VRAM_TEX_PENDING_MAX = 16u;
+// Frames between promotion passes while the cache has no room and nothing stale.
+const uint32_t PORT_VRAM_TEX_BLOCKED_RETRY_FRAMES = 16u;
 const uintptr_t PORT_VRAM_BANK_A_BASE = 0x1F000000u;
 const uintptr_t PORT_VRAM_BANK_B_BASE = 0x1F300000u;
 const size_t PORT_VRAM_BANK_BYTES = 3072u * 1024u;
@@ -246,6 +248,49 @@ struct PortVramTexPendingRing {
             return true;
         }
         return false;
+    }
+};
+
+// Skips promotion passes after one that could neither promote nor evict anything.
+struct PortVramTexBackoff {
+    uint32_t blockedFrame;
+    bool blocked;
+
+    void Clear()
+    {
+        blockedFrame = 0u;
+        blocked = false;
+    }
+
+    // Return true when the pass of this frame should inspect the queue.
+    bool Due(uint32_t frame) const
+    {
+        return !blocked || frame - blockedFrame >= PORT_VRAM_TEX_BLOCKED_RETRY_FRAMES;
+    }
+
+    // Record a finished pass, blocked when it refused candidates and changed nothing.
+    // - A pass stopped by a failed placement keeps its rest for the next frame.
+    void NotePass(uint32_t frame, uint32_t promoted, uint32_t evicted, uint32_t refused, bool placementFailed)
+    {
+        blocked = promoted == 0u && evicted == 0u && refused > 0u && !placementFailed;
+        blockedFrame = frame;
+    }
+};
+
+// Byte total that is counted again only after a change forgot it.
+struct PortVramTexByteCount {
+    size_t bytes;
+    bool known;
+
+    void Forget()
+    {
+        known = false;
+    }
+
+    void Set(size_t value)
+    {
+        bytes = value;
+        known = true;
     }
 };
 

@@ -311,6 +311,8 @@ bool InitializeGraphics()
         return true;
     // Clear pending promotion candidates and resident VRAM links on renderer init.
     vramPendingRing.Clear();
+    vramPromoteBackoff.Clear();
+    vramCameraCopyBytes.Forget();
     vramListHead = NULL;
     vramListTail = NULL;
     vramGameTexBytes = 0;
@@ -683,6 +685,8 @@ void ShutdownGraphics()
         ReleaseRaster(*data);
     }
     vramPendingRing.Clear();
+    vramPromoteBackoff.Clear();
+    vramCameraCopyBytes.Forget();
     vramListHead = NULL;
     vramListTail = NULL;
     vramGameTexCount = 0;
@@ -1297,6 +1301,7 @@ void ReleaseCameraCopyRastersNow()
             !(data->ownerRaster && RwRasterGetType(data->ownerRaster) == rwRASTERTYPECAMERATEXTURE))
             continue;
         ForgetBoundRaster(mainContext, data->ownerRaster, data);
+        NoteVramCameraCopyChange(data);
         if (data->vram)
             FreeVramTextureStorage(data->texture.data, data->gpuBytes);
         else
@@ -1648,6 +1653,7 @@ bool EnsureOffscreenTarget(RasterData *data, int width, int height)
         return false;
     if (farVerify.listPending)
         CollectFarList();
+    NoteVramCameraCopyChange(data);
     C3D_RenderTarget *target = NULL;
     for (;;) {
         if (C3D_TexInitVRAM(&data->texture, (u16)width, (u16)height, GPU_RGBA8)) {

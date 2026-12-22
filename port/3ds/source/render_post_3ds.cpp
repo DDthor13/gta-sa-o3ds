@@ -45,6 +45,7 @@ bool EnsureCameraCopyStorage(RasterData *data, const PortCameraCopyLayout &layou
     data->alpha = false;
     data->vram = inVram;
     data->cameraCleared = !inVram;
+    NoteVramCameraCopyChange(data);
     PortMemoryTextureAlloc(layout.totalBytes, inVram ? 1 : 0);
     static bool reported;
     if (!reported) {
