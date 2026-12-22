@@ -50,6 +50,20 @@
 #define GTASA_3DS_LOCKED_TEXTURE_BUDGET (8 * 1024 * 1024)
 #define GTASA_3DS_TEXTURE_CONVERSION_BUDGET (4 * 1024 * 1024)
 #define GTASA_3DS_RENDER_TARGET_BUDGET (3 * 1024 * 1024)
+// Heap block given back when a caller that cannot go on finds no memory.
+#define GTASA_3DS_HEAP_RESCUE_RESERVE (128 * 1024)
+
+// What a caller of PortMemoryMalloc does when the heap has no room.
+enum PortMemoryNeed {
+    // Uses the block without a check; game code passes 0 by default
+    PORT_MEMORY_REQUIRED = 0,
+    // Checks for NULL and goes on without the block
+    PORT_MEMORY_OPTIONAL = 1,
+    // Gives up its load, which streaming requests again
+    PORT_MEMORY_RETRIED = 2,
+    // operator new, which must not return NULL
+    PORT_MEMORY_NEW = 3
+};
 
 struct PortWorkerStackWatermark {
     unsigned char *bottom;
@@ -127,6 +141,23 @@ uint32_t linearSpaceFree(void);
 
 #ifdef __cplusplus
 }
+
+// Allocate for a caller of the given PortMemoryNeed; only a failure costs more than malloc.
+void *PortMemoryMalloc(size_t size, uint32_t need);
+// Take the rescue reserve again when it was given back; main thread only.
+void PortMemoryReserveRefill();
+// Give the rescue reserve back to the heap; returns false when it is already gone.
+bool PortMemoryReserveRelease();
+// Return true when the decoder budget, not the heap, refuses this size on this thread.
+bool PortMemoryDecoderRefuses(size_t bytes);
+// Bytes in live wrapped allocations.
+size_t PortMemoryHeapUsed();
+// Failed heap allocations since start-up, and the size of the last one.
+uint32_t PortMemoryFailedCount(size_t *lastBytes);
+#ifdef GTASA_3DS_TEST_HARNESS
+// Take all heap except keepBytes; returns the bytes taken by this call.
+size_t PortMemoryTestFill(size_t keepBytes);
+#endif
 
 // Return true when linear RAM can satisfy a 128-byte-aligned contiguous allocation.
 bool PortMemoryLinearCanAlloc(size_t bytes);

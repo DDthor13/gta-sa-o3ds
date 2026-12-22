@@ -91,6 +91,13 @@ target_compile_definitions(memory_3ds_test PRIVATE
 target_include_directories(memory_3ds_test PRIVATE stubs ../include ../source)
 add_test(NAME memory_3ds COMMAND memory_3ds_test)
 
+# Check who gets a retry, a message or NULL after a failed allocation
+add_executable(heap_rescue_3ds_test heap_rescue_3ds.cpp ../source/heap_rescue_3ds.cpp)
+target_compile_features(heap_rescue_3ds_test PRIVATE cxx_std_98)
+target_include_directories(heap_rescue_3ds_test PRIVATE stubs ../include ../source)
+add_test(NAME heap_rescue_3ds COMMAND heap_rescue_3ds_test)
+add_test(NAME heap_rescue_3ds_worker COMMAND heap_rescue_3ds_test worker)
+
 add_executable(diagnostics_screen_3ds_test diagnostics_screen_3ds.cpp ../source/diagnostics_screen_3ds.cpp)
 target_compile_features(diagnostics_screen_3ds_test PRIVATE cxx_std_98)
 target_compile_definitions(diagnostics_screen_3ds_test PRIVATE GTASA_3DS_DIAGNOSTICS_SCREEN=1)

@@ -2,6 +2,7 @@
 
 #include "diagnostics_3ds.h"
 #include "gpu_release_3ds.h"
+#include "heap_rescue_3ds.h"
 #include "memory_3ds.h"
 #ifdef __3DS__
 #include "rw_resources_3ds.h"
@@ -9,8 +10,10 @@
 
 #include <errno.h>
 #include <malloc.h>
+#include <new>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 extern char __start__[];
@@ -60,6 +63,7 @@ struct AllocCounters {
     volatile uint32_t decoderCurrent;
     volatile uint32_t decoderHighWater;
     volatile uint32_t decoderRejected;
+    volatile uint32_t lastFailedBytes;
 } __attribute__((aligned(32)));
 
 #if PORT_MEMORY_USE_HEADER
@@ -78,6 +82,7 @@ __thread unsigned int decoderDepth;
 __thread unsigned int realAllocatorDepth;
 __thread PortWorkerStackWatermark *workerStackPending;
 __thread size_t workerStackPendingBytes;
+void *rescueReserve;
 #ifndef __3DS__
 size_t (*hostUsableSizeHook)(void *memory);
 #endif
@@ -134,6 +139,12 @@ size_t MeasureMainStack()
     RaiseHighWater(&mainStackHighWater, (uint32_t)used);
     mainStackLastUsed = (uint32_t)used;
     return used;
+}
+
+void CountFailure(size_t bytes)
+{
+    __sync_add_and_fetch(&allocCounters.heapFailed, 1);
+    allocCounters.lastFailedBytes = (uint32_t)bytes;
 }
 
 bool AddCurrent(volatile uint32_t *current, uint32_t amount, uint32_t limit)
@@ -269,7 +280,7 @@ void *Allocate(size_t size, size_t alignment, AllocationKind kind)
     void *base = alignment ? __real_memalign(alignment, total) : __real_malloc(total);
     realAllocatorDepth--;
     if (!base) {
-        __sync_add_and_fetch(&allocCounters.heapFailed, 1);
+        CountFailure(size);
         AllocationHeader failed;
         failed.charge = charge;
         failed.kind = kind;
@@ -380,7 +391,7 @@ bool HeaderlessReserveDecoder(size_t bytes, bool *outDecoder)
 void *HeaderlessFinishAlloc(void *memory, size_t requestedBytes, bool decoder)
 {
     if (!memory) {
-        __sync_add_and_fetch(&allocCounters.heapFailed, 1);
+        CountFailure(requestedBytes);
         if (decoder)
             SubCurrentSaturating(&allocCounters.decoderCurrent, requestedBytes);
         errno = ENOMEM;
@@ -505,7 +516,7 @@ void *HeaderlessRealloc(void *memory, size_t size)
     void *replacement = __real_realloc(memory, size);
     realAllocatorDepth--;
     if (!replacement) {
-        __sync_add_and_fetch(&allocCounters.heapFailed, 1);
+        CountFailure(size);
         if (reservedDecoder)
             SubCurrentSaturating(&allocCounters.decoderCurrent, reservedDecoder);
         errno = ENOMEM;
@@ -652,7 +663,7 @@ extern "C" void *__wrap_realloc(void *memory, size_t size)
     realAllocatorDepth--;
     if (!replacement) {
         header->magic = ALLOCATION_MAGIC;
-        __sync_add_and_fetch(&allocCounters.heapFailed, 1);
+        CountFailure(size);
         if (charge > oldCharge) {
             AllocationHeader failed;
             failed.charge = charge - oldCharge;
@@ -711,6 +722,106 @@ extern "C" void *__wrap_realloc(void *memory, size_t size)
 }
 #endif
 
+namespace {
+
+__attribute__((noinline, cold)) void *MallocShort(size_t size, uint32_t need)
+{
+    void *memory = PortHeapShort(size, need);
+    if (!memory && need == PORT_MEMORY_NEW)
+        abort();
+    return memory;
+}
+
+}  // namespace
+
+// Inlining the allocator keeps one failure test and one call on the successful path.
+__attribute__((flatten)) void *PortMemoryMalloc(size_t size, uint32_t need)
+{
+    void *memory = __wrap_malloc(size);
+    return memory ? memory : MallocShort(size, need);
+}
+
+#ifdef __3DS__
+void *operator new(size_t size) throw(std::bad_alloc)
+{
+    return PortMemoryMalloc(size ? size : 1, PORT_MEMORY_NEW);
+}
+
+void *operator new[](size_t size) throw(std::bad_alloc)
+{
+    return PortMemoryMalloc(size ? size : 1, PORT_MEMORY_NEW);
+}
+
+void *operator new(size_t size, const std::nothrow_t &) throw()
+{
+    return malloc(size ? size : 1);
+}
+
+void *operator new[](size_t size, const std::nothrow_t &) throw()
+{
+    return malloc(size ? size : 1);
+}
+#endif
+
+void PortMemoryReserveRefill()
+{
+    if (__atomic_load_n(&rescueReserve, __ATOMIC_ACQUIRE))
+        return;
+    realAllocatorDepth++;
+    void *block = __real_malloc(GTASA_3DS_HEAP_RESCUE_RESERVE);
+    realAllocatorDepth--;
+    __atomic_store_n(&rescueReserve, block, __ATOMIC_RELEASE);
+}
+
+bool PortMemoryReserveRelease()
+{
+    void *block = __atomic_exchange_n(&rescueReserve, (void *)NULL, __ATOMIC_ACQ_REL);
+    if (!block)
+        return false;
+    realAllocatorDepth++;
+    __real_free(block);
+    realAllocatorDepth--;
+    return true;
+}
+
+bool PortMemoryDecoderRefuses(size_t bytes)
+{
+#if PORT_MEMORY_USE_HEADER
+    bytes += sizeof(AllocationHeader);
+#endif
+    uint32_t used = allocCounters.decoderCurrent;
+    return decoderDepth && (used >= GTASA_3DS_DECODER_BUDGET || bytes > GTASA_3DS_DECODER_BUDGET - used);
+}
+
+size_t PortMemoryHeapUsed()
+{
+    return allocCounters.heapCurrent;
+}
+
+uint32_t PortMemoryFailedCount(size_t *lastBytes)
+{
+    *lastBytes = allocCounters.lastFailedBytes;
+    return allocCounters.heapFailed;
+}
+
+#ifdef GTASA_3DS_TEST_HARNESS
+size_t PortMemoryTestFill(size_t keepBytes)
+{
+    size_t taken = 0;
+    realAllocatorDepth++;
+    void *kept = keepBytes ? __real_malloc(keepBytes) : NULL;
+    if (kept || !keepBytes) {
+        for (size_t block = 1024 * 1024; block >= 16; block /= 2)
+            while (__real_malloc(block))
+                taken += block;
+    }
+    if (kept)
+        __real_free(kept);
+    realAllocatorDepth--;
+    return taken;
+}
+#endif
+
 #ifndef __3DS__
 void PortMemorySetHostUsableSize(size_t (*hook)(void *memory))
 {
@@ -750,6 +861,7 @@ void PortMemoryHostHeaderlessFreeR(void *reent, void *memory)
 
 void PortMemoryInit()
 {
+    PortMemoryReserveRefill();
     PortMemorySnapshot("startup");
 }
 

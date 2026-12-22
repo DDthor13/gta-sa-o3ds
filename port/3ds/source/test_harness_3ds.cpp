@@ -33,6 +33,7 @@
 #include "input_script_3ds.h"
 #include "lines_rate_3ds.h"
 #include "local_light_cleanup_3ds.h"
+#include "memory_3ds.h"
 #include "paths_3ds.h"
 #include "paths_public_3ds.h"
 #include "render_3ds.h"
@@ -127,6 +128,8 @@ bool testNewGame;
 bool repeatableStart;
 bool testSkip;
 bool testSkipPress;
+// Heap left free before every frame by heapfill, or -1.
+int testHeapKeepBytes = -1;
 // Set by a script that keeps cutscenes and scripted scenes playing.
 bool testCutscenesKept;
 // Name and last timer value of the kept cutscene now playing.
@@ -4745,6 +4748,12 @@ void TestInputCommandUpdate()
         case PORT3DS_SCRIPT_FS_PROBE:
             PortFsProbe(step.args[0]);
             break;
+        case PORT3DS_SCRIPT_HEAP_FILL:
+            testHeapKeepBytes = step.args[1] ? step.args[0] * 1024 : -1;
+            snprintf(detail, sizeof(detail), "keep=%dKiB every=%d taken=%lu", step.args[0], step.args[1],
+                     (unsigned long)PortMemoryTestFill((size_t)step.args[0] * 1024));
+            PortDiagEvent("test input: heapfill", detail);
+            break;
         case PORT3DS_SCRIPT_LOCAL_LIGHT:
             TestInputLocalLightCreate(step);
             break;
@@ -5443,6 +5452,8 @@ void PortTestHarnessTickPlaying()
         CGeneral::SetRandomSeed(PortRepeatableSeed(2));
         PortCountersSnap("-");
     }
+    if (testHeapKeepBytes >= 0)
+        PortMemoryTestFill((size_t)testHeapKeepBytes);
     if (testSkip)
         TestSkipUpdate();
     TestInputSoundStart();

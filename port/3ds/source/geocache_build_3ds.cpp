@@ -246,7 +246,7 @@ bool BuildCachedEffects(RpGeometry *pGeom, const GeoCache::EntryView &view, uint
         return false;
 
     uint32_t allocBytes = (uint32_t)(sizeof(uint32) + count * sizeof(C2dEffect));
-    void *pBuffer = CMemoryMgr::Malloc(allocBytes, 0);
+    void *pBuffer = CMemoryMgr::Malloc(allocBytes, MEMORY_MAY_FAIL);
     if (!pBuffer)
         return false;
     memset(pBuffer, 0, allocBytes);
@@ -369,7 +369,7 @@ bool BuildCachedEffects(RpGeometry *pGeom, const GeoCache::EntryView &view, uint
             fx.attr.rs.rotZ = rec.attr.roadsign.rotZ;
             fx.attr.rs.flags = rec.attr.roadsign.flags;
             if (rec.attr.roadsign.hasText) {
-                char *text = (char *)CMemoryMgr::Malloc(sizeof(rec.attr.roadsign.text), 0);
+                char *text = (char *)CMemoryMgr::Malloc(sizeof(rec.attr.roadsign.text), MEMORY_MAY_FAIL);
                 if (!text)
                     goto fail;
                 memcpy(text, rec.attr.roadsign.text, sizeof(rec.attr.roadsign.text));

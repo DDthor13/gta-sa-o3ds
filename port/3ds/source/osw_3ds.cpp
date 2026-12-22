@@ -33,6 +33,7 @@
 #include "grass_3ds.h"
 #include "memory_3ds.h"
 #include "heap_split_3ds.h"
+#include "heap_rescue_3ds.h"
 #include "input_3ds.h"
 #include "paths_3ds.h"
 #include "persistence_3ds.h"
@@ -111,7 +112,13 @@ uint32_t __stacksize__ __attribute__((used, section(".data.__stacksize__"))) = G
 
 namespace {
 
-RwMemoryFunctions memoryFunctions = {CMemoryMgr::Malloc, CMemoryMgr::Free, CMemoryMgr::Realloc, CMemoryMgr::Calloc};
+// RenderWare passes a memory hint, which must not be read as a PortMemoryNeed.
+void *RwMalloc3ds(size_t size, RwUInt32)
+{
+    return PortMemoryMalloc(size, PORT_MEMORY_RETRIED);
+}
+
+RwMemoryFunctions memoryFunctions = {RwMalloc3ds, CMemoryMgr::Free, CMemoryMgr::Realloc, CMemoryMgr::Calloc};
 char dataPath[] = "sdmc:/3ds/gtasa";
 char userPath[64];
 char modeName[] = "400 X 240 X 32";
@@ -1281,6 +1288,7 @@ int main(int argc, char **argv)
             }
             // Hand pending log lines to the background worker every frame.
             PortDiagPoll();
+            PortHeapPoll();
             // Attribute lower-screen diagnostic redraw time to the diagnostics counter.
             unsigned long long diagnostics = PortCountersNow();
             PortDiagScreenFrame(frameStartNs);

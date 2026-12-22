@@ -138,6 +138,7 @@ void EmptyStreamingFunction3() // real name unknown: an empty function nothing c
 #include "diag_hooks_3ds.h"
 #include "geocache_3ds.h"
 #include "memory_3ds.h"
+#include "heap_rescue_3ds.h"
 #include "stream_counters_3ds.h"
 #include "stream_purge_3ds.h"
 #include "stream_tuning_3ds.h"
@@ -152,6 +153,7 @@ static bool gHeapCapturePaused;
 static bool gPreferNonTxdEvict;
 static bool gPreferTxdEvict;
 static bool gOnlyFreeTxdEvict;
+static bool gOnlyUnusedEvict;
 static bool gSkipNonTxdFallback;
 static uint32 gTxdLoadedFrame[TXDSTORE_SIZE];
 static float gPlayerHorizSpeedMps;
@@ -1763,6 +1765,15 @@ static bool EvictLeastUsedModelForHeap(void *)
     return evicted;
 }
 
+// Remove one unused file while another is converted, leaving entities and their objects alone.
+static bool EvictUnusedFileForRescue(void *)
+{
+    gOnlyUnusedEvict = true;
+    bool evicted = EvictLeastUsedModelForHeap(NULL);
+    gOnlyUnusedEvict = false;
+    return evicted;
+}
+
 static bool ReleaseDeferredForMemory(void *)
 {
     return PortRenderReleaseDeferred();
@@ -1778,12 +1789,14 @@ static void MakeLinearSpaceFor(size_t bytes, size_t probeBytes)
 static void GuardHeapHeadroom()
 {
     static const unsigned int HEAP_GUARD_INTERVAL_FRAMES = 30u;
-    if (++gHeapGuardFrames < HEAP_GUARD_INTERVAL_FRAMES)
+    bool rescued = PortHeapGuardDue();
+    if (++gHeapGuardFrames < HEAP_GUARD_INTERVAL_FRAMES && !rescued)
         return;
     gHeapGuardFrames = 0u;
 
     bool wasPaused = gHeapCapturePaused;
     PortMemoryRecoverHeapHeadroom(&gHeapCapturePaused, EvictLeastUsedModelForHeap, ReleaseDeferredForMemory, NULL);
+    PortMemoryReserveRefill();
     if (gHeapCapturePaused != wasPaused)
     {
         PortGeoCacheSetCapturePaused(gHeapCapturePaused);
@@ -1953,6 +1966,7 @@ bool CStreaming::ConvertBufferToObject(char *pBuffer, int32 index, int32 ch)
     int32 size;
     bool fail = false, rt;  // fail is unused (libGTASA's DWARF: const 0)
 #ifdef PLATFORM_3DS
+    PortHeapEvictScope evictScope(EvictUnusedFileForRescue);
     uint32_t cachedCharge = 0;
 #endif
 
@@ -2299,6 +2313,7 @@ bool CStreaming::FinishLoadingLargeFile(char *pBuffer, int32 index)
     CBaseModelInfo *pModelInfo;
 
 #ifdef PLATFORM_3DS
+    PortHeapEvictScope evictScope(EvictUnusedFileForRescue);
     // Snapshot dictionary states before a failed large-file conversion re-requests the model.
     if (index < RESOURCE_ID_TXD)
         gConvertStates = gDictionaryStateOf[index];
@@ -4332,7 +4347,7 @@ bool CStreaming::RemoveLeastUsedModel(uint32 ignoreFlags)
         RemoveTxd(fallbackTxd);
         return true;
     }
-    if (gOnlyFreeTxdEvict)
+    if (gOnlyFreeTxdEvict || gOnlyUnusedEvict)
         return false;
     if (!gSkipNonTxdFallback && fallbackModel != -1)
     {

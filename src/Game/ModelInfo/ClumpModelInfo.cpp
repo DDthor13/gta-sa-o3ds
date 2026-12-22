@@ -12,6 +12,9 @@
 #include <string.h>
 
 #include "../RwStuff/NodeNamePlugin.h"
+#ifdef PLATFORM_3DS
+#include "heap_rescue_3ds.h"
+#endif
 
 void CheckBones(RpHAnimHierarchy *pHier)
 {
@@ -176,6 +179,9 @@ RwObject *CClumpModelInfo::CreateInstance()
 
     AddRef();
 
+#ifdef PLATFORM_3DS
+    PortHeapRequiredScope cloneScope;
+#endif
     RpClump *pClump = RpClumpClone((RpClump *)m_pRwObject);
 
     if (IsClumpSkinned(pClump) && !GetHasComplexHierarchy())

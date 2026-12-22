@@ -5,6 +5,14 @@
 #include "../Core/dma.h"
 #include "../Templates/gtastack.h"
 
+// Passed as Malloc's second argument by callers that check for NULL and go on
+#ifdef PLATFORM_3DS
+#include "memory_3ds.h"
+#define MEMORY_MAY_FAIL PORT_MEMORY_OPTIONAL
+#else
+#define MEMORY_MAY_FAIL 0
+#endif
+
 class CMemoryMgr
 {
     static uint32 m_minLargeAllocation;
