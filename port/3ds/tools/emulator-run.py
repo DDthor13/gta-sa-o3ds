@@ -73,11 +73,22 @@ lines the game writes with each snap, so one snap would give many captures.
 --capture-on and --hold-until read every log line that follows the marker's,
 also one the game wrote before the hold began, such as a snap a script takes
 within a second of player control. Its capture is taken when the hold begins.
+The log is read once more when the hold's time is up, so a line of the last
+half second counts too. A run passes only when every --capture-on line has its
+capture, up to the line that ends the hold. A failed request does not end the
+hold: the later lines are still captured and the pictures taken are kept. The
+run then fails and names each missing line and its cause: the game had left by
+itself, the request failed with no clean exit logged, or the hold ended first.
+The last line of the run's output counts the lines matched and captured.
+summary.json holds the captures under "log_captures", the count of lines under
+"log_captures_matched" and the rest under "log_captures_missing". log-NN is the
+position of the line among the matched ones, so a missing capture leaves a gap.
 --hold-until REGEX ends the hold at the first such line that
 matches, after the --capture-on capture of that line, so a script that ends in
 a snap does not wait out the longest --hold. A run whose game leaves by itself,
 such as a script's quit step logging "clean exit:", skips the final capture and
-passes when its marker was seen and no fault or other error was found.
+passes when its marker was seen, no --capture-on capture is missing and no fault
+or other error was found.
 
 --pc-logos places the pc-logos marker (--sd-file pc-logos=): the game shows
 the PC's two vendor logos before the title, as the PC game does, about 22 s
@@ -143,6 +154,7 @@ keeps one pixel of each block and so matches other runs.
 import argparse
 import binascii
 import bisect
+import contextlib
 import ctypes
 import datetime
 import fcntl
@@ -954,15 +966,69 @@ def after_marker(text, marker):
     return line_end + 1 if line_end >= 0 else len(text)
 
 
+def matched_lines(text, marker, pattern, stop=None):
+    # The finished lines --capture-on asks for, up to the one that ends the hold
+    lines = []
+    for line in text[after_marker(text, marker):text.rfind("\n") + 1].splitlines():
+        if pattern.search(line):
+            lines.append(line)
+        if stop and stop.search(line):
+            break
+    return lines
+
+
+def capture_line(native, line, seconds, log_captures):
+    # Capture for one matching log line; returns whether the emulator can take more
+    root, _, address, taken, missing = log_captures
+    left = game_left(native)
+    if left is None:
+        directory = root / f"log-{len(taken) + len(missing) + 1:02d}"
+        directory.mkdir(parents=True, exist_ok=True)
+        try:
+            capture_with_retries(directory, address)
+            taken.append({"name": directory.name, "seconds": seconds, "line": line})
+            return True
+        except (RunnerError, OSError) as error:
+            with contextlib.suppress(OSError):
+                directory.rmdir()
+            # The game may have left while the request waited for its answer
+            left = game_left(native)
+            if left is None:
+                missing.append({"line": line, "cause": f"{error}, with no clean exit logged"})
+                return False
+    missing.append({"line": line, "cause": f"the game had already left by itself (clean exit: {left}); run again or "
+                                           "leave more time before the script's quit"})
+    return True
+
+
+def missing_captures(matched, missing):
+    # Name each missing line once, the lines of one cause together
+    causes = {}
+    for entry in missing:
+        causes.setdefault(entry["cause"], []).append(repr(entry["line"]))
+    return (f"{len(missing)} of {matched} --capture-on captures missing: "
+            + "; ".join(f"{', '.join(lines)} ({cause})" for cause, lines in causes.items()))
+
+
 def hold_run(pid, emulator_log, seconds, native=None, captures=None, log_captures=None, stop=None, marker=None):
     start = time.monotonic()
     deadline = start + seconds
     # Captures tuple stores directory, interval, taken list, and RPC address
     next_capture = captures[1] if captures else None
-    # Log captures tuple stores directory, regex, taken list, and address
+    # Log captures tuple stores directory, regex, address, taken list, and missing list
     # - the marker's poll may have read later lines too, and they count
     scanned = after_marker(native.text(), marker) if native is not None and (log_captures or stop) else 0
-    while time.monotonic() < deadline:
+
+    def ended():
+        if find_fault(emulator_log.read_text(encoding="utf-8", errors="replace")):
+            return True
+        if pid not in azahar_processes():
+            raise RunnerError("Azahar exited during the hold")
+        return False
+
+    while True:
+        # The pass after the deadline only reads the lines of the last wait
+        last = time.monotonic() >= deadline
         if native is not None:
             native.poll()
         if native is not None and (log_captures or stop):
@@ -970,19 +1036,16 @@ def hold_run(pid, emulator_log, seconds, native=None, captures=None, log_capture
             end = text.rfind("\n") + 1
             for line in text[scanned:end].splitlines():
                 if log_captures and log_captures[1].search(line):
-                    directory = log_captures[0] / f"log-{len(log_captures[2]) + 1:02d}"
-                    directory.mkdir(parents=True, exist_ok=True)
-                    capture_with_retries(directory, log_captures[3])
-                    log_captures[2].append({"name": directory.name, "seconds": round(time.monotonic() - start, 1),
-                                            "line": line})
+                    answered = capture_line(native, line, round(time.monotonic() - start, 1), log_captures)
+                    # A dead emulator would let every further request time out
+                    if not answered and (ended() or time.monotonic() >= deadline):
+                        return
                 # End the hold immediately after capturing the stop-matching line
                 if stop and stop.search(line):
                     return
             scanned = max(scanned, end)
-        if find_fault(emulator_log.read_text(encoding="utf-8", errors="replace")):
+        if last or ended():
             return
-        if pid not in azahar_processes():
-            raise RunnerError("Azahar exited during the hold")
         if next_capture is not None and time.monotonic() - start >= next_capture:
             directory = captures[0] / f"{int(next_capture):04d}s"
             directory.mkdir(parents=True, exist_ok=True)
@@ -1384,6 +1447,15 @@ def run_attempt(options, profile, app, mode):
     result["top_screen"] = {"asked": asked, "booted": None}
     presentation = getattr(options, "presentation", None)
     launched = ended = None
+    # Collect screenshots when log lines match --capture-on during the hold
+    log_captures = None
+    if getattr(options, "capture_on", None):
+        result.update(log_captures=[], log_captures_matched=0, log_captures_missing=[])
+        log_captures = (output / "captures", re.compile(options.capture_on),
+                        (RPC_ADDRESS[0], getattr(options, "rpc_port", RPC_ADDRESS[1])), result["log_captures"],
+                        result["log_captures_missing"])
+    # Stop the hold early when a log line matches --hold-until
+    stop = re.compile(options.hold_until) if getattr(options, "hold_until", None) else None
     try:
         native_log.parent.mkdir(parents=True, exist_ok=True)
         emulator_log.parent.mkdir(parents=True, exist_ok=True)
@@ -1443,14 +1515,6 @@ def run_attempt(options, profile, app, mode):
                         result["captures"] = []
                         captures = (output / "captures", options.capture_every, result["captures"],
                                     (RPC_ADDRESS[0], rpc_port))
-                    # Collect screenshots when log lines match --capture-on during hold
-                    log_captures = None
-                    if getattr(options, "capture_on", None):
-                        result["log_captures"] = []
-                        log_captures = (output / "captures", re.compile(options.capture_on), result["log_captures"],
-                                        (RPC_ADDRESS[0], rpc_port))
-                    # Stop the hold early when a log line matches --hold-until
-                    stop = re.compile(options.hold_until) if getattr(options, "hold_until", None) else None
                     hold_run(pid, emulator_log, options.hold, native, captures, log_captures, stop, options.marker)
                     emulator_text = emulator_log.read_text(encoding="utf-8", errors="replace")
                 if asked and result["marker_seen"]:
@@ -1480,6 +1544,15 @@ def run_attempt(options, profile, app, mode):
         rejected = script_rejected(native)
         if rejected and not result["error"]:
             result["error"] = f"the game rejected the input script ({rejected})"
+        if log_captures:
+            matched = matched_lines(native.text(), options.marker, log_captures[1], stop)
+            missing = result["log_captures_missing"]
+            result["log_captures_matched"] = len(matched)
+            for line in matched[len(result["log_captures"]) + len(missing):]:
+                missing.append({"line": line, "cause": "the hold ended first; a longer --hold covers it"})
+            if missing:
+                message = missing_captures(len(matched), missing)
+                result["error"] = f"{result['error']}; {message}" if result["error"] else message
         (output / "native.log").write_bytes(bytes(native.stream))
         result["native_log_gaps"] = native.gaps
         result["top_screen"]["booted"] = next(iter(TOP_MODE_LINE.findall(native.text())), None)
@@ -1860,7 +1933,7 @@ def parse_args():
                         help="also capture both screens every this many seconds of the hold, under captures/")
     parser.add_argument("--capture-on", metavar="REGEX",
                         help="also capture both screens when a log line after the marker's matches, "
-                             "under captures/log-NN/")
+                             "under captures/log-NN/; the run fails when such a line has no capture")
     parser.add_argument("--draw-distance", metavar="SCALE",
                         help="write this draw distance scale file for this run (the game clamps 0.3 to 1.0)")
     parser.add_argument("--sd-file", dest="sd_files", metavar="NAME=HOSTFILE", action="append", default=[],
@@ -2043,6 +2116,11 @@ def main():
                 print(f"{attempt['mode']}: {attempt['fault']['resolution']}")
             elif attempt["error"]:
                 print(f"{attempt['mode']}: {attempt['error']}")
+        for attempt in attempts:
+            if "log_captures_matched" in attempt:
+                missing = ", ".join(repr(entry["line"]) for entry in attempt["log_captures_missing"])
+                print(f"{attempt['mode']}: --capture-on matched {attempt['log_captures_matched']} lines, "
+                      f"captured {len(attempt['log_captures'])}, missing {missing or 'none'}")
         return 0 if status == "pass" else 1
     finally:
         fcntl.flock(lock, fcntl.LOCK_UN)

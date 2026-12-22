@@ -690,6 +690,149 @@ sdmc_directory=/private/assets/
         game.write("[3] clean exit: HOME menu")
         self.assertEqual(emulator_run.game_left(tail), "HOME menu")
 
+    # Labeled captures: every --capture-on line has its picture or is named with a cause
+
+    TIMED_OUT = "could not capture both screens: screenshot RPC timed out"
+    LEFT_CAUSE = ("the game had already left by itself (clean exit: Script); run again or leave more time before "
+                  "the script's quit")
+    HOLD_CAUSE = "the hold ended first; a longer --hold covers it"
+
+    def snap(self, label):
+        return f"[1] test input: snap: {label} clock=12:00"
+
+    def control_marker(self, game):
+        game.write("[0] test switch: player control")
+
+    def run_labeled(self, steps, hold=3, **keywords):
+        extra = {"capture_on": r"test input: snap: \S+ ", **keywords.pop("extra", {})}
+        with mock.patch("sys.stdout", io.StringIO()):
+            result, _, _ = self.run_scripted_attempt([self.control_marker, *steps], hold=hold, limit=4000, extra=extra,
+                                                     expect_error=True, **keywords)
+        return result
+
+    def assert_missing(self, result, matched, *missing):
+        self.assertEqual(result["log_captures_matched"], matched)
+        self.assertEqual([(entry["line"], entry["cause"]) for entry in result["log_captures_missing"]], list(missing))
+        self.assertEqual(len(result["log_captures"]), matched - len(missing))
+
+    def test_snap_read_with_the_clean_exit_is_missing_and_named(self):
+        def last(game):
+            game.write(self.snap("b.0"))
+            game.write("[2] clean exit: Script")
+
+        result = self.run_labeled([lambda game: game.write(self.snap("a.0")), last], hold=60,
+                                  extra={"hold_until": "clean exit"})
+        # No request goes to a game that has left, and the first capture stays
+        self.assertEqual([call.args[0].name for call in self.capture.call_args_list], ["log-01"])
+        self.assertEqual([entry["name"] for entry in result["log_captures"]], ["log-01"])
+        self.assertEqual(result["left"], "Script")
+        self.assert_missing(result, 2, (self.snap("b.0"), self.LEFT_CAUSE))
+        options = SimpleNamespace(mode="jit", marker="test switch: player control")
+        self.assertEqual(emulator_run.summarize(options, [result]),
+                         ("fail", f"FAIL: 1 of 2 --capture-on captures missing: '{self.snap('b.0')}' ({self.LEFT_CAUSE})"))
+
+    def test_game_that_leaves_during_the_request_is_told_apart_from_an_emulator_fault(self):
+        games = []
+
+        def snap(game):
+            games.append(game)
+            game.write(self.snap("a.0"))
+
+        def leave(*arguments):
+            games[0].write("[2] clean exit: Script")
+            raise emulator_run.RunnerError(self.TIMED_OUT)
+
+        result = self.run_labeled([snap], capture_error=leave)
+        self.capture.assert_called_once()
+        self.assert_missing(result, 1, (self.snap("a.0"), self.LEFT_CAUSE))
+        self.assertNotIn("timed out", result["error"])
+
+    def test_failed_request_of_a_running_game_keeps_the_other_captures(self):
+        def take(directory, address):
+            if directory.name == "log-02":
+                raise emulator_run.RunnerError(self.TIMED_OUT)
+            (directory / "top.png").write_bytes(b"picture")
+
+        steps = [lambda game, label=label: game.write(self.snap(label)) for label in ("a.0", "b.0", "c.0")]
+        result = self.run_labeled(steps, capture_error=take)
+        cause = f"{self.TIMED_OUT}, with no clean exit logged"
+        self.assert_missing(result, 3, (self.snap("b.0"), cause))
+        self.assertEqual(result["error"], f"1 of 3 --capture-on captures missing: '{self.snap('b.0')}' ({cause})")
+        # A directory keeps the position of its line, so the missing one leaves a gap
+        self.assertEqual([entry["name"] for entry in result["log_captures"]], ["log-01", "log-03"])
+        captures = Path(result["path"]) / "captures"
+        self.assertEqual(sorted(str(path.relative_to(captures)) for path in captures.rglob("*")),
+                         ["log-01", "log-01/top.png", "log-03", "log-03/top.png"])
+        self.assertTrue(result["screenshots"])
+
+    def test_snap_in_the_last_wait_of_the_hold_is_captured(self):
+        result = self.run_labeled([lambda game: game.write(self.snap("a.0"))], hold=0.5)
+        self.assertIsNone(result["error"])
+        self.assert_missing(result, 1)
+        self.assertEqual([call.args[0].name for call in self.capture.call_args_list], ["log-01", "jit"])
+
+    def test_snap_after_the_last_read_of_the_hold_is_missing(self):
+        games = []
+
+        def snap(game):
+            games.append(game)
+            game.write(self.snap("a.0"))
+
+        def final(directory, address):
+            if directory.name == "jit":
+                games[0].write(self.snap("b.0"))
+
+        result = self.run_labeled([snap], hold=1, capture_error=final)
+        self.assert_missing(result, 2, (self.snap("b.0"), self.HOLD_CAUSE))
+        self.assertEqual(result["error"],
+                         f"1 of 2 --capture-on captures missing: '{self.snap('b.0')}' ({self.HOLD_CAUSE})")
+
+    def test_failure_past_the_deadline_sends_no_further_request(self):
+        def both(game):
+            game.write(self.snap("a.0"))
+            game.write(self.snap("b.0"))
+
+        def fail(directory, address):
+            if directory.name != "jit":
+                raise emulator_run.RunnerError(self.TIMED_OUT)
+
+        result = self.run_labeled([both], hold=0.5, capture_error=fail)
+        self.assertEqual([call.args[0].name for call in self.capture.call_args_list], ["log-01", "jit"])
+        self.assert_missing(result, 2, (self.snap("a.0"), f"{self.TIMED_OUT}, with no clean exit logged"),
+                            (self.snap("b.0"), self.HOLD_CAUSE))
+
+    def test_lines_after_the_one_that_ends_the_hold_are_not_asked_for(self):
+        def both(game):
+            game.write(self.snap("a.0"))
+            game.write(self.snap("b.0"))
+
+        result = self.run_labeled([both], hold=60, extra={"hold_until": r"snap: a\.0 "})
+        self.assertIsNone(result["error"])
+        self.assert_missing(result, 1)
+
+    def test_missing_lines_of_one_cause_are_named_together(self):
+        missing = [{"line": line, "cause": cause} for line, cause in (("a", "one"), ("b", "two"), ("c", "one"))]
+        self.assertEqual(emulator_run.missing_captures(4, missing),
+                         "3 of 4 --capture-on captures missing: 'a', 'c' (one); 'b' (two)")
+
+    def test_run_ends_with_a_summary_of_its_labeled_captures(self):
+        self.lock_directory()
+        attempt = {"mode": "jit", "path": "jit", "marker_seen": True, "screenshots": True, "fault": None, "error": None,
+                   "log_captures": [{"name": "log-01", "seconds": 1.0, "line": "a"}], "log_captures_matched": 1,
+                   "log_captures_missing": []}
+        code, _, _, _, _ = self.run_main(attempt=attempt)
+        self.assertEqual((code, self.printed[-1]), (0, "jit: --capture-on matched 1 lines, captured 1, missing none"))
+        attempt.update(error="missing", log_captures_matched=3,
+                       log_captures_missing=[{"line": "b", "cause": "one"}, {"line": "c", "cause": "two"}])
+        code, _, _, _, output = self.run_main(attempt=attempt)
+        self.assertEqual((code, self.printed[-1]),
+                         (1, "jit: --capture-on matched 3 lines, captured 1, missing 'b', 'c'"))
+        summary = emulator_run.json.loads((output / "summary.json").read_text(encoding="utf-8"))
+        self.assertEqual(summary["attempts"][0]["log_captures_missing"], attempt["log_captures_missing"])
+        # A run without --capture-on prints no such line
+        self.run_main()
+        self.assertFalse([line for line in self.printed if "--capture-on" in line])
+
     def run_scripted_attempt(self, steps, hold, limit=160, extra=None, stale=None, capture_error=None,
                              expect_error=False, launch_error=None, homes=None, configure=None):
         # launch_error: raised by the launch, as when no new instance is detected
@@ -2280,8 +2423,9 @@ int main(void) {
                 mock.patch.object(emulator_run, "build_rpc_shim", lambda: Path("/shim.dylib")), \
                 mock.patch.object(emulator_run, "rpc_port_free", lambda port: True), \
                 mock.patch.object(emulator_run, "run_attempt", fake_attempt), \
-                mock.patch("sys.stdout", io.StringIO()), mock.patch("sys.stderr", io.StringIO()) as stderr:
+                mock.patch("sys.stdout", io.StringIO()) as stdout, mock.patch("sys.stderr", io.StringIO()) as stderr:
             code = emulator_run.main()
+        self.printed = stdout.getvalue().splitlines()
         return code, calls, prepare, stderr.getvalue(), output
 
     def test_run_takes_the_first_free_slot_and_uses_its_profile(self):
