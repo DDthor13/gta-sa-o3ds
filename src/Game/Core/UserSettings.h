@@ -203,6 +203,10 @@ void UserSettingsRemove(const char *section, const char *key);
 void UserSettingsMarkChanged();
 // writes the document if anything changed since it was read or written; false if it couldn't be written
 bool UserSettingsSave();
+#ifdef PLATFORM_3DS
+// osw_3ds.cpp's: true while the menu is open, when a change waits in memory for the next save
+bool UserSettingsHeld();
+#endif
 // whether every key in UserSettingsKeys of the menu's and the controls' sections is in the file
 bool UserSettingsHasMenuAndControls();
 

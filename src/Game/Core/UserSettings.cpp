@@ -1302,6 +1302,14 @@ namespace {
 bool loaded;
 bool changed;
 bool saidUnwritable;
+#ifdef PLATFORM_3DS
+// the document as the card has it, empty while that is not known
+std::string &SavedText()
+{
+    static std::string text;
+    return text;
+}
+#endif
 // as functions' statics, so that a use from another unit's static initialisation finds them made
 std::string &FolderForTests()
 {
@@ -1371,6 +1379,9 @@ void Load()
             return;
         }
         TheDocument().Parse(text);
+#ifdef PLATFORM_3DS
+        SavedText() = TheDocument().Write();
+#endif
         const std::vector<int> &unread = TheDocument().UnreadLines();
         for (size_t i = 0; i < unread.size(); i++)
             fprintf(stderr, "sa.ini: line %d isn't a setting (key=value), a section or a comment; it's kept as it is\n",
@@ -1419,6 +1430,9 @@ void UserSettingsSetFolder(const char *folder)
     loaded = false;
     changed = false;
     TheDocument() = CIniDocument();
+#ifdef PLATFORM_3DS
+    SavedText().clear();
+#endif
 }
 
 CIniDocument &UserSettings()
@@ -1469,6 +1483,14 @@ bool UserSettingsSave()
     std::string temporary = path + ".new";
 #endif
     std::string text = TheDocument().Write();
+#ifdef PLATFORM_3DS
+    // SaveSettings marks a change even when every value is the same, so the text decides
+    if (text == SavedText())
+    {
+        changed = false;
+        return true;
+    }
+#endif
     FILE *file = fopen(temporary.c_str(), "wb");
     bool written = file && fwrite(text.data(), 1, text.size(), file) == text.size() && fflush(file) == 0;
     if (file)
@@ -1494,6 +1516,9 @@ bool UserSettingsSave()
         saidUnwritable = true;
         return false;
     }
+#ifdef PLATFORM_3DS
+    SavedText().swap(text);
+#endif
     changed = false;
     return true;
 }
@@ -1593,5 +1618,9 @@ void UserSettingsSetNamed(const char *name, const char *value)
     UserSettingsNamedKey(name, &section, &key, &inverted);
     // AllowTearing's "1" is VerticalSync 0, anything else 1
     UserSettingsSet(section, key, inverted ? std::string(strcmp(value, "1") == 0 ? "0" : "1") : std::string(value));
+#ifdef PLATFORM_3DS
+    if (UserSettingsHeld())
+        return;
+#endif
     UserSettingsSave();
 }

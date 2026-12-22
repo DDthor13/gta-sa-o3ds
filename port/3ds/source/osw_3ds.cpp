@@ -537,6 +537,16 @@ bool ReadRegistryNumber(const char *name, int32 *value)
     return true;
 }
 
+bool UserSettingsHeld()
+{
+    return FrontEndMenuManager.m_field5c != 0;
+}
+
+void PortSettingsSuspend()
+{
+    UserSettingsSave();
+}
+
 LONG WriteRegistryString(const char *name, const char *value)
 {
     PortSettingsSetString("GTA:San Andreas", name, value);
@@ -1288,6 +1298,8 @@ int main(int argc, char **argv)
     }
 
     PortFrontendStoreGyroBias();
+    // Write what the menu still held when the game was left from inside it.
+    UserSettingsSave();
     // Disable gyroscope sensor and stop any running updater worker before tearing down.
     PortGyroShutdown();
     PortUpdateShutdown();

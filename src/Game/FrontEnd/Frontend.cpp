@@ -42,6 +42,7 @@ int32 AntiAliasingInUse();  // Frontend_PC.cpp's: the Antialiasing row's value i
 #include "../RwStuff/setup.h"
 #ifdef PLATFORM_3DS
 #include "../Animation/CutsceneMgr.h"
+#include "../Core/UserSettings.h"
 #include "bottom_brightness_3ds.h"
 #include "bottom_ui_3ds.h"
 #include "cutscene_pause_3ds.h"
@@ -3091,6 +3092,10 @@ void CMenuManager::CheckSliderMovement(int8 LeftRight)
 
 void CMenuManager::SwitchToNewScreen(int8 newCurrentScreen)
 {
+#ifdef PLATFORM_3DS
+    // The settings changed on a page are written once, when the page is left.
+    UserSettingsSave();
+#endif
     PreviousScreen = CurrentScreen;
     DisplayWarningScreenForUnboundControls = REDEFINE_ERROR_UNBOUND_OK;
     ResetHelperText();

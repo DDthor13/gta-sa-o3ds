@@ -116,6 +116,7 @@ void PortCdStreamResume() { Record("cdstream:resume"); }
 void PortGeoCacheSuspend() { Record("geocache:suspend"); }
 void PortGeoCacheResume() { Record("geocache:resume"); }
 void PortPlayerCacheSuspend() { Record("playercache:suspend"); }
+void PortSettingsSuspend() { Record("settings:suspend"); }
 void PortUpdateSuspend() { Record("updater:suspend"); }
 void PortDiagSuspend() { Record("diag:suspend"); }
 void PortDiagResume() { Record("diag:resume"); }
@@ -154,7 +155,7 @@ void TestSuspendAndResumeOrder()
     CHECK(PortSuspendActive());
     CHECK(lastRenderHomeSuspend);
     CHECK(gyroSuspendCalls == 1);
-    CHECK(callCount == 12);
+    CHECK(callCount == 13);
     CHECK(strcmp(callLog[0], "render:suspend:home") == 0);
     CHECK(strcmp(callLog[1], "skin:suspend") == 0);
     CHECK(strcmp(callLog[2], "stream:suspend") == 0);
@@ -163,15 +164,16 @@ void TestSuspendAndResumeOrder()
     CHECK(strcmp(callLog[5], "cdstream:suspend") == 0);
     CHECK(strcmp(callLog[6], "geocache:suspend") == 0);
     CHECK(strcmp(callLog[7], "playercache:suspend") == 0);
-    CHECK(strcmp(callLog[8], "updater:suspend") == 0);
-    CHECK(strcmp(callLog[9], "gamma:suspend") == 0);
-    CHECK(strcmp(callLog[10], "gyro:suspend") == 0);
-    CHECK(strcmp(callLog[11], "diag:suspend") == 0);
+    CHECK(strcmp(callLog[8], "settings:suspend") == 0);
+    CHECK(strcmp(callLog[9], "updater:suspend") == 0);
+    CHECK(strcmp(callLog[10], "gamma:suspend") == 0);
+    CHECK(strcmp(callLog[11], "gyro:suspend") == 0);
+    CHECK(strcmp(callLog[12], "diag:suspend") == 0);
 
     // Duplicate sleep or suspend hooks while already suspended are idempotent.
     TriggerHook(APTHOOK_ONSLEEP);
     TriggerHook(APTHOOK_ONSUSPEND);
-    CHECK(callCount == 12);
+    CHECK(callCount == 13);
     CHECK(gyroSuspendCalls == 1);
     CHECK(PortSuspendActive());
     CHECK(lastRenderHomeSuspend);
@@ -179,7 +181,7 @@ void TestSuspendAndResumeOrder()
     // Restore and wakeup hooks defer worker wakeup until the main frame returns.
     TriggerHook(APTHOOK_ONWAKEUP);
     TriggerHook(APTHOOK_ONRESTORE);
-    CHECK(callCount == 12);
+    CHECK(callCount == 13);
     CHECK(PortSuspendActive());
     CHECK(renderResumeCalls == 0);
     CHECK(gammaResumeCalls == 0);
@@ -222,7 +224,7 @@ void TestSleepAndWakeCycle()
     CHECK(PortSuspendActive());
     CHECK(!lastRenderHomeSuspend);
     CHECK(gyroSuspendCalls == 1);
-    CHECK(callCount == 12);
+    CHECK(callCount == 13);
     CHECK(strcmp(callLog[0], "render:suspend:sleep") == 0);
     CHECK(strcmp(callLog[1], "skin:suspend") == 0);
     CHECK(strcmp(callLog[2], "stream:suspend") == 0);
@@ -231,14 +233,15 @@ void TestSleepAndWakeCycle()
     CHECK(strcmp(callLog[5], "cdstream:suspend") == 0);
     CHECK(strcmp(callLog[6], "geocache:suspend") == 0);
     CHECK(strcmp(callLog[7], "playercache:suspend") == 0);
-    CHECK(strcmp(callLog[8], "updater:suspend") == 0);
-    CHECK(strcmp(callLog[9], "gamma:suspend") == 0);
-    CHECK(strcmp(callLog[10], "gyro:suspend") == 0);
-    CHECK(strcmp(callLog[11], "diag:suspend") == 0);
+    CHECK(strcmp(callLog[8], "settings:suspend") == 0);
+    CHECK(strcmp(callLog[9], "updater:suspend") == 0);
+    CHECK(strcmp(callLog[10], "gamma:suspend") == 0);
+    CHECK(strcmp(callLog[11], "gyro:suspend") == 0);
+    CHECK(strcmp(callLog[12], "diag:suspend") == 0);
 
     TriggerHook(APTHOOK_ONWAKEUP);
     CHECK(PortSuspendActive());
-    CHECK(callCount == 12);
+    CHECK(callCount == 13);
     CHECK(renderResumeCalls == 0);
     CHECK(gammaResumeCalls == 0);
     CHECK(gyroResumeCalls == 0);
@@ -268,7 +271,7 @@ void TestExitWhileSuspended()
     PortSuspendInit();
     TriggerHook(APTHOOK_ONSUSPEND);
     CHECK(PortSuspendActive());
-    CHECK(callCount == 12);
+    CHECK(callCount == 13);
     CHECK(gyroSuspendCalls == 1);
 
     // Exit hook unparks workers for clean shutdown without reloading render or gamma.
@@ -380,14 +383,14 @@ void TestPrepareHomeBeforeAptHook()
     CHECK(PortSuspendActive());
     CHECK(lastRenderHomeSuspend);
     CHECK(gyroSuspendCalls == 1);
-    CHECK(callCount == 12);
+    CHECK(callCount == 13);
     CHECK(strcmp(callLog[0], "render:suspend:home") == 0);
-    CHECK(strcmp(callLog[9], "gamma:suspend") == 0);
-    CHECK(strcmp(callLog[10], "gyro:suspend") == 0);
-    CHECK(strcmp(callLog[11], "diag:suspend") == 0);
+    CHECK(strcmp(callLog[10], "gamma:suspend") == 0);
+    CHECK(strcmp(callLog[11], "gyro:suspend") == 0);
+    CHECK(strcmp(callLog[12], "diag:suspend") == 0);
 
     TriggerHook(APTHOOK_ONSUSPEND);
-    CHECK(callCount == 12);
+    CHECK(callCount == 13);
     CHECK(gyroSuspendCalls == 1);
 
     TriggerHook(APTHOOK_ONRESTORE);
@@ -416,12 +419,12 @@ void TestSleepUpgradeToHome()
     CHECK(PortSuspendActive());
     CHECK(!lastRenderHomeSuspend);
     CHECK(gyroSuspendCalls == 1);
-    CHECK(callCount == 12);
+    CHECK(callCount == 13);
     CHECK(strcmp(callLog[0], "render:suspend:sleep") == 0);
 
     // Duplicate sleep hooks stay idempotent without calling render suspend again.
     TriggerHook(APTHOOK_ONSLEEP);
-    CHECK(callCount == 12);
+    CHECK(callCount == 13);
 
     // Jumping to HOME after sleep wakeup before a resume frame upgrades only render teardown.
     TriggerHook(APTHOOK_ONWAKEUP);
@@ -429,12 +432,12 @@ void TestSleepUpgradeToHome()
     CHECK(PortSuspendActive());
     CHECK(lastRenderHomeSuspend);
     CHECK(gyroSuspendCalls == 1);
-    CHECK(callCount == 13);
-    CHECK(strcmp(callLog[12], "render:suspend:home") == 0);
+    CHECK(callCount == 14);
+    CHECK(strcmp(callLog[13], "render:suspend:home") == 0);
 
     // Later ONSUSPEND hook after upgrade stays idempotent.
     TriggerHook(APTHOOK_ONSUSPEND);
-    CHECK(callCount == 13);
+    CHECK(callCount == 14);
     CHECK(gyroSuspendCalls == 1);
 
     TriggerHook(APTHOOK_ONRESTORE);
@@ -447,12 +450,12 @@ void TestSleepUpgradeToHome()
     // Verify homeSuspended resets on resume so a later sleep-to-HOME cycle upgrades again.
     ResetLog();
     TriggerHook(APTHOOK_ONSLEEP);
-    CHECK(callCount == 12);
+    CHECK(callCount == 13);
     CHECK(!lastRenderHomeSuspend);
     TriggerHook(APTHOOK_ONSUSPEND);
-    CHECK(callCount == 13);
+    CHECK(callCount == 14);
     CHECK(lastRenderHomeSuspend);
-    CHECK(strcmp(callLog[12], "render:suspend:home") == 0);
+    CHECK(strcmp(callLog[13], "render:suspend:home") == 0);
 
     PortSuspendShutdown();
     CHECK(hookCount == 0);
