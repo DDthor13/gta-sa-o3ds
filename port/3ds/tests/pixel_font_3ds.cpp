@@ -198,6 +198,64 @@ static void CheckRuntimeBakeAndAtlasPacking()
     free(srcAlpha);
 }
 
+// Verify a glyph whose game width is narrower than its strokes still gets a free column.
+static void CheckFreeColumnAfterStrokes()
+{
+    const int srcW = 512;
+    const int srcH = 512;
+    uint8_t *srcAlpha = (uint8_t *)malloc((size_t)srcW * (size_t)srcH);
+    uint8_t *atlas = (uint8_t *)malloc((size_t)PORT_PIXEL_FONT_ATLAS_WIDTH * (size_t)PORT_PIXEL_FONT_ATLAS_HEIGHT);
+    uint8_t propWidths[PORT_PIXEL_FONT_GLYPH_COUNT];
+    PortPixelFontTier tiers[PORT_PIXEL_FONT_TIER_COUNT];
+    CHECK(srcAlpha != NULL && atlas != NULL);
+
+    BuildSyntheticFont1(srcAlpha, srcW, srcH, propWidths);
+    // The synthetic ink ends at column 21, so widths from 8 to 40 cover tight and loose glyphs.
+    for (int slot = 1; slot < PORT_PIXEL_FONT_GLYPH_COUNT; slot++)
+        if (slot != 63)
+            propWidths[slot] = (uint8_t)(8 + (slot % 9) * 4);
+    CHECK(PortPixelFontBakeFromFont1(srcAlpha, srcW, srcH, propWidths, PORT_PIXEL_FONT_GLYPH_COUNT, 24u, atlas,
+                                     (size_t)PORT_PIXEL_FONT_ATLAS_WIDTH * (size_t)PORT_PIXEL_FONT_ATLAS_HEIGHT,
+                                     tiers));
+
+    int widened = 0;
+    int kept = 0;
+    for (int t = 0; t < PORT_PIXEL_FONT_TIER_COUNT; t++) {
+        const PortPixelFontTier &tier = tiers[t];
+        const int hScale = (int)tier.horizScale;
+        const float scaleX = tier.baseScaleX * (float)hScale;
+        for (int slot = 1; slot < PORT_PIXEL_FONT_GLYPH_COUNT; slot++) {
+            if (slot == 63)
+                continue;
+            const PortPixelFontGlyph &g = tier.glyphs[slot];
+            CHECK(g.width > 0);
+            // A stroke is a pixel at half opacity or more; softer pixels are edges.
+            int lastStroke = -1;
+            for (int y = 0; y < (int)g.height; y++) {
+                const uint8_t *row = atlas + (size_t)((int)g.atlasY + y) * (size_t)PORT_PIXEL_FONT_ATLAS_WIDTH;
+                for (int x = 0; x < (int)g.width; x++)
+                    if (row[(int)g.atlasX + x] >= 128u && x > lastStroke)
+                        lastStroke = x;
+            }
+            const int strokeEnd = (int)g.offsetX + (lastStroke >= 0 ? lastStroke + 1 : (int)g.width);
+            const int scaled = (int)floorf((float)propWidths[slot] * scaleX + 0.5f);
+            CHECK((int)g.advance >= strokeEnd + hScale);
+            if (scaled >= strokeEnd + hScale) {
+                // A width that already clears the strokes is kept as the game gives it.
+                CHECK((int)g.advance == scaled);
+                kept++;
+            } else {
+                CHECK((int)g.advance == strokeEnd + hScale);
+                widened++;
+            }
+        }
+    }
+    CHECK(widened > 0 && kept > 0);
+
+    free(atlas);
+    free(srcAlpha);
+}
+
 static void CheckExactPixelQuadsAcrossModes()
 {
     PortPixelFontQuadCoords q;
@@ -363,6 +421,7 @@ int main()
 {
     CheckTierSelection();
     CheckRuntimeBakeAndAtlasPacking();
+    CheckFreeColumnAfterStrokes();
     CheckExactPixelQuadsAcrossModes();
     CheckEuropeanScalingAndFallback();
     if (failures)
