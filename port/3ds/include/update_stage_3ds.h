@@ -142,6 +142,38 @@ enum PortUpdateStage {
     PORT_UPDATE_SHADOW_RESAMPLE,
     PORT_UPDATE_SHADOW_BLUR,
     PORT_UPDATE_SHADOW_GRADIENT,
+    // Parts of the time outside every stage above; other keeps the rest.
+    // Main loop messages and pad state
+    PORT_UPDATE_OTHER_INPUT,
+    // Test harness: script commands, scripted traffic and camera
+    PORT_UPDATE_OTHER_HARNESS,
+    // Checks only the counters need: thrown peds, render-list checksum
+    PORT_UPDATE_OTHER_CHECKS,
+    PORT_UPDATE_OTHER_RADAR,
+    // Cutscene manager and menu
+    PORT_UPDATE_OTHER_MENU,
+    // Sprites, cheats, clock, weather
+    PORT_UPDATE_OTHER_WEATHER,
+    // Wanted level, set pieces, spreading fire
+    PORT_UPDATE_OTHER_WANTED,
+    // Projectiles and explosions
+    PORT_UPDATE_OTHER_WEAPONS,
+    // Cranes, moving things, water cannons, on-screen counters
+    PORT_UPDATE_OTHER_THINGS,
+    // Post effects, time cycle, population cycle
+    PORT_UPDATE_OTHER_TIMECYCLE,
+    PORT_UPDATE_OTHER_INTEREST,
+    // Cull zones, game logic, gang wars, conversations, bridge, sun
+    PORT_UPDATE_OTHER_LOGIC,
+    PORT_UPDATE_OTHER_ROADBLOCKS,
+    // Scene lights by the time of day
+    PORT_UPDATE_OTHER_LIGHTS,
+    PORT_UPDATE_OTHER_PED_ROOTS,
+    PORT_UPDATE_OTHER_GARAGES,
+    // Mirrors, camera size and clear
+    PORT_UPDATE_OTHER_BEGIN,
+    // Camera begin up to the frame begin: matrices of the changed frames
+    PORT_UPDATE_OTHER_FRAME_SYNC,
 #ifdef GTASA_3DS_COLL_PARTS
     // Collision caller stages, timed for one outermost call in PORT_COLL_SAMPLE_EVERY.
     // ProcessCollision by entity type
@@ -252,7 +284,9 @@ enum PortCollTally {
 #define PORT_UPDATE_EXTRA_FIRST PORT_UPDATE_SOUND_POSITION
 #define PORT_UPDATE_SOUND_END (PORT_UPDATE_SOUND_HW_RESCALE + 1)
 #define PORT_UPDATE_SHADOW_FIRST PORT_UPDATE_SHADOW_SYNC
-#define PORT_UPDATE_EXTRA_END (PORT_UPDATE_SHADOW_GRADIENT + 1)
+#define PORT_UPDATE_SHADOW_END (PORT_UPDATE_SHADOW_GRADIENT + 1)
+#define PORT_UPDATE_OTHER_FIRST PORT_UPDATE_OTHER_INPUT
+#define PORT_UPDATE_EXTRA_END (PORT_UPDATE_OTHER_FRAME_SYNC + 1)
 
 // A/B builds alternate between new collision optimizations and baseline code on odd frames.
 #ifdef GTASA_3DS_COLL_AB

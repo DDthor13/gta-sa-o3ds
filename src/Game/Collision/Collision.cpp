@@ -30,6 +30,7 @@
 #include "../ModelInfo/ModelInfo.h"
 #include "../ModelInfo/BaseModelInfo.h"
 #ifdef PLATFORM_3DS
+#include "coll_split_3ds.h"
 #include "update_stage_3ds.h"
 #else
 #define PORT_COLL_QUERY()
@@ -40,6 +41,9 @@
 #define PORT_COLL_TESTS(test, count)
 #define PORT_COLL_TALLY(tally)
 #define PORT_COLL_TALLY_ADD(tally, count)
+#define PORT_COLL_SPLIT_NEAR()
+#define PORT_COLL_SPLIT_SCAN(count)
+#define PORT_COLL_SPLIT_PRIMS(triangles)
 #endif
 
 // libGTASA's DWARF has this class (Collision.cpp:51, size 0x32c) and an unused file static of it (Collision.cpp:85,
@@ -3376,6 +3380,7 @@ int32 CCollision::ProcessColModels(const CMatrix &matA, CColModel &colModelA, co
     }
     PORT_COLL_TALLY(PORT_COLL_TALLY_MODELS_NEAR);
     PORT_COLL_BEGIN(select, PORT_UPDATE_COLL_SELECT);
+    PORT_COLL_SPLIT_NEAR();
 
     int32 nNoOfSphereIndicesA = 0;
     int32 nNoOfSphereIndicesB = 0;
@@ -3563,6 +3568,7 @@ int32 CCollision::ProcessColModels(const CMatrix &matA, CColModel &colModelA, co
 #endif
                     {
                         PORT_COLL_TESTS(PORT_COLL_TEST_SELECT, section.endIndex - section.startIndex + 1);
+                        PORT_COLL_SPLIT_SCAN(section.endIndex - section.startIndex + 1);
                         for (j = section.startIndex; j <= section.endIndex; j++)
                         {
 #if defined(PLATFORM_3DS) && !defined(GTASA_3DS_COLL_CHECK)
@@ -3588,6 +3594,7 @@ int32 CCollision::ProcessColModels(const CMatrix &matA, CColModel &colModelA, co
             else
             {
                 PORT_COLL_TESTS(PORT_COLL_TEST_SELECT, pColDataB->m_nNoOfTriangles);
+                PORT_COLL_SPLIT_SCAN(pColDataB->m_nNoOfTriangles);
                 for (i = 0; i < pColDataB->m_nNoOfTriangles; i++)
                 {
 #if defined(PLATFORM_3DS) && !defined(GTASA_3DS_COLL_CHECK)
@@ -3615,6 +3622,7 @@ int32 CCollision::ProcessColModels(const CMatrix &matA, CColModel &colModelA, co
         PORT_COLL_END(cull);
     }
     PORT_COLL_END(select);
+    PORT_COLL_SPLIT_PRIMS(nNoOfTriangleIndicesB);
     if (nNoOfSphereIndicesB == 0 && nNoOfBoxIndicesB == 0 && nNoOfTriangleIndicesB == 0)
         return 0;
 

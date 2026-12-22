@@ -47,6 +47,7 @@
 #include "test_harness_3ds.h"
 #include "texcache_3ds.h"
 #include "texcache_generate_3ds.h"
+#include "update_stage_3ds.h"
 #include "Audio/AECutsceneTrackManager.h"
 #include "Audio/AudioEngine.h"
 #include "Animation/AnimBlendAssociation.h"
@@ -1110,7 +1111,7 @@ int main(int argc, char **argv)
         while (!RsGlobal.quit && !FrontEndMenuManager.m_WantsToRestartGame) {
             unsigned long long frameStartNs = PortNanoseconds();
             PortCountersFrameStart();
-            MessageLoop();
+            PORT_UPDATE(PORT_UPDATE_OTHER_INPUT, MessageLoop());
             if (RsGlobal.quit)
                 break;
             // Reap finished updater worker threads and release APT sleep locks.
@@ -1241,7 +1242,7 @@ int main(int argc, char **argv)
                 PortTestHarnessOnPlayingStart();
                 break;
             case GS_PLAYING_GAME:
-                PortTestHarnessTickPlaying();
+                PORT_UPDATE(PORT_UPDATE_OTHER_HARNESS, PortTestHarnessTickPlaying());
                 StartupControlUpdate();
                 RsEventHandler(rsIDLE, (void *)TRUE);
                 // Flush pending diagnostic log lines to the background worker every frame.

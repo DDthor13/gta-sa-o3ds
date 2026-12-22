@@ -64,6 +64,7 @@
 #include "../Weapons/Weapon.h"
 #include "../Control/replay.h"
 #ifdef PLATFORM_3DS
+#include "coll_split_3ds.h"
 #include "update_stage_3ds.h"
 // Needed for RpClump hierarchy helpers used by PortSyncPedRoots.
 #include "../RwStuff/handy.h"
@@ -2196,6 +2197,7 @@ void CWorld::Process()
         // Collision: a pass with torque, up to four more without for what isn't in a safe position yet, and a last
         // one that marks those as stuck
 #ifdef PLATFORM_3DS
+        PORT_COLL_SPLIT_PASS(PORT_COLL_PASS_FIRST);
         // Track whether any entity remains unsafe or the moving list changes so empty passes skip.
         bNoMoreCollisionTorque = false;
         bool bHasUnsafe = false;
@@ -2222,6 +2224,7 @@ void CWorld::Process()
         if (gPortCollisionUnsafeEpoch != uEpoch || ms_listMovingEntityPtrs.GetHeadPtr() != pHead)
             bHasUnsafe = true;
 
+        PORT_COLL_SPLIT_PASS(PORT_COLL_PASS_REPEAT);
         bNoMoreCollisionTorque = true;
 
         for (int32 i = 0; i < WORLD_NUM_COLLISION_PASSES && bHasUnsafe; i++)
@@ -2251,6 +2254,7 @@ void CWorld::Process()
                 bHasUnsafe = true;
         }
 
+        PORT_COLL_SPLIT_PASS(PORT_COLL_PASS_STUCK);
         if (bHasUnsafe)
         {
             bHasUnsafe = false;
@@ -2283,6 +2287,7 @@ void CWorld::Process()
         }
 
         PORT_UPDATE_BEGIN(shift, PORT_UPDATE_SHIFT);
+        PORT_COLL_SPLIT_PASS(PORT_COLL_PASS_SHIFT);
         bSecondShift = false;
 
         if (bHasUnsafe)
@@ -2348,6 +2353,7 @@ void CWorld::Process()
                 }
             }
         }
+        PORT_COLL_SPLIT_PASS(PORT_COLL_PASSES);
         PORT_UPDATE_END(shift);
 #else
         bNoMoreCollisionTorque = false;

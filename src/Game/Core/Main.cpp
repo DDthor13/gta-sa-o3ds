@@ -36,6 +36,8 @@
 #include "../Collision/ColAccel.h"
 #else
 #define PORT_UPDATE(stage, statement) statement
+#define PORT_UPDATE_BEGIN(name, stage)
+#define PORT_UPDATE_END(name)
 #define PORT_UPDATE_PART(stage, statement) statement
 #define PORT_RENDER(stage, statement) statement
 #define PORT_FX_CLASS(cls, statement) statement
@@ -268,8 +270,10 @@ bool DoRWStuffStartOfFrame_Horizon(Int16 TopRed, Int16 TopGreen, Int16 TopBlue, 
     // gColourTop), so PC's source didn't have it
     RwCameraClear(Scene.camera, (RwRGBA *)&gColourTop, rwCAMERACLEARZ | rwCAMERACLEARSTENCIL);
 
+    PORT_UPDATE_BEGIN(sync, PORT_UPDATE_OTHER_FRAME_SYNC);
     if (!RsCameraBeginUpdate(Scene.camera))
         return false;
+    PORT_UPDATE_END(sync);
 
     DefinedState();
     TheCamera.UpdateViewMatrix();
@@ -1102,7 +1106,7 @@ void Idle(void *param)
 #endif
         PORT_UPDATE(PORT_UPDATE_AUDIO, AudioEngine.Service());
 
-    SetLightsWithTimeOfDayColour(Scene.world);
+    PORT_UPDATE(PORT_UPDATE_OTHER_LIGHTS, SetLightsWithTimeOfDayColour(Scene.world));
 
     if (param == NULL)
         return;
@@ -1117,20 +1121,21 @@ void Idle(void *param)
         PORT_UPDATE(PORT_UPDATE_VISIBLE, CRenderer::ConstructRenderList());
 #ifdef PLATFORM_3DS
         // Checksum the completed render list outside the visibility timer scope.
-        CRenderer::PortSumRenderList();
+        PORT_UPDATE(PORT_UPDATE_OTHER_CHECKS, CRenderer::PortSumRenderList());
 #endif
 
         PORT_UPDATE(PORT_UPDATE_PRERENDER, CRenderer::PreRender());
         PORT_UPDATE(PORT_UPDATE_PRERENDER, CWorld::ProcessPedsAfterPreRender());
 #ifdef PLATFORM_3DS
         // Sync ped root frames after PreRender finishes all pedestrian bone updates.
-        PORT_UPDATE_PART(PORT_UPDATE_SHADOW_SYNC, CWorld::PortSyncPedRoots());
+        PORT_UPDATE(PORT_UPDATE_OTHER_PED_ROOTS, PORT_UPDATE_PART(PORT_UPDATE_SHADOW_SYNC, CWorld::PortSyncPedRoots()));
 #endif
 
         PORT_RENDER_BASE(PORT_RENDER_RT_SHADOWS);
         PORT_UPDATE(PORT_UPDATE_SHADOWS, PORT_UPDATE_PART(PORT_UPDATE_SHADOW_REAL, g_realTimeShadowMan.Update()));
         PORT_RENDER_BASE(PORT_RENDER_SETUP);
 
+        PORT_UPDATE_BEGIN(begin, PORT_UPDATE_OTHER_BEGIN);
         CMirrors::BeforeMainRender();
 
         if (CWeather::LightningFlash)
@@ -1149,6 +1154,8 @@ void Idle(void *param)
                     CTimeCycle::m_CurrentColours.m_nSkyBottomGreen, CTimeCycle::m_CurrentColours.m_nSkyBottomBlue, 255))
                 return;
         }
+
+        PORT_UPDATE_END(begin);
 
         DefinedState();
 

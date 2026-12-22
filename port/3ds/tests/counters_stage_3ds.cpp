@@ -21,6 +21,7 @@ int failures;
 // System tick, set by the test
 u64 tick;
 char updateReport[512];
+char otherReport[512];
 long long figureValue[PORT_FIGURES];
 long long figureCapacity[PORT_FIGURES];
 char countsReport[512];
@@ -66,7 +67,9 @@ void Frame(u64 base, bool begin)
 {
     tick = base;
     PortCountersFrameStart();
+    int zones = PortUpdateEnter(PORT_UPDATE_ZONES);
     tick = base + 1 * MS;
+    PortUpdateLeave(zones);
     int stream = PortUpdateEnter(PORT_UPDATE_STREAM);
     tick = base + 3 * MS;
     int script = PortUpdateEnter(PORT_UPDATE_SCRIPT);
@@ -383,6 +386,8 @@ void PortDiagReport(const char *event, const char *detail)
         updateReports++;
     } else if (strcmp(event, "counters update counts") == 0)
         snprintf(countsReport, sizeof(countsReport), "%s", detail);
+    else if (strcmp(event, "counters other") == 0)
+        snprintf(otherReport, sizeof(otherReport), "%s", detail);
     // Capture snapped update counts report line for assertions
     else if (strcmp(event, "counters update counts snap") == 0)
         snprintf(countsSnapReport, sizeof(countsSnapReport), "%s", detail);
@@ -451,6 +456,8 @@ int main()
     CHECK(Has("n=10 update=7000 sum=5000 other=2000 "));
     CHECK(Has(" stream=4000 script=1000 "));
     CHECK(Has(" ctlPed=0 "));
+    // Parts of the other time stay in it, and have a line of their own
+    CHECK(strstr(otherReport, "n=10 rest=1000 zones=1000 replay=0 ") == otherReport);
     CHECK(Has(" audio=0 "));
     // Group figures: us per frame against the update
     CHECK(figureValue[PORT_FIGURE_UPDATE_STREAM] == 4000 && figureCapacity[PORT_FIGURE_UPDATE_STREAM] == 7000);

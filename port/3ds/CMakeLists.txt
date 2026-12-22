@@ -318,7 +318,7 @@ target_include_directories(gtasa_texcache PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/te
 
 set(PLATFORM_OPTIONAL_SOURCES)
 if(GTASA_3DS_COUNTERS)
-  list(APPEND PLATFORM_OPTIONAL_SOURCES source/counters_3ds.cpp)
+  list(APPEND PLATFORM_OPTIONAL_SOURCES source/counters_3ds.cpp source/coll_split_3ds.cpp)
 endif()
 if(GTASA_3DS_TEST_HARNESS)
   list(APPEND PLATFORM_OPTIONAL_SOURCES source/etc1_bench_3ds.cpp source/shot_writer_3ds.cpp
