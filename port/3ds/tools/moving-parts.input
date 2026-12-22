@@ -1,0 +1,108 @@
+# Collision run of the vehicles with moving parts: forklift, dozer, packer and
+# Andromada, each with its part worked while it pushes against map and traffic.
+# Use: emulator-run.py --until-control --hold 420 --hold-until 'clean exit'
+#      --capture-on 'test input: snap: \S+ ' --input-script FILE
+# Expected duration: about three and a half minutes from control to the exit.
+# The right stick moves the part, and a full travel takes about eight seconds.
+# Each ground vehicle is photographed with its part at both ends of the travel.
+# It then drives forward and backs off in turn, steering off the road, with the
+# stick pulled one way ahead and the other way behind.
+# The Andromada stands at the Las Venturas terminal, where baggage cars and
+# people run into it. It is wrecked there after some five seconds, so its ramp
+# changes direction after two. The last wait leaves time for the last picture.
+# A build with GTASA_3DS_COLL_SELECT_CHECK=ON logs at each snap how many
+# triangle selections were compared with the full scan and how many differ.
+0      name parts
+5      endmission
+10     time 12:00
+20     weather 1
+30     density 100 100
+40     top2d 0
+50     health 100
+# Forklift: south on the Strip, off over the median
+100    vehicle forklift 2048,1340 180
+2600   - 0 0 0 -120
+12100  snap forklift.back
+13100  - 0 0 0 120
+22600  snap forklift.ahead
+23600  A -90 0 0 120
+26100  A 0 0 0 -120
+28600  X 70 0 0 -120
+30600  A 45 0 0 120
+33100  X 0 0 0 120
+34600  A -90 0 0 -120
+37100  A 0 0 0 120
+39600  X 70 0 0 120
+41600  A 45 0 0 -120
+44100  X 0 0 0 -120
+45600  A -90 0 0 120
+48100  A 0 0 0 -120
+50600  X 70 0 0 -120
+52600  A 45 0 0 120
+55100  X 0 0 0 120
+56600  A -90 0 0 -120
+59100  A 0 0 0 120
+61600  X 70 0 0 120
+63600  A 45 0 0 -120
+66100  X 0 0 0 -120
+67600  snap forklift.end
+# Dozer: north on the Strip, off over the east kerb
+69100  vehicle dozer 2066,1290 0
+71600  - 0 0 0 -120
+81100  snap dozer.back
+82100  - 0 0 0 120
+91600  snap dozer.ahead
+92600  A 90 0 0 120
+95100  A 0 0 0 -120
+97600  X -70 0 0 -120
+99600  A -45 0 0 120
+102100 X 0 0 0 120
+103600 A 90 0 0 -120
+106100 A 0 0 0 120
+108600 X -70 0 0 120
+110600 A -45 0 0 -120
+113100 X 0 0 0 -120
+114600 A 90 0 0 120
+117100 A 0 0 0 -120
+119600 X -70 0 0 -120
+121600 A -45 0 0 120
+124100 X 0 0 0 120
+125600 A 90 0 0 -120
+128100 A 0 0 0 120
+130600 X -70 0 0 120
+132600 A -45 0 0 -120
+135100 X 0 0 0 -120
+136600 snap dozer.end
+# Packer: Grove Street, into the kerbs, houses and parked cars
+138100 vehicle packer 2490,-1668 90
+140600 - 0 0 0 -120
+150100 snap packer.back
+151100 - 0 0 0 120
+160600 snap packer.ahead
+161600 A -100 0 0 120
+164100 A 0 0 0 -120
+166600 X 60 0 0 -120
+168600 A 50 0 0 120
+171100 X 0 0 0 120
+172600 A -100 0 0 -120
+175100 A 0 0 0 120
+177600 X 60 0 0 120
+179600 A 50 0 0 -120
+182100 X 0 0 0 -120
+183600 A -100 0 0 120
+186100 A 0 0 0 -120
+188600 X 60 0 0 -120
+190600 A 50 0 0 120
+193100 X 0 0 0 120
+194600 A -100 0 0 -120
+197100 A 0 0 0 120
+199600 X 60 0 0 120
+201600 A 50 0 0 -120
+204100 X 0 0 0 -120
+205600 snap packer.end
+# Andromada: among the ground crew and baggage cars of the airport
+207100 vehicle androm 1700,1448 90
+209600 - 0 0 0 -120
+211600 - 0 0 0 120
+213600 snap androm.end
+222000 quit

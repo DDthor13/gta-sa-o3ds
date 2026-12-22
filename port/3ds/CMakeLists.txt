@@ -25,7 +25,7 @@ option(GTASA_3DS_UPDATE_PARTS "Time the update stages in finer parts in test bui
 # Requires GTASA_3DS_COUNTERS and GTASA_3DS_TEST_HARNESS to be enabled.
 option(GTASA_3DS_GARAGE_CHECK "Run the full garage test that the reach test skips" OFF)
 # Not combined with GTASA_3DS_COLL_CHECK.
-option(GTASA_3DS_COLL_SELECT "Pick collision triangles from short lists kept per mover and model" OFF)
+option(GTASA_3DS_COLL_SELECT "Pick collision triangles from short lists kept per mover and model" ON)
 # Requires GTASA_3DS_UPDATE_STAGES and GTASA_3DS_TEST_HARNESS to be enabled; includes GTASA_3DS_COLL_SELECT.
 option(GTASA_3DS_COLL_SELECT_CHECK "Compare the short list's triangles with the full scan's" OFF)
 # Requires GTASA_3DS_COUNTERS to be enabled.
