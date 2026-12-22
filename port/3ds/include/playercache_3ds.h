@@ -108,6 +108,7 @@ uint64_t PortPlayerCacheKeyHash(const void *key, size_t bytes);
 void PortPlayerCachePath(char *path, size_t size, const char *dir, const void *key, size_t bytes);
 
 // NULL when absent, stale or damaged
+// - waits for a pending write of this entry only
 // - one allocation; free with PortPlayerCacheFree
 PortPlayerModel *PortPlayerCacheLoad(const char *dir, const void *key, size_t keyBytes);
 void PortPlayerCacheFree(PortPlayerModel *model);
@@ -115,9 +116,10 @@ void PortPlayerCacheFree(PortPlayerModel *model);
 bool PortPlayerCacheSave(const char *parent, const char *dir, const void *key, size_t keyBytes,
                          const PortPlayerModel *model, unsigned limit, uint32_t *fileBytes);
 // Takes ownership of model buffers and writes asynchronously when supported.
+// - during another write the entry is queued, replacing one queued earlier
 bool PortPlayerCacheSaveAsync(const char *parent, const char *dir, const void *key, size_t keyBytes,
                               PortPlayerModel *model, unsigned limit, uint32_t buildMs);
-// Wait for and finish any pending asynchronous player cache write.
+// Wait for and finish every pending asynchronous player cache write.
 void PortPlayerCacheFlush();
 // Return true while an asynchronous player cache write remains incomplete.
 bool PortPlayerCacheHasPendingSave();

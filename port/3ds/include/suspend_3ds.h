@@ -39,6 +39,7 @@ void PortGeoCacheResume();
 void PortTexCacheGenerateSuspend(void);
 void PortTexCacheGenerateResume(void);
 void PortPlayerCacheSuspend();
+void PortSettingsSuspend();
 void PortUpdateSuspend();
 void PortSkinSuspend();
 void PortSkinResume();

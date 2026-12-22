@@ -25,6 +25,8 @@ namespace {
 const size_t SAVE_SIZE = 0x31800;
 int failures;
 const char *userDirectory;
+bool menuOpen;
+int settingsWrites;
 
 #define CHECK(condition)                                                                                               \
     do {                                                                                                               \
@@ -379,6 +381,64 @@ void CheckSettings(const char *program)
     CHECK(RunChild(program, "--settings-read"));
 }
 
+void CheckHeldSettings()
+{
+    std::string target = Path("sa.ini");
+    std::string value;
+    UserSettingsSetFolder(userDirectory);
+    PortSettingsSetInt("GTA:San Andreas", "CirclePadSensitivity", 25);
+    CHECK(UserSettingsSave());
+
+    // A slider held for 35 steps in the menu is written once, when the menu closes.
+    menuOpen = true;
+    settingsWrites = 0;
+    for (int step = 1; step <= 35; step++)
+        PortSettingsSetInt("GTA:San Andreas", "CirclePadSensitivity", 25 + step);
+    int level = 0;
+    CHECK(PortSettingsGetInt("GTA:San Andreas", "CirclePadSensitivity", &level) && level == 60);
+    menuOpen = false;
+    CHECK(UserSettingsSave());
+    printf("settings writes for 35 slider steps: %d\n", settingsWrites);
+    CHECK(settingsWrites == 1);
+
+    // A save that marks the settings changed writes nothing while every value is the same.
+    settingsWrites = 0;
+    UserSettingsMarkChanged();
+    CHECK(UserSettingsSave());
+    menuOpen = true;
+    PortSettingsSetInt("GTA:San Andreas", "CStickDeadzone", 30);
+    PortSettingsSetInt("GTA:San Andreas", "CStickDeadzone", 15);
+    CHECK(UserSettingsSave());
+    PortSettingsSetInt("GTA:San Andreas", "CStickDeadzone", 20);
+    CHECK(settingsWrites == 1);
+
+    // Leaving a page, a suspend and an exit save from inside the menu.
+    settingsWrites = 0;
+    CHECK(UserSettingsSave());
+    CHECK(settingsWrites == 1);
+    menuOpen = false;
+
+    // Outside the menu a change is written at once.
+    PortSettingsSetInt("GTA:San Andreas", "CStickDeadzone", 35);
+    CHECK(settingsWrites == 2);
+
+    std::vector<unsigned char> raw;
+    CHECK(ReadWholeFile(target, &raw));
+    CIniDocument written;
+    written.Parse(std::string((const char *)&raw[0], raw.size()));
+    CHECK(written.Get("Controls", "CirclePadSensitivity", &value) && value == "60");
+    CHECK(written.Get("Controls", "CStickDeadzone", &value) && value == "35");
+
+    // A failed write keeps the change for the next save.
+    CHECK(mkdir((target + ".tmp").c_str(), 0755) == 0);
+    PortSettingsSetInt("GTA:San Andreas", "CStickDeadzone", 40);
+    CHECK(settingsWrites == 2);
+    CHECK(rmdir((target + ".tmp").c_str()) == 0);
+    CHECK(UserSettingsSave());
+    CHECK(settingsWrites == 3);
+    unlink(target.c_str());
+}
+
 void CheckGalleryAndControlsSettings(const char *program)
 {
     // Verify gallery photo setting defaults to true and round-trips both states cleanly.
@@ -588,6 +648,11 @@ char *InitUserDirectories()
     return (char *)userDirectory;
 }
 
+bool UserSettingsHeld()
+{
+    return menuOpen;
+}
+
 void PortDiagEvent(const char *, const char *) {}
 
 void PortDiagFailure(const char *operation, const char *path, int error)
@@ -599,7 +664,10 @@ extern "C" BOOL WINAPI MoveFileExA(LPCSTR from, LPCSTR to, DWORD flags)
 {
     if (!(flags & MOVEFILE_REPLACE_EXISTING) && access(to, F_OK) == 0)
         return FALSE;
-    return PortPersistReplace(from, to, (flags & MOVEFILE_WRITE_THROUGH) != 0) ? TRUE : FALSE;
+    if (!PortPersistReplace(from, to, (flags & MOVEFILE_WRITE_THROUGH) != 0))
+        return FALSE;
+    settingsWrites++;
+    return TRUE;
 }
 
 int main(int argc, char **argv)
@@ -617,6 +685,7 @@ int main(int argc, char **argv)
     userDirectory = directory;
 
     CheckSettings(argv[0]);
+    CheckHeldSettings();
     CheckGalleryAndControlsSettings(argv[0]);
     CheckSaves();
     CleanUp();

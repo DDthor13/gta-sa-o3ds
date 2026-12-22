@@ -411,6 +411,10 @@ void CMenuManager::SaveSettings()
 
     WriteBindingsToUserSettings();
     UserSettingsFillDefaults();
+#ifdef PLATFORM_3DS
+    if (UserSettingsHeld())
+        return;
+#endif
     UserSettingsSave();
 }
 

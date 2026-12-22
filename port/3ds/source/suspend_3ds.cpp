@@ -84,6 +84,7 @@ void HandleSuspend(bool isHomeSuspend)
     PortTexCacheGenerateSuspend();
 #endif
     PortPlayerCacheSuspend();
+    PortSettingsSuspend();
     PortUpdateSuspend();
     PortGammaSuspend();
     PortGyroSuspend();

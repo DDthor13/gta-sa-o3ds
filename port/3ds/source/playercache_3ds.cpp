@@ -52,6 +52,7 @@ struct PendingSave {
     char *dir;
     uint8_t *key;
     size_t keyBytes;
+    uint64_t hash;
     PortPlayerModel model;
     unsigned limit;
     uint32_t buildMs;
@@ -143,6 +144,7 @@ PendingSave *AllocPendingSave(const char *parent, const char *dir, const void *k
     if (keyBytes)
         memcpy(job->key, key, keyBytes);
     job->keyBytes = keyBytes;
+    job->hash = PortPlayerCacheKeyHash(key, keyBytes);
     job->limit = limit;
     job->buildMs = buildMs;
 
@@ -278,6 +280,12 @@ bool Evict(const char *dir, const char *keep, unsigned limit)
     return true;
 }
 
+// Entries not on the card yet, guarded by saveGate on the console:
+// - activeSave is being written, queuedSave follows it
+// - a newer entry replaces the queued one, so two models at most stay in memory
+PendingSave *activeSave;
+PendingSave *queuedSave;
+
 #ifdef __3DS__
 const size_t SAVE_STACK_BYTES = 32 * 1024;
 // Run below audio, streaming, main, skinning, and log rotation priorities.
@@ -303,6 +311,63 @@ void EnsureSaveState()
     __atomic_store_n(&saveDone, true, __ATOMIC_RELEASE);
     saveInit = true;
 }
+#endif
+
+struct SaveGuard {
+#ifdef __3DS__
+    SaveGuard() { LightLock_Lock(&saveGate); }
+    ~SaveGuard() { LightLock_Unlock(&saveGate); }
+#else
+    SaveGuard() {}
+#endif
+};
+
+bool SaveHolds(uint64_t hash)
+{
+    SaveGuard guard;
+    return (activeSave && activeSave->hash == hash) || (queuedSave && queuedSave->hash == hash);
+}
+
+// Leave the entry to a write already running, or return false when none is.
+bool QueueSave(PendingSave *job)
+{
+    PendingSave *replaced;
+    {
+        SaveGuard guard;
+        if (!activeSave)
+            return false;
+        replaced = queuedSave;
+        queuedSave = job;
+    }
+    FreePendingSave(replaced);
+    return true;
+}
+
+// Release the entry just written and return the queued one, now active.
+PendingSave *NextSave()
+{
+    PendingSave *written, *next;
+    {
+        SaveGuard guard;
+        written = activeSave;
+        next = activeSave = queuedSave;
+        queuedSave = NULL;
+    }
+    FreePendingSave(written);
+    return next;
+}
+
+#ifdef __3DS__
+void DropQueuedSave()
+{
+    PendingSave *dropped;
+    {
+        SaveGuard guard;
+        dropped = queuedSave;
+        queuedSave = NULL;
+    }
+    FreePendingSave(dropped);
+}
 
 bool RunSaveJob(PendingSave *job, bool async)
 {
@@ -320,7 +385,6 @@ bool RunSaveJob(PendingSave *job, bool async)
     bool saved = PortPlayerCacheSave(job->parent, job->dir, job->key, job->keyBytes, &job->model, job->limit,
                                      &fileBytes);
     uint32_t writeMs = (PortPlayerCacheMicroseconds() - writeStart) / 1000u;
-    FreePendingSave(job);
     if (!async || (!__atomic_load_n(&suppressWorkerReport, __ATOMIC_ACQUIRE) && !PortSuspendActive() &&
                    !PortSuspendExiting())) {
         char detail[128];
@@ -338,19 +402,45 @@ bool RunSaveJob(PendingSave *job, bool async)
 void SaveMain(void *arg)
 {
     PendingSave *job = (PendingSave *)arg;
-    RunSaveJob(job, true);
-    // Wait until the creator stores saveThread and saveThreadHandle before retiring.
-    LightLock_Lock(&saveGate);
-    LightLock_Unlock(&saveGate);
+    while (job) {
+        RunSaveJob(job, true);
+        // The creator holds the gate until saveThread and saveThreadHandle are stored.
+        job = NextSave();
+        LightEvent_Signal(&saveDoneEvent);
+    }
     PortMemoryWorkerStackLeave(&saveWatermark);
     bool retired = PortThreadRetire(threadGetCurrent());
     __atomic_store_n(&saveRetired, retired, __ATOMIC_RELEASE);
     __atomic_store_n(&saveDone, true, __ATOMIC_RELEASE);
     LightEvent_Signal(&saveDoneEvent);
 }
+
+bool SaveOnCaller(PendingSave *job)
+{
+    bool saved = RunSaveJob(job, false);
+    FreePendingSave(job);
+    return saved;
+}
 #else
-PendingSave *pendingJob;
+void WriteActiveSave()
+{
+    const PendingSave *job = activeSave;
+    PortPlayerCacheSave(job->parent, job->dir, job->key, job->keyBytes, &job->model, job->limit, NULL);
+    NextSave();
+}
 #endif
+
+// Return once the file of that key hash is complete, or its write has failed.
+void WaitForSave(uint64_t hash)
+{
+    while (SaveHolds(hash)) {
+#ifdef __3DS__
+        LightEvent_Wait(&saveDoneEvent);
+#else
+        WriteActiveSave();
+#endif
+    }
+}
 
 }  // namespace
 
@@ -433,9 +523,16 @@ void PortPlayerCachePath(char *path, size_t size, const char *dir, const void *k
 
 PortPlayerModel *PortPlayerCacheLoad(const char *dir, const void *key, size_t keyBytes)
 {
-    PortPlayerCacheFlush();
     if (!dir || (!key && keyBytes) || keyBytes > MAX_KEY_BYTES)
         return NULL;
+#ifdef __3DS__
+    EnsureSaveState();
+#endif
+    // Another entry's write goes on in the background while this one is read.
+    WaitForSave(PortPlayerCacheKeyHash(key, keyBytes));
+    // With no write left this only frees the finished worker.
+    if (!PortPlayerCacheHasPendingSave())
+        PortPlayerCacheFlush();
     char path[256];
     PortPlayerCachePath(path, sizeof(path), dir, key, keyBytes);
     PortColCacheReader reader;
@@ -559,12 +656,14 @@ bool PortPlayerCacheSaveAsync(const char *parent, const char *dir, const void *k
     PendingSave *job = AllocPendingSave(parent, dir, key, keyBytes, model, limit, buildMs);
     if (!job)
         return false;
-    // Finish any earlier write before queuing another entry in the same directory.
-    PortPlayerCacheFlush();
 #ifdef __3DS__
     EnsureSaveState();
+    if (QueueSave(job))
+        return true;
+    // The last worker has nothing left to write, so this only waits for its exit.
+    PortPlayerCacheFlush();
     if (!PortMemoryWorkerStackAlloc(SAVE_STACK_BYTES))
-        return RunSaveJob(job, false);
+        return SaveOnCaller(job);
     saveStackReserved = true;
     LightEvent_Init(&saveDoneEvent, RESET_ONESHOT);
     __atomic_store_n(&saveRetired, false, __ATOMIC_RELEASE);
@@ -572,6 +671,7 @@ bool PortPlayerCacheSaveAsync(const char *parent, const char *dir, const void *k
     int readerCore = PortThreadCore(PORT_THREAD_READER);
     int core = (readerCore == 1 || readerCore == 2) ? readerCore : -2;
     LightLock_Lock(&saveGate);
+    activeSave = job;
     PortMemoryWorkerStackPrepare(&saveWatermark, SAVE_STACK_BYTES);
     saveThread = threadCreate(SaveMain, job, SAVE_STACK_BYTES, SAVE_PRIORITY, core, false);
     if (!saveThread && core == 1) {
@@ -583,6 +683,8 @@ bool PortPlayerCacheSaveAsync(const char *parent, const char *dir, const void *k
         saveThread = threadCreate(SaveMain, job, SAVE_STACK_BYTES, SAVE_PRIORITY, -2, false);
     }
     saveThreadHandle = saveThread ? (u32)threadGetHandle(saveThread) : 0;
+    if (!saveThread)
+        activeSave = NULL;
     LightLock_Unlock(&saveGate);
     if (saveThread)
         return true;
@@ -590,9 +692,10 @@ bool PortPlayerCacheSaveAsync(const char *parent, const char *dir, const void *k
     PortMemoryWorkerStackFree(SAVE_STACK_BYTES);
     saveStackReserved = false;
     __atomic_store_n(&saveDone, true, __ATOMIC_RELEASE);
-    return RunSaveJob(job, false);
+    return SaveOnCaller(job);
 #else
-    pendingJob = job;
+    if (!QueueSave(job))
+        activeSave = job;
     return true;
 #endif
 }
@@ -623,12 +726,8 @@ void PortPlayerCacheFlush()
     __atomic_store_n(&deferEvict, false, __ATOMIC_RELEASE);
     __atomic_store_n(&suppressWorkerReport, false, __ATOMIC_RELEASE);
 #else
-    PendingSave *job = pendingJob;
-    if (!job)
-        return;
-    pendingJob = NULL;
-    PortPlayerCacheSave(job->parent, job->dir, job->key, job->keyBytes, &job->model, job->limit, NULL);
-    FreePendingSave(job);
+    while (activeSave)
+        WriteActiveSave();
 #endif
 }
 
@@ -639,6 +738,8 @@ void PortPlayerCacheSuspend()
     __atomic_store_n(&suppressWorkerReport, true, __ATOMIC_RELEASE);
     __atomic_store_n(&deferEvict, true, __ATOMIC_RELEASE);
     EnsureSaveState();
+    // The wait below allows for one write; the queued outfit is rebuilt when next worn.
+    DropQueuedSave();
     Thread thread = saveThread;
     if (thread) {
         const u64 startedMs = osGetTime();
@@ -667,7 +768,7 @@ bool PortPlayerCacheHasPendingSave()
         return false;
     return saveThread != NULL && !__atomic_load_n(&saveDone, __ATOMIC_ACQUIRE);
 #else
-    return pendingJob != NULL;
+    return activeSave != NULL;
 #endif
 }
 

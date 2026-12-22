@@ -394,6 +394,16 @@ target_include_directories(playercache_3ds_test PRIVATE ../include)
 target_link_libraries(playercache_3ds_test PRIVATE gtasa_texcache)
 add_test(NAME playercache_3ds COMMAND playercache_3ds_test ${CMAKE_CURRENT_BINARY_DIR}/playercache-work)
 
+# Test the console's background player cache writes on a libctru model
+add_executable(playercache_worker_3ds_test playercache_worker_3ds.cpp ../source/playercache_3ds.cpp
+  ../source/colcache_3ds.cpp)
+target_compile_features(playercache_worker_3ds_test PRIVATE cxx_std_98)
+target_compile_definitions(playercache_worker_3ds_test PRIVATE __3DS__)
+target_include_directories(playercache_worker_3ds_test PRIVATE stubs ../include ../source ../../linux)
+target_link_libraries(playercache_worker_3ds_test PRIVATE gtasa_texcache Threads::Threads)
+add_test(NAME playercache_worker_3ds
+  COMMAND playercache_worker_3ds_test ${CMAKE_CURRENT_BINARY_DIR}/playercache-worker-work)
+
 # Test corona batch state transitions and near-camera depth fade
 add_executable(corona_batch_3ds_test corona_batch_3ds.cpp)
 set_property(TARGET corona_batch_3ds_test PROPERTY CXX_STANDARD 98)
