@@ -12,6 +12,7 @@
 #include <string.h>
 
 #include "diagnostics_3ds.h"
+#include "frame_split_3ds.h"
 #include "diagnostics_screen_3ds.h"
 #include "memory_3ds.h"
 
@@ -378,6 +379,9 @@ Result GSPGPU_GetPerfLog(GSPGPU_PerfLog *outPerfLog)
 u32 *getThreadCommandBuffer() { return commandBuffer; }
 u32 envGetHeapSize() { return 0; }
 }
+
+// No pools here to own a synced hierarchy
+void PortFrameSplitWalkPools() {}
 
 void PortDiagReport(const char *event, const char *detail)
 {

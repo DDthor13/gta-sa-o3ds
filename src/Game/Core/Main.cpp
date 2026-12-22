@@ -25,6 +25,7 @@
 #ifdef PLATFORM_3DS
 #include "bottom_ui_3ds.h"
 #include "update_stage_3ds.h"
+#include "frame_split_3ds.h"
 #include "render_stage_3ds.h"
 #include "fx_fill_3ds.h"
 #include "repeatable_3ds.h"
@@ -271,8 +272,14 @@ bool DoRWStuffStartOfFrame_Horizon(Int16 TopRed, Int16 TopGreen, Int16 TopBlue, 
     RwCameraClear(Scene.camera, (RwRGBA *)&gColourTop, rwCAMERACLEARZ | rwCAMERACLEARSTENCIL);
 
     PORT_UPDATE_BEGIN(sync, PORT_UPDATE_OTHER_FRAME_SYNC);
+#ifdef PLATFORM_3DS
+    PORT_FRAME_SPLIT_MAIN(true);
+#endif
     if (!RsCameraBeginUpdate(Scene.camera))
         return false;
+#ifdef PLATFORM_3DS
+    PORT_FRAME_SPLIT_MAIN(false);
+#endif
     PORT_UPDATE_END(sync);
 
     DefinedState();
@@ -1182,6 +1189,9 @@ void Idle(void *param)
         if (PortDrawPassOn(PORT_PASS_EFFECTS))
 #endif
         RenderEffects();
+#ifdef PLATFORM_3DS
+        PORT_FRAME_SPLIT_RESOLVE();
+#endif
 
         if ((TheCamera.GetBlurType() == 0 || TheCamera.GetBlurType() == 2) && TheCamera.m_ScreenReductionPercentage > 0.0f)
             TheCamera.SetMotionBlurAlpha(150);

@@ -65,6 +65,7 @@
 #include "../Control/replay.h"
 #ifdef PLATFORM_3DS
 #include "coll_split_3ds.h"
+#include "frame_split_3ds.h"
 #include "update_stage_3ds.h"
 // Needed for RpClump hierarchy helpers used by PortSyncPedRoots.
 #include "../RwStuff/handy.h"
@@ -2736,7 +2737,35 @@ void CWorld::PortSyncPedRoots()
         roots++;
     }
     PORT_UPDATE_PART_ADD(PORT_UPDATE_COUNT_SYNC_PEDS, roots);
+    PORT_FRAME_SPLIT_PED_ROOTS(roots);
 }
+
+#if defined(GTASA_3DS_COUNTERS) && defined(GTASA_3DS_UPDATE_STAGES)
+template <class Pool> static void PortNameFrameOwners(Pool &pool, PortFrameOwner owner)
+{
+    int32 i = pool.GetSize();
+    while (i--)
+    {
+        CEntity *pEntity = pool.GetSlot(i);
+        if (pEntity && pEntity->GetRwObject())
+            PortFrameSplitOwner(rwObjectGetParent(pEntity->GetRwObject()), owner);
+    }
+}
+
+void PortFrameSplitWalkPools()
+{
+    PortNameFrameOwners(CPools::GetVehiclePool(), PORT_FRAME_OWNER_VEHICLE);
+    PortNameFrameOwners(CPools::GetObjectPool(), PORT_FRAME_OWNER_OBJECT);
+    PortNameFrameOwners(CPools::GetPedPool(), PORT_FRAME_OWNER_PED);
+    int32 i = CPools::GetPedPool().GetSize();
+    while (i--)
+    {
+        CPed *pPed = CPools::GetPedPool().GetSlot(i);
+        if (pPed && pPed->m_pWeaponClump)
+            PortFrameSplitOwner(RpClumpGetFrame(pPed->m_pWeaponClump), PORT_FRAME_OWNER_PED);
+    }
+}
+#endif
 #endif
 
 // For when the scan code wraps (AdvanceCurrentScanCode), so that an old stamp can't pass for the new code
