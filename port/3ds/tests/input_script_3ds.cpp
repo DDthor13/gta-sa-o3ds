@@ -1447,32 +1447,10 @@ static void CheckAim()
     CHECK(Port3dsAimSelect(targets, 3, -1, 180.0f) == 0);
     CHECK(Port3dsAimSelect(targets, 3, -1, -170.0f) == 0);
 
-    int x = 9, y = 9;
-    Port3dsAimStick(0.2f, -0.2f, &x, &y);
-    CHECK(x == 0 && y == 0);
-    // Errors turn the stick right for negative yaw and up for positive elevation
-    Port3dsAimStick(-20.0f, 0.0f, &x, &y);
-    CHECK(x == 156 && y == 0);
-    Port3dsAimStick(0.0f, 60.0f, &x, &y);
-    CHECK(x == 0 && y == 156);
-    Port3dsAimStick(10.0f, 0.0f, &x, &y);
-    CHECK(x == -113 && y == 0);
-    // Wrapped yaw takes the short way
-    Port3dsAimStick(350.0f, 0.0f, &x, &y);
-    CHECK(x == 113 && y == 0);
-    Port3dsAimStick(-100.0f, 100.0f, &x, &y);
-    CHECK(x == 110 && y == 110);
-
     // The tolerance shrinks with distance between its bounds
     CHECK(Port3dsAimAligned(7.0f, 0.0f, 10.0f) && !Port3dsAimAligned(9.0f, 0.0f, 10.0f));
     CHECK(Port3dsAimAligned(-2.5f, 2.5f, 30.0f) && !Port3dsAimAligned(0.0f, 3.0f, 30.0f));
 
-    // A held error builds the bias to its bound; a wide one clears it
-    CHECK(Near(Port3dsAimBias(0.0f, 10.0f, 0.1f), 2.0f));
-    CHECK(Near(Port3dsAimBias(2.0f, -10.0f, 0.1f), 0.0f));
-    CHECK(Near(Port3dsAimBias(19.5f, 25.0f, 0.1f), 20.0f) && Near(Port3dsAimBias(-19.5f, -25.0f, 0.1f), -20.0f));
-    CHECK(Near(Port3dsAimBias(5.0f, 350.0f, 0.1f), 3.0f));
-    CHECK(Port3dsAimBias(12.0f, 31.0f, 0.1f) == 0.0f);
     CHECK(Port3dsAimAligned(358.5f, 0.0f, 50.0f) && !Port3dsAimAligned(2.5f, 0.0f, 50.0f));
 }
 
@@ -1525,6 +1503,103 @@ static void CheckMission()
     CHECK(Port3dsParseInputScript("0 place 2337 -1181 361 1031\n", &script) == 1);
     CHECK(Port3dsParseInputScript("0 place 2337 -1181 0 2001\n", &script) == 1);
     CHECK(Port3dsParseInputScript("0 place 4001 -1181 0 1031\n", &script) == 1);
+}
+
+// Verify the eased turn rate, its trim, the stick that gives it, and which targets are followed.
+static void CheckAimTurn()
+{
+    // The rate grows by the easing, never beyond the limit, and ends slowly
+    float rate = 0.0f, angle = 90.0f, peak = 0.0f, change = 0.0f;
+    int frames = 0;
+    for (; frames < 300 && (angle > 0.5f || rate > 1.0f); frames++) {
+        float next = Port3dsAimRate(rate, angle, 40.0f, 60.0f, 1.0f / 30.0f);
+        change = fmaxf(change, fabsf(next - rate));
+        rate = next;
+        peak = fmaxf(peak, rate);
+        angle -= rate / 30.0f;
+        CHECK(angle > -0.5f);
+    }
+    CHECK(frames > 80 && frames < 130 && Near(peak, 40.0f) && change < 2.05f);
+    CHECK(Near(Port3dsAimRate(0.0f, 90.0f, 40.0f, 60.0f, 0.1f), 6.0f));
+    CHECK(Near(Port3dsAimRate(0.0f, -90.0f, 40.0f, 60.0f, 0.1f), -6.0f));
+    // Wrapped yaw takes the short way, and a new target turns the rate round smoothly
+    CHECK(Near(Port3dsAimRate(0.0f, 350.0f, 40.0f, 60.0f, 0.1f), -6.0f));
+    CHECK(Near(Port3dsAimRate(40.0f, -90.0f, 40.0f, 60.0f, 0.1f), 34.0f));
+
+    CHECK(Near(Port3dsAimTrim(1.0f, 10.0f, 0.1f), 5.0f) && Near(Port3dsAimTrim(1.0f, -10.0f, 0.1f), -3.0f));
+    CHECK(Near(Port3dsAimTrim(59.0f, 90.0f, 0.1f), 60.0f) && Near(Port3dsAimTrim(-59.0f, -90.0f, 0.1f), -60.0f));
+    // The camera swings toward the motion, by its distance and by the angle, and not at a stand
+    CHECK(Near(Port3dsAimSwing(10.0f, 90.0f, 10.0f), 67.5f + 57.3f));
+    CHECK(Near(Port3dsAimSwing(10.0f, 270.0f, 10.0f), -67.5f - 57.3f));
+    CHECK(Near(Port3dsAimSwing(10.0f, 0.0f, 10.0f), 0.0f) && Port3dsAimSwing(0.5f, 90.0f, 10.0f) == 0.0f);
+
+    Port3dsStickConfig config;
+    config.sensitivityPct = 100;
+    config.deadzonePct = 15;
+    config.curveMode = PORT_3DS_STICK_CURVE_LINEAR;
+    int x = 9, y = 9;
+    Port3dsAimStick(0.0f, 0.0f, config, &x, &y);
+    CHECK(x == 0 && y == 0);
+    // Left yaw pushes the stick left, up pushes it up, and full rates need full stick
+    Port3dsAimStick(138.0f, 0.0f, config, &x, &y);
+    CHECK(x == -156 && y == 0);
+    Port3dsAimStick(0.0f, -83.0f, config, &x, &y);
+    CHECK(x == 0 && y == -156);
+    Port3dsAimStick(0.0f, 41.0f, config, &x, &y);
+    CHECK(x == 0 && y == 156);
+    // The stick mapping of the game gives the square root of the rate share back
+    for (int curve = 0; curve < PORT_3DS_STICK_CURVE_COUNT; curve++) {
+        config.curveMode = curve;
+        config.deadzonePct = 10 + curve * 10;
+        Port3dsAimStick(-34.5f, 0.0f, config, &x, &y);
+        int32_t axisX = 0, axisY = 0;
+        Port3dsMapStick((int16_t)x, (int16_t)y, config, &axisX, &axisY);
+        CHECK(axisX > 980 && axisX < 1020 && axisY == 0);
+    }
+
+    Port3dsAimSolution aim;
+    Port3dsAimSolve(-80.0f, 10.0f, 5.0f, &aim);
+    CHECK(Port3dsAimFollows(aim, false, false) && !Port3dsAimFollows(aim, true, false) &&
+          Port3dsAimFollows(aim, true, true));
+    Port3dsAimSolve(0.0f, -30.0f, 5.0f, &aim);
+    CHECK(Port3dsAimFollows(aim, false, false) && !Port3dsAimFollows(aim, true, true));
+    Port3dsAimSolve(0.0f, 95.0f, 5.0f, &aim);
+    CHECK(!Port3dsAimFollows(aim, false, true));
+    // Near overhead, 55 degrees up and then 90
+    Port3dsAimSolve(0.0f, 10.0f, 8.2f, &aim);
+    CHECK(!Port3dsAimFollows(aim, false, false) && Port3dsAimFollows(aim, false, true));
+    Port3dsAimSolve(0.0f, 5.0f, 12.0f, &aim);
+    CHECK(!Port3dsAimFollows(aim, false, true));
+}
+
+// Verify the halt command, its brake and handbrake, and the road checks of driven vehicles.
+static void CheckHaltAndRoad()
+{
+    CHECK(Port3dsParseInputScript("0 halt\n", &script) == 0);
+    CHECK(script.steps[0].command == PORT3DS_SCRIPT_HALT && !script.steps[0].steer);
+    CHECK(Port3dsParseInputScript("0 halt 1\n", &script) == 1);
+
+    Port3dsInputState input;
+    memset(&input, 0, sizeof(input));
+    input.circleX = 16;
+    input.buttons = PORT3DS_BUTTON_A | PORT3DS_BUTTON_B;
+    Port3dsInputScriptHalt(8.0f, &input);
+    CHECK(input.buttons == (PORT3DS_BUTTON_X | PORT3DS_BUTTON_B) && input.circleX == 58);
+    // Rolling back is stopped by the throttle, on mirrored steering
+    input.circleX = 16;
+    Port3dsInputScriptHalt(-8.0f, &input);
+    CHECK(input.buttons == (PORT3DS_BUTTON_A | PORT3DS_BUTTON_B) && input.circleX == -58);
+    Port3dsInputScriptHalt(-0.5f, &input);
+    CHECK(input.buttons == (PORT3DS_BUTTON_R | PORT3DS_BUTTON_B) && input.circleX == 0);
+
+    CHECK(Near(Port3dsScriptRoadGap(3.0f, 50.0f, 0.0f, 0.0f, 0.0f, 100.0f, 5.4f), -2.4f));
+    CHECK(Near(Port3dsScriptRoadGap(-7.4f, 50.0f, 0.0f, 0.0f, 0.0f, 100.0f, 5.4f), 2.0f));
+    CHECK(Near(Port3dsScriptRoadGap(0.0f, 110.0f, 0.0f, 0.0f, 0.0f, 100.0f, 5.4f), 4.6f));
+    CHECK(Near(Port3dsScriptRoadGap(3.0f, 4.0f, 0.0f, 0.0f, 0.0f, 0.0f, 5.0f), 0.0f));
+    // Tarmac, markings, a lifted wheel, glass and vehicles pass; pavement and grass do not
+    CHECK(Port3dsScriptRoadSurface(-1) && Port3dsScriptRoadSurface(1) && Port3dsScriptRoadSurface(8) &&
+          Port3dsScriptRoadSurface(45) && Port3dsScriptRoadSurface(63));
+    CHECK(!Port3dsScriptRoadSurface(4) && !Port3dsScriptRoadSurface(9) && !Port3dsScriptRoadSurface(74));
 }
 
 int main()
@@ -1585,6 +1660,8 @@ int main()
     CheckErrors();
     CheckEmpty();
     CheckTiming();
+    CheckAimTurn();
+    CheckHaltAndRoad();
     if (failures)
         fprintf(stderr, "%d failure(s)\n", failures);
     return failures ? 1 : 0;

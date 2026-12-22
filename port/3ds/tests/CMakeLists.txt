@@ -19,7 +19,7 @@ target_include_directories(control_map_3ds_test PRIVATE ../include)
 add_test(NAME control_map_3ds COMMAND control_map_3ds_test)
 
 add_executable(input_script_3ds_test input_script_3ds.cpp ../source/input_script_3ds.cpp ../source/fx_fill_3ds.cpp
-  ../source/vfx_settings_3ds.cpp)
+  ../source/vfx_settings_3ds.cpp ../source/input_3ds.cpp)
 set_property(TARGET input_script_3ds_test PROPERTY CXX_STANDARD 98)
 target_compile_definitions(input_script_3ds_test PRIVATE GTASA_3DS_TEST_HARNESS=1)
 # Include port headers for draw step pass names
