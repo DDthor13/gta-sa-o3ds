@@ -85,12 +85,18 @@ inline bool PortPixelFontCanRenderSlot(int tierIndex, uint8_t slot)
     return g.width > 0 && g.height > 0;
 }
 
-// Compute horizontal scale ratio for narrow European SetScaleLang text while keeping standard 1:1.
-inline float PortPixelFontHorizRatio(int tierIndex, float scaleX, float scaleY, float visualScaleX)
+// Compute the glyph width ratio for text the game narrows for a European language.
+// - every other language keeps its glyphs at exact 1:1 width
+// - layoutScaleX is the HUD box factor inside scaleX, which is not narrowing
+inline float PortPixelFontHorizRatio(int tierIndex, float scaleX, float scaleY, float visualScaleX,
+                                     bool languageNarrows, float layoutScaleX)
 {
     const PortPixelFontTier *tier = PortPixelFontGetTier(tierIndex);
-    if (!tier || scaleX <= 0.0f || scaleY <= 0.0f || visualScaleX <= 0.0f || tier->baseScaleX <= 0.0f)
+    if (!languageNarrows || !tier || scaleX <= 0.0f || scaleY <= 0.0f || visualScaleX <= 0.0f ||
+        tier->baseScaleX <= 0.0f)
         return 1.0f;
+    if (layoutScaleX > 0.0f && layoutScaleX < 1.0f)
+        scaleX /= layoutScaleX;
     float aspect = (scaleX * visualScaleX) / scaleY;
     if (aspect >= 0.47f)
         return 1.0f;

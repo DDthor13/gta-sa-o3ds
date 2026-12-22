@@ -249,23 +249,50 @@ static void CheckEuropeanScalingAndFallback()
 {
     const uint8_t slotA = (uint8_t)('A' - ' ');
 
-    // Standard English aspect ratios stay at exact 1:1 horizontal scale.
-    CHECK(Near(PortPixelFontHorizRatio(0, 0.25f, 0.48f, 1.0f), 1.0f));
-    CHECK(Near(PortPixelFontHorizRatio(1, 0.32f, 0.62f, 1.0f), 1.0f));
-    CHECK(Near(PortPixelFontHorizRatio(1, 0.40f, 0.589f, 0.8f), 1.0f));
-    CHECK(Near(PortPixelFontHorizRatio(1, 0.3625f, 0.643f, 1.0f), 1.0f));
-    CHECK(Near(PortPixelFontHorizRatio(4, 0.40f, 0.589f, 0.8f), 1.0f));
+    // Text the game does not narrow stays at exact 1:1 width in a narrowing language.
+    CHECK(Near(PortPixelFontHorizRatio(0, 0.25f, 0.48f, 1.0f, true, 1.0f), 1.0f));
+    CHECK(Near(PortPixelFontHorizRatio(1, 0.32f, 0.62f, 1.0f, true, 1.0f), 1.0f));
+    CHECK(Near(PortPixelFontHorizRatio(1, 0.40f, 0.589f, 0.8f, true, 1.0f), 1.0f));
+    CHECK(Near(PortPixelFontHorizRatio(1, 0.3625f, 0.643f, 1.0f, true, 1.0f), 1.0f));
+    CHECK(Near(PortPixelFontHorizRatio(4, 0.40f, 0.589f, 0.8f, true, 1.0f), 1.0f));
 
     // European 0.8x SetScaleLang shrinks horizontal advance and quad width without altering height.
-    const float euroRatioT0 = PortPixelFontHorizRatio(0, 0.25f * 0.8f, 0.48f, 1.0f);
-    const float euroRatioT3 = PortPixelFontHorizRatio(3, 0.25f * 0.8f, 0.48f, 1.0f);
+    const float euroRatioT0 = PortPixelFontHorizRatio(0, 0.25f * 0.8f, 0.48f, 1.0f, true, 1.0f);
+    const float euroRatioT3 = PortPixelFontHorizRatio(3, 0.25f * 0.8f, 0.48f, 1.0f, true, 1.0f);
     CHECK(Near(euroRatioT0, 0.8f));
     CHECK(Near(euroRatioT3, 0.8f));
 
-    const float euroFooterRatio = PortPixelFontHorizRatio(1, 0.40f * 0.8f, 0.589f, 0.8f);
+    const float euroFooterRatio = PortPixelFontHorizRatio(1, 0.40f * 0.8f, 0.589f, 0.8f, true, 1.0f);
     CHECK(euroFooterRatio > 0.75f && euroFooterRatio < 0.88f);
-    const float euroSubRatio = PortPixelFontHorizRatio(1, 0.3625f * 0.8f, 0.643f, 1.0f);
+    const float euroSubRatio = PortPixelFontHorizRatio(1, 0.3625f * 0.8f, 0.643f, 1.0f, true, 1.0f);
     CHECK(euroSubRatio > 0.78f && euroSubRatio < 0.90f);
+
+    // Help text and subtitle scales of the 400x240 screen: full-width HUD, then the 4:3 box.
+    const float helpFullX = 0.52f * 0.625f;
+    const float helpY = 1.1f * 240.0f / 448.0f;
+    const float subFullX = 0.58f * 0.625f;
+    const float subY = 1.22f * 240.0f / 448.0f;
+    const float box = 0.8f;
+
+    // A language the game does not narrow draws 1:1 glyphs in both layouts.
+    CHECK(PortPixelFontHorizRatio(1, helpFullX, helpY, 1.0f, false, 1.0f) == 1.0f);
+    CHECK(PortPixelFontHorizRatio(1, helpFullX * box, helpY, 1.0f, false, box) == 1.0f);
+    CHECK(PortPixelFontHorizRatio(1, subFullX, subY, 1.0f, false, 1.0f) == 1.0f);
+    CHECK(PortPixelFontHorizRatio(1, subFullX * box, subY, 1.0f, false, box) == 1.0f);
+    CHECK(PortPixelFontHorizRatio(4, helpFullX * box, helpY, 1.0f, false, box) == 1.0f);
+    CHECK(PortPixelFontHorizRatio(0, 0.25f * 0.8f, 0.48f, 1.0f, false, 1.0f) == 1.0f);
+
+    // The 4:3 box alone never narrows text, whatever the language.
+    CHECK(PortPixelFontHorizRatio(1, helpFullX * box, helpY, 1.0f, true, box) == 1.0f);
+    CHECK(PortPixelFontHorizRatio(1, subFullX * box, subY, 1.0f, true, box) == 1.0f);
+
+    // Narrowed text gets one ratio in both layouts.
+    const float euroHelpFull = PortPixelFontHorizRatio(1, helpFullX * 0.8f, helpY, 1.0f, true, 1.0f);
+    const float euroHelpBox = PortPixelFontHorizRatio(1, helpFullX * 0.8f * box, helpY, 1.0f, true, box);
+    CHECK(euroHelpFull > 0.78f && euroHelpFull < 0.90f);
+    CHECK(Near(euroHelpBox, euroHelpFull));
+    const float euroSubBox = PortPixelFontHorizRatio(1, subFullX * 0.8f * box, subY, 1.0f, true, box);
+    CHECK(Near(euroSubBox, PortPixelFontHorizRatio(1, subFullX * 0.8f, subY, 1.0f, true, 1.0f)));
 
     const float advEn = PortPixelFontAdvanceLogical(0, slotA, true, 1, 1.0f, 1.0f);
     const float advEu = PortPixelFontAdvanceLogical(0, slotA, true, 1, 1.0f, euroRatioT0);
