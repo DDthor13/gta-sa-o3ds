@@ -271,7 +271,14 @@ int testAimPressFrames;
 int testAimShots, testAimHits, testAimKills;
 int testAimFrames, testAimInRange, testAimReachable, testAimAligned;
 float testAimNeedMin, testAimNeedMax, testAimGunMax;
-const float AIM_CAMERA_ELEVATION = 15.0f;
+// Camera pitch cap of the scripted aim, and what stood above it:
+// - spells and seconds in which the followed helicopter needed a higher pitch
+// - the highest camera pitch measured while the aim steered
+float testAimTilt = PORT3DS_AIM_TILT_DEFAULT;
+bool testAimAboveNow;
+int testAimAboveSpells;
+float testAimAboveSeconds, testAimAboveSpell, testAimAboveLongest;
+float testAimPitchPeak;
 // Gun elevation in degrees held while no target is followed.
 const float AIM_REST_ELEVATION = 8.0f;
 const uint32 AIM_RELOAD_MS = 850;
@@ -709,6 +716,11 @@ void TestInputStripReset()
     testAimTurns = testAimFastTurns = 0;
     testAimNeedMin = 90.0f;
     testAimNeedMax = testAimGunMax = -90.0f;
+    testAimTilt = PORT3DS_AIM_TILT_DEFAULT;
+    testAimAboveNow = false;
+    testAimAboveSpells = 0;
+    testAimAboveSeconds = testAimAboveLongest = 0.0f;
+    testAimPitchPeak = -90.0f;
     testDriveStep = testDriveDone = -1;
     testDriveOwnsTank = testDriveLegOpen = false;
     testDriveLegs = testDriveStalls = 0;
@@ -886,7 +898,8 @@ void TestInputAimTurn(CAutomobile *tank, float yaw, float elevation, Port3dsInpu
 {
     CVector front = TheCamera.Cams[TheCamera.ActiveCam].Front;
     float cameraYaw = atan2f(-front.x, front.y) * 180.0f / PI;
-    float cameraElevation = atan2f(front.z, front.Magnitude2D()) * 180.0f / PI + AIM_CAMERA_ELEVATION;
+    float cameraElevation = atan2f(front.z, front.Magnitude2D()) * 180.0f / PI + PORT3DS_AIM_CAMERA_ELEVATION;
+    testAimPitchPeak = MAX(testAimPitchPeak, cameraElevation - PORT3DS_AIM_CAMERA_ELEVATION);
     float seconds = CTimer::GetTimeStepInSeconds();
     if (!testAimCameraSeen || seconds <= 0.0f) {
         testAimCameraSeen = true;
@@ -909,6 +922,9 @@ void TestInputAimTurn(CAutomobile *tank, float yaw, float elevation, Port3dsInpu
                                     seconds);
     testAimElevationRate = Port3dsAimRate(testAimElevationRate, elevation - cameraElevation,
                                           PORT3DS_AIM_ELEVATION_RATE, PORT3DS_AIM_ELEVATION_EASE, seconds);
+    // The trim would carry the camera on past the steering ceiling after a fast climb.
+    testAimElevationTrim = Port3dsAimCapTrim(testAimElevationTrim, testAimElevationRate,
+                                             Port3dsAimCeiling(testAimTilt) - cameraElevation);
     CVector move = tank->m_vecMoveSpeed;
     CVector away = tank->GetPosition() - TheCamera.Cams[TheCamera.ActiveCam].Source;
     float swing = Port3dsAimSwing(move.Magnitude2D() * 50.0f, atan2f(-move.x, move.y) * 180.0f / PI - cameraYaw,
@@ -923,6 +939,24 @@ void TestInputAimTurn(CAutomobile *tank, float yaw, float elevation, Port3dsInpu
     // The pad looks up on a pulled stick unless the look axis is inverted.
     if (!CPad::bInvertLook4Pad)
         input->cStickY = -input->cStickY;
+}
+
+// Count the spells and seconds in which the followed helicopter stands above the tilt cap.
+void TestInputAimAbove(bool above)
+{
+    if (!above) {
+        testAimAboveNow = false;
+        return;
+    }
+    if (!testAimAboveNow) {
+        testAimAboveNow = true;
+        testAimAboveSpell = 0.0f;
+        testAimAboveSpells++;
+    }
+    float seconds = CTimer::GetTimeStepInSeconds();
+    testAimAboveSpell += seconds;
+    testAimAboveSeconds += seconds;
+    testAimAboveLongest = MAX(testAimAboveLongest, testAimAboveSpell);
 }
 
 // Steer the cannon to a police helicopter by C-Stick and press fire once aligned.
@@ -952,6 +986,9 @@ void TestInputAimApply(Port3dsInputState *input)
         Port3dsAimSolve(offset.x, offset.y, offset.z, &solutions[count]);
         if (!Port3dsAimFollows(solutions[count], driving, vehicle == testAimTarget))
             continue;
+        // A target above the tilt cap is followed sideways, but stays out of reach.
+        if (Port3dsAimAbove(solutions[count], testAimTilt))
+            solutions[count].reachable = false;
         if (vehicle == testAimTarget)
             current = count;
         found[count++] = (CHeli *)vehicle;
@@ -960,18 +997,17 @@ void TestInputAimApply(Port3dsInputState *input)
     testAimTarget = best >= 0 ? found[best] : NULL;
     if (best < 0) {
         testAimPressFrames = 0;
+        TestInputAimAbove(false);
         TestInputAimTurn(tank, heading, AIM_REST_ELEVATION, input);
         return;
     }
     testAimSolution = solutions[best];
-    float wantedElevation = testAimSolution.elevation;
-    wantedElevation = wantedElevation > PORT3DS_AIM_ELEVATION_MAX   ? PORT3DS_AIM_ELEVATION_MAX
-                      : wantedElevation < PORT3DS_AIM_ELEVATION_MIN ? PORT3DS_AIM_ELEVATION_MIN
-                                                                    : wantedElevation;
+    TestInputAimAbove(Port3dsAimAbove(testAimSolution, testAimTilt));
     // The camera leads the target so the slower gun arrives with it.
     CVector ahead = testAimTarget->GetPosition() - muzzle +
                     (testAimTarget->m_vecMoveSpeed - tank->m_vecMoveSpeed) * AIM_LEAD_STEPS;
-    TestInputAimTurn(tank, atan2f(-ahead.x, ahead.y) * 180.0f / PI, wantedElevation, input);
+    TestInputAimTurn(tank, atan2f(-ahead.x, ahead.y) * 180.0f / PI, Port3dsAimElevation(testAimSolution, testAimTilt),
+                     input);
 
     float gunElevation = tank->GunElevation * 180.0f / PI;
     testAimYawError = testAimSolution.yaw - tank->GunOrientation * 180.0f / PI;
@@ -2594,6 +2630,10 @@ void TestInputTally()
     snprintf(detail, sizeof(detail), "limit=%.0f,%.0f peak=%.1f,%.1f fast=%d/%d", PORT3DS_AIM_YAW_RATE,
              PORT3DS_AIM_ELEVATION_RATE, testAimYawPeak, testAimElevationPeak, testAimFastTurns, testAimTurns);
     PortDiagEvent("test input: aim turn", detail);
+    snprintf(detail, sizeof(detail), "tilt=%.0f steer=%.0f peak=%.1f above=%d seconds=%.1f longest=%.1f", testAimTilt,
+             Port3dsAimCeiling(testAimTilt) - PORT3DS_AIM_CAMERA_ELEVATION, testAimPitchPeak, testAimAboveSpells,
+             testAimAboveSeconds, testAimAboveLongest);
+    PortDiagEvent("test input: aim cap", detail);
     snprintf(detail, sizeof(detail), "off=%d samples=%d worst=%.1f", testRoadOff, testRoadSamples, testRoadWorst);
     PortDiagEvent("test input: road tally", detail);
     TestInputSnapPursuit("tally");
@@ -4142,11 +4182,14 @@ void TestInputCommandUpdate()
             break;
         case PORT3DS_SCRIPT_AIM_HELI:
             testAimOn = step.args[0] != 0;
+            testAimTilt = (float)step.args[1];
+            testAimAboveNow = false;
             testAimTarget = NULL;
             testAimPressFrames = 0;
             testAimLastShot = CWorld::Players[CWorld::PlayerInFocus].LastTimeBigGunFired;
             testRoadBlockWatch = true;
-            PortDiagEvent("test input: aimheli", testAimOn ? "on" : "off");
+            snprintf(detail, sizeof(detail), "on tilt=%d", step.args[1]);
+            PortDiagEvent("test input: aimheli", testAimOn ? detail : "off");
             break;
         case PORT3DS_SCRIPT_DRIVE:
             TestInputDriveStart((int)(&step - testInput.steps));
