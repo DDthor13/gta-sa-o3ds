@@ -1,0 +1,58 @@
+# Lowrider hydraulics challenge played to its end by the rhythm autoplay.
+# Use: emulator-run.py --until-control --hold 400 --hold-until 'clean exit'
+#      --capture-on 'test input: snap: \S+ ' --input-script FILE
+#      --sd-file GTASAsf1.b=SAVE
+# Expected duration: about three minutes from control to the exit.
+# SAVE is a saved game past the mission Cesar Vialpando with money for its
+# bet of 50. The mission is started again (index 19 in main.scm): with an
+# earlier attempt on record it hands over the lowrider without the visit to
+# the mod garage. The car is swept to the meeting, a move that passes through
+# buildings, so nothing before the challenge is a picture of play.
+# The rhythm command reads each cue from the beat window that the challenge's
+# own script asks for and pushes the C-Stick the way a player would.
+# A camera circles the car from 95.5 to 109.5 s, with the HUD hidden but for
+# the cue arrows and the verdict lines, which the mission itself draws.
+# Log lines: "test input: rhythm: cue N beat= type= at= hit +POINTS" or
+# "missed withheld|refused|late" for each cue, "at" in ms before the beat,
+# and "test input: rhythm tally" with the totals once the track is over.
+# A run passes on one tally line without a miss, the saved game reported as
+# unchanged, and a clean exit.
+0      loadsave 1
+10     name lowride
+20     fpslimit 30
+30     top2d 0
+40     bottom full
+50     time 17:00
+60     weather 1
+100    endmission
+500    rhythm 1
+# The mission starts at Sweet's house and waits at the garage in Willowfield
+600    warp 2653 -2009 0 13
+2500   mission 19
+12000  place 2653 -2009 0 13
+16000  A  # skip the mechanic's scene
+16300  -
+20000  sweep 1793 -1904 40
+46000  snap meet
+# End the challenger's line, accept the smallest bet, skip the girl's walk
+50000  A
+50300  -
+52000  A
+52300  -
+56000  A
+56300  -
+59000  A
+59300  -
+80000  snap game
+# The shot: from the front of the hopping car round its side to the back
+95000  hud 0
+95500  camorbit 6.2 1.3 36000 14000 30
+97000  snap orbit.start
+101500 snap orbit.mid
+106000 snap orbit.end
+110000 hud 1
+140000 snap late
+# The track is over near 163 s, and the mission ends after it
+180000 snap over
+184000 rhythm 0
+185000 quit

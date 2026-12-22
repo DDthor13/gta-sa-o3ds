@@ -43,6 +43,7 @@
 #include "vertex_path_3ds.h"
 #include "vfx_settings_3ds.h"
 #include "view_aspect_3ds.h"
+#include "Audio/AudioEngine.h"
 #include "Audio/audiozones.h"
 #include "Animation/CutsceneMgr.h"
 #include "Clothes/ClothesBuilder.h"
@@ -73,6 +74,7 @@
 #include "Core/Wanted.h"
 #include "Core/World.h"
 #include "Core/player.h"
+#include "Core/user.h"
 #include "Effects/fxManager.h"
 #include "Effects/fxSystem.h"
 #include "FrontEnd/Frontend.h"
@@ -135,6 +137,16 @@ const int TEST_CUT_LOAD_FRAMES = 1800;
 const float TEST_CUT_FADE = 1.0f;
 static_assert(PORT3DS_CUTSCENE_NAME == CUTSCENE_NAME_LENGTH, "a cutscene step holds any cutscene name");
 static_assert(PORT3DS_CUTSCENE_AREA_MAX == MAX_VISIBLE_AREAS - 1, "a cutscene step names any interior area");
+// Autoplay of the rhythm challenges, with the percentage of cues it leaves out:
+// - beats are numbered from the start of the track, and handled up to the last one
+// - the score at a press tells afterwards whether the challenge accepted it
+bool testRhythmOn, testRhythmPlaying, testRhythmPressed;
+int testRhythmMiss;
+int testRhythmLast, testRhythmBeat, testRhythmCue, testRhythmAt, testRhythmGap, testRhythmBefore;
+int testRhythmScore;
+int testRhythmCues, testRhythmHits, testRhythmRefused, testRhythmWithheld, testRhythmLate;
+// Text keys of the score counters that the challenges show while they take presses.
+const char *const testRhythmCounters[] = {"LOWR1", "DNC_001"};
 // Set while a script hides the top screen HUD and help texts.
 bool testHudHidden;
 // The game's script switches as they stood before, put back afterwards.
@@ -1009,6 +1021,114 @@ void TestInputAimApply(Port3dsInputState *input)
     }
 }
 
+// Read the score that a rhythm challenge shows, returning false while none is up.
+bool TestRhythmScore(int *score)
+{
+    for (int i = 0; i < NUM_ONSCREEN_COUNTERS; i++) {
+        const COnscreenCounterEntry &counter = CUserDisplay::OnscnTimer.CounterEntry[i];
+        for (int k = 0; counter.CounterIndex > 0 && k < 2; k++) {
+            if (strncmp(counter.CounterTextKey, testRhythmCounters[k], ONSCREEN_TEXT_KEY_LENGTH) == 0) {
+                *score = *(const Int32 *)&CTheScripts::ScriptSpace[counter.CounterIndex];
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+void TestRhythmLog(int beat, int cue, int at, const char *result)
+{
+    char detail[96];
+    snprintf(detail, sizeof(detail), "cue %d beat=%d type=%d at=%d %s", testRhythmCues, beat, cue, at, result);
+    PortDiagEvent("test input: rhythm", detail);
+}
+
+// Judge the last press by the challenge's score: only an accepted one raises it.
+void TestRhythmJudge()
+{
+    if (!testRhythmPressed)
+        return;
+    testRhythmPressed = false;
+    char result[32];
+    if (testRhythmScore > testRhythmBefore) {
+        testRhythmHits++;
+        snprintf(result, sizeof(result), "hit +%d", testRhythmScore - testRhythmBefore);
+    } else {
+        testRhythmRefused++;
+        snprintf(result, sizeof(result), "missed refused");
+    }
+    TestRhythmLog(testRhythmBeat, testRhythmCue, testRhythmAt, result);
+}
+
+// Log the played track's totals once, at its end or when the autoplay is switched off.
+void TestRhythmEnd()
+{
+    if (!testRhythmPlaying)
+        return;
+    TestRhythmJudge();
+    testRhythmPlaying = false;
+    char detail[128];
+    snprintf(detail, sizeof(detail), "cues=%d hits=%d missed=%d (withheld=%d refused=%d late=%d) score=%d",
+             testRhythmCues, testRhythmHits, testRhythmWithheld + testRhythmRefused + testRhythmLate,
+             testRhythmWithheld, testRhythmRefused, testRhythmLate, testRhythmScore);
+    PortDiagEvent("test input: rhythm tally", detail);
+}
+
+// Press the cues of a rhythm challenge from the beat window its own script reads.
+void TestRhythmApply(Port3dsInputState *input)
+{
+    const tBeatInfo *info = AudioEngine.GetBeatInfo();
+    if (!TestRhythmScore(&testRhythmScore) || !info->bBeatInfoPresent) {
+        TestRhythmEnd();
+        return;
+    }
+    // The window has no numbered beat once the last one has passed.
+    if (info->BeatNumber < 0)
+        return;
+    if (!testRhythmPlaying) {
+        testRhythmPlaying = true;
+        testRhythmLast = info->BeatNumber - 1;
+        testRhythmCues = testRhythmHits = testRhythmRefused = testRhythmWithheld = testRhythmLate = 0;
+        PortDiagEvent("test input: rhythm", "challenge started");
+    }
+    // Beats before the window's middle have passed, and the one there comes next.
+    int first = info->BeatNumber - BEAT_WINDOW_HALF;
+    if (testRhythmPressed) {
+        int slot = testRhythmBeat - first;
+        if (slot < 0 || !Port3dsRhythmHeld(info->BeatWindow[slot].Time, testRhythmGap))
+            TestRhythmJudge();
+    }
+    for (int slot = 0; slot <= BEAT_WINDOW_HALF; slot++) {
+        int beat = first + slot, cue = info->BeatWindow[slot].Type, at = info->BeatWindow[slot].Time;
+        if (beat <= testRhythmLast)
+            continue;
+        bool due = Port3dsRhythmDue(at, CTimer::GetTimeElapsedInMilliseconds());
+        if (!due && slot == BEAT_WINDOW_HALF)
+            break;
+        testRhythmLast = beat;
+        Port3dsInputState press;
+        memset(&press, 0, sizeof(press));
+        if (!Port3dsRhythmPress(cue, &press))
+            continue;
+        TestRhythmJudge();
+        bool withheld = Port3dsRhythmMissed(testRhythmCues++, testRhythmMiss);
+        if (withheld || !due) {
+            testRhythmWithheld += withheld ? 1 : 0;
+            testRhythmLate += withheld ? 0 : 1;
+            TestRhythmLog(beat, cue, at, withheld ? "missed withheld" : "missed late");
+            continue;
+        }
+        testRhythmPressed = true;
+        testRhythmBeat = beat;
+        testRhythmCue = cue;
+        testRhythmAt = at;
+        testRhythmGap = info->BeatWindow[slot + 1].Type > 0 ? info->BeatWindow[slot + 1].Time - at : 0;
+        testRhythmBefore = testRhythmScore;
+    }
+    if (testRhythmPressed)
+        Port3dsRhythmPress(testRhythmCue, input);
+}
+
 // Script state replaces native input
 void TestInputApply(Port3dsInputState *input)
 {
@@ -1065,6 +1185,8 @@ void TestInputApply(Port3dsInputState *input)
         *input = testInput.steps[step].input;
     if (testAimOn)
         TestInputAimApply(input);
+    if (testRhythmOn)
+        TestRhythmApply(input);
     if (testLockWatch && CTimer::GetTimeInMilliseconds() - testLockStart >= LOCK_AIM_DELAY_MS)
         input->buttons |= PORT3DS_BUTTON_R;
     bool halting = step >= 0 && testInput.steps[step].command == PORT3DS_SCRIPT_HALT && vehicle;
@@ -4230,6 +4352,8 @@ void TestInputCommandUpdate()
                 TestInputFireTestClear(ped);
             PortGyroCaptureStop();
             TestInputPhotoRestore();
+            TestRhythmEnd();
+            testRhythmOn = false;
             if (testHudHidden)
                 TestInputHud(true);
             testHealthHold = 0;
@@ -4301,6 +4425,13 @@ void TestInputCommandUpdate()
             break;
         case PORT3DS_SCRIPT_HUD:
             TestInputHud(step.args[0] != 0);
+            break;
+        case PORT3DS_SCRIPT_RHYTHM:
+            TestRhythmEnd();
+            testRhythmOn = step.args[0] != 0;
+            testRhythmMiss = step.args[1];
+            snprintf(detail, sizeof(detail), "%s miss=%d%%", testRhythmOn ? "on" : "off", testRhythmMiss);
+            PortDiagEvent("test input: rhythm", detail);
             break;
         default:
             break;

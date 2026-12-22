@@ -1,0 +1,37 @@
+# Club dance challenge played to its end by the rhythm autoplay.
+# Use: emulator-run.py --until-control --hold 330 --hold-until 'clean exit'
+#      --capture-on 'test input: snap: \S+ ' --input-script FILE
+# Expected duration: about two and a half minutes from control to the exit.
+# The player enters the Alhambra club and is set down on the dance floor's
+# marker, which starts the challenge in free roam with a partner picked by
+# the game. A date brings the girlfriend instead and needs a saved game.
+# The rhythm command reads each cue from the beat window that the challenge's
+# own script asks for and pushes the Circle Pad the way a player would.
+# A camera circles the dancers from 40 to 56 s, with the HUD hidden but for
+# the cue arrows, the verdict lines and the quit hint, which the challenge
+# itself draws.
+# Log lines: "test input: rhythm: cue N beat= type= at= hit +POINTS" or
+# "missed withheld|refused|late" for each cue, "at" in ms before the beat,
+# and "test input: rhythm tally" with the totals once the track is over.
+# A run passes on one tally line without a miss and a clean exit.
+0      name dance
+20     fpslimit 30
+30     top2d 0
+40     bottom full
+100    endmission
+500    rhythm 1
+600    enex BAR1 488 -14 0 1001
+4000   snap floor
+20000  snap game
+# The shot: slowly past the side of the pair, who dance face to face
+39500  hud 0
+40000  camorbit 3.6 0.7 56000 16000 40
+42000  snap orbit.start
+46500  snap orbit.mid
+51000  snap orbit.end
+57000  hud 1
+90000  snap late
+# The track is over near 128 s, then the player has the floor again
+136000 snap over
+139000 rhythm 0
+140000 quit
