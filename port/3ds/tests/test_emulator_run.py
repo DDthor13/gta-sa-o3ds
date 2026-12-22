@@ -535,6 +535,50 @@ sdmc_directory=/private/assets/
         self.assertEqual([call.args[0].name for call in calls], ["log-01", "log-02", "jit"])
         self.assertEqual({call.args[1] for call in calls}, {(emulator_run.RPC_ADDRESS[0], port)})
 
+    def test_hold_captures_a_matching_line_that_arrived_with_the_marker(self):
+        def marker(game):
+            # One read of the log finds the marker and the snap that follows it at once
+            game.write("[0] test input: snap: before.0 clock=12:00")
+            game.write("[0] test switch: player control")
+            game.write("[200] test input: snap: first.0 clock=12:00")
+            game.write("[200] dbg: counters of the snap")
+
+        def second(game):
+            game.write("[3000] test input: snap: second.0 clock=12:00")
+
+        extra = {"capture_on": r"test input: snap: \S+ "}
+        result, _, _ = self.run_scripted_attempt([marker, second], hold=3, limit=400, extra=extra)
+        self.assertEqual([(c["name"], c["line"]) for c in result["log_captures"]],
+                         [("log-01", "[200] test input: snap: first.0 clock=12:00"),
+                          ("log-02", "[3000] test input: snap: second.0 clock=12:00")])
+        # The first one is taken as the hold begins
+        self.assertEqual(result["log_captures"][0]["seconds"], 0.0)
+        self.assertEqual([call.args[0].name for call in self.capture.call_args_list], ["log-01", "log-02", "jit"])
+
+    def test_hold_ends_at_once_at_a_matching_line_that_arrived_with_the_marker(self):
+        later = []
+
+        def marker(game):
+            game.write("[0] test switch: player control")
+            game.write("[150] exit requested: Script")
+            game.write("[160] clean exit: Script")
+
+        with mock.patch("sys.stdout", io.StringIO()):
+            result, _, _ = self.run_scripted_attempt([marker, lambda game: later.append(game)], hold=60, limit=400,
+                                                     extra={"hold_until": r"clean exit"})
+        # No wait of the hold ran: the step after the marker never came
+        self.assertEqual((result["left"], later), ("Script", []))
+
+    def test_lines_count_from_the_one_after_the_marker(self):
+        after = emulator_run.after_marker
+        text = "[0] early\n[1] test switch: player control\n[2] snap\n[3] test switch: player control\n"
+        self.assertEqual(text[after(text, "test switch: player control"):], "[2] snap\n[3] test switch: player control\n")
+        self.assertEqual(text[after(text, "[3] test switch"):], "")
+        # Nothing counts before a marker whose line is unfinished, an absent one, or none
+        for partial, marker in (("[0] early\n[1] test switch: player con", "test switch"), (text, "state: GS_FRONTEND"),
+                                (text, None), ("", "test switch")):
+            self.assertEqual(after(partial, marker), len(partial))
+
     # Verify hold ends after capturing the matching log line
     def test_hold_ends_at_the_matching_log_line(self):
         def marker(game):

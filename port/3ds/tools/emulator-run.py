@@ -66,7 +66,10 @@ writes its snap line a few frozen frames in, so that
 capture lands in the freeze. The shorter 'snap: \\S+ ' also matches the counter
 lines the game writes with each snap, so one snap would give many captures.
 
---hold-until REGEX ends the hold at the first log line written during it that
+--capture-on and --hold-until read every log line that follows the marker's,
+also one the game wrote before the hold began, such as a snap a script takes
+within a second of player control. Its capture is taken when the hold begins.
+--hold-until REGEX ends the hold at the first such line that
 matches, after the --capture-on capture of that line, so a script that ends in
 a snap does not wait out the longest --hold. A run whose game leaves by itself,
 such as a script's quit step logging "clean exit:", skips the final capture and
@@ -937,14 +940,22 @@ def run_timeline(stream, sightings, marker, launched, ended):
     return events
 
 
-def hold_run(pid, emulator_log, seconds, native=None, captures=None, log_captures=None, stop=None):
+def after_marker(text, marker):
+    # Where the lines after the marker's line begin
+    # - the end of the text without a marker, or while its line is unfinished
+    found = text.find(marker) if marker else -1
+    line_end = text.find("\n", found) if found >= 0 else -1
+    return line_end + 1 if line_end >= 0 else len(text)
+
+
+def hold_run(pid, emulator_log, seconds, native=None, captures=None, log_captures=None, stop=None, marker=None):
     start = time.monotonic()
     deadline = start + seconds
     # Captures tuple stores directory, interval, taken list, and RPC address
     next_capture = captures[1] if captures else None
     # Log captures tuple stores directory, regex, taken list, and address
-    # - only lines written during the hold count
-    scanned = len(native.text()) if native is not None and (log_captures or stop) else 0
+    # - the marker's poll may have read later lines too, and they count
+    scanned = after_marker(native.text(), marker) if native is not None and (log_captures or stop) else 0
     while time.monotonic() < deadline:
         if native is not None:
             native.poll()
@@ -1420,7 +1431,7 @@ def run_attempt(options, profile, app, mode):
                                         (RPC_ADDRESS[0], rpc_port))
                     # Stop the hold early when a log line matches --hold-until
                     stop = re.compile(options.hold_until) if getattr(options, "hold_until", None) else None
-                    hold_run(pid, emulator_log, options.hold, native, captures, log_captures, stop)
+                    hold_run(pid, emulator_log, options.hold, native, captures, log_captures, stop, options.marker)
                     emulator_text = emulator_log.read_text(encoding="utf-8", errors="replace")
                 if asked and result["marker_seen"]:
                     check_top_mode(native.text(), True, asked, bool(presentation))
@@ -1820,14 +1831,14 @@ def parse_args():
                         help="imply --new-game and wait until the player has control")
     parser.add_argument("--hold", type=float, default=0, help="seconds to keep running after the marker")
     parser.add_argument("--hold-until", metavar="REGEX",
-                        help="end the hold at the first log line written during it that matches, after any "
+                        help="end the hold at the first log line after the marker's that matches, after any "
                              "--capture-on capture of that line; --hold stays the longest wait")
     parser.add_argument("--input-script", type=Path,
                         help="imply --new-game and drive the controls from this script after player control")
     parser.add_argument("--capture-every", type=float, default=0,
                         help="also capture both screens every this many seconds of the hold, under captures/")
     parser.add_argument("--capture-on", metavar="REGEX",
-                        help="also capture both screens when a log line written during the hold matches, "
+                        help="also capture both screens when a log line after the marker's matches, "
                              "under captures/log-NN/")
     parser.add_argument("--draw-distance", metavar="SCALE",
                         help="write this draw distance scale file for this run (the game clamps 0.3 to 1.0)")
