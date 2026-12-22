@@ -124,6 +124,15 @@ void PortDiagEvent(const char *event, const char *detail)
     if (strcmp(event, "memory decoder") == 0)
         snprintf(decoderEvent, sizeof(decoderEvent), "%s", detail);
 }
+
+// A decoder that is refused memory gives up its track, which must not end the game.
+void *PortHeapShort(size_t, uint32_t)
+{
+    printf("FAIL: a decoder asked for the out of memory message\n");
+    failures++;
+    return NULL;
+}
+
 void PortDiagFailure(const char *, const char *, int) {}
 void PortDiagReport(const char *event, const char *detail) { PortDiagEvent(event, detail); }
 
