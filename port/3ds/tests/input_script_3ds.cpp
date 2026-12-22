@@ -1059,6 +1059,9 @@ static void CheckWanted()
     CHECK(script.steps[0].command == PORT3DS_SCRIPT_WANTED && script.steps[0].args[0] == 0);
     CHECK(script.steps[1].command == PORT3DS_SCRIPT_WANTED && script.steps[1].args[0] == 4);
     CHECK(script.steps[2].command == PORT3DS_SCRIPT_WANTED && script.steps[2].args[0] == 6);
+    CHECK(Port3dsParseInputScript("0 wanted clean\n", &script) == 0);
+    CHECK(script.steps[0].args[0] == 0 && script.steps[0].args[1] == 0);
+    CHECK(Port3dsParseInputScript("0 wanted clean 1\n", &script) == 1);
     CHECK(Port3dsParseInputScript("0 wanted\n", &script) == 1);
     CHECK(Port3dsParseInputScript("0 wanted -1\n", &script) == 1);
     CHECK(Port3dsParseInputScript("0 wanted 7\n", &script) == 1);
@@ -1419,6 +1422,48 @@ static void CheckAirCommands()
     aim.pitchRate = -10.0f;
     Port3dsFlightSteer(aim, &input);
     CHECK(input.circleX < -40 && input.circleX > -80 && input.circleY < -40 && input.circleY > -80);
+}
+
+// Verify airborne start and level flight command syntax, the point flown at, and the throttle.
+static void CheckFlight()
+{
+    CHECK(Port3dsParseInputScript("0 airstart 7500 -2478 200 110 60\n10 fly 1477 1640 80 45\n20 snap a\n30 FLY -\n",
+                                  &script) == 0);
+    CHECK(script.count == 4);
+    CHECK(script.steps[0].command == PORT3DS_SCRIPT_AIR_START && !script.steps[0].steer &&
+          script.steps[0].args[0] == 7500 && script.steps[0].args[1] == -2478 && script.steps[0].args[2] == 200 &&
+          script.steps[0].args[3] == 110 && script.steps[0].args[4] == 60);
+    CHECK(script.steps[1].command == PORT3DS_SCRIPT_FLY && !script.steps[1].steer &&
+          script.steps[1].args[0] == 1477 && script.steps[1].args[1] == 1640 && script.steps[1].args[2] == 80 &&
+          script.steps[1].args[3] == 45 && script.steps[1].args[4] == 1);
+    CHECK(script.steps[3].command == PORT3DS_SCRIPT_FLY && script.steps[3].args[4] == 0);
+    static const char *const bad[] = {"0 airstart 1 2 3 4",      "0 airstart 1 2 3 4 5 6", "0 airstart 10001 2 3 4 5",
+                                      "0 airstart 1 2 -1 4 5",   "0 airstart 1 2 3 361 5", "0 airstart 1 2 3 4 101",
+                                      "0 fly",                   "0 fly 1 2 3",            "0 fly 1 2 3 0",
+                                      "0 fly 1 2 3 101",         "0 fly 1 2 1001 5",       "0 fly 1 2 3 4 5",
+                                      "0 fly - 1"};
+    for (unsigned i = 0; i < sizeof(bad) / sizeof(bad[0]); i++)
+        CHECK(Port3dsParseInputScript(bad[i], &script) == 1);
+
+    Port3dsScriptStep step;
+    memset(&step, 0, sizeof(step));
+    step.args[0] = 1000;
+    float x, y;
+    // Far off the plane flies at the target, near and past it along the same line
+    CHECK(!Port3dsFlightPoint(step, 0.0f, 0.0f, 100.0f, 30.0f, &x, &y) && x == 1000.0f && y == 0.0f);
+    CHECK(!Port3dsFlightPoint(step, 0.0f, 0.0f, 900.0f, 30.0f, &x, &y) && x == 1100.0f && y == 0.0f);
+    CHECK(Port3dsFlightPoint(step, 0.0f, 0.0f, 1050.0f, -30.0f, &x, &y) && x == 1250.0f && y == 0.0f);
+    CHECK(Port3dsFlightPoint(step, 1000.0f, 0.0f, 900.0f, 0.0f, &x, &y));
+
+    Port3dsInputState input;
+    memset(&input, 0, sizeof(input));
+    Port3dsFlightPace(40.0f, 45.0f, &input);
+    CHECK(input.buttons == PORT3DS_BUTTON_A);
+    input.buttons = 0;
+    Port3dsFlightPace(47.0f, 45.0f, &input);
+    CHECK(input.buttons == 0);
+    Port3dsFlightPace(50.0f, 45.0f, &input);
+    CHECK(input.buttons == PORT3DS_BUTTON_X);
 }
 
 // Verify throttle, braking, reversing and passed-target detection for driven steps.
@@ -2270,6 +2315,7 @@ int main()
     CheckGyroRateAndLockTest();
     CheckStripCommands();
     CheckAirCommands();
+    CheckFlight();
     CheckDrive();
     CheckChase();
     CheckAim();

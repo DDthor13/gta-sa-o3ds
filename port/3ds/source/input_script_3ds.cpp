@@ -110,6 +110,10 @@ const long MISSION_LOCAL_MAX = 1023;
 const long MISSION_VALUE_MAX = 1000000;
 // Longest distance in metres at which a scripted plane may fire.
 const long AIM_JET_RANGE_MAX = 500;
+// Bounds of scripted flight, which reaches past the map's edge, and its braking margin.
+const long FLIGHT_PLACE_MAX = 10000;
+const long FLIGHT_SPEED_MAX = 100;
+const float FLIGHT_BRAKE_MARGIN = 4.0f;
 // Bank per degree of bearing, then stick share per degree and per degree each second.
 const float FLIGHT_BANK_GAIN = 4.0f;
 const float FLIGHT_BANK_EXTRA = 20.0f;
@@ -192,6 +196,8 @@ const CommandName commandNames[] = {
     {"mvar", PORT3DS_SCRIPT_MISSION_VAR},
     {"await", PORT3DS_SCRIPT_AWAIT},
     {"aimjet", PORT3DS_SCRIPT_AIM_JET},
+    {"airstart", PORT3DS_SCRIPT_AIR_START},
+    {"fly", PORT3DS_SCRIPT_FLY},
 };
 
 struct ButtonName
@@ -447,6 +453,14 @@ bool ParseCameraPoint(char **fields, long *value)
            ParseMetres(fields[2], -HEIGHT_MAX, INTERIOR_HEIGHT_MAX, &value[2]);
 }
 
+// Parse the place of a plane, which may lie beyond the map.
+bool ParseFlightPlace(char **fields, long *value)
+{
+    return ParseNumber(fields[0], -FLIGHT_PLACE_MAX, FLIGHT_PLACE_MAX, &value[0]) &&
+           ParseNumber(fields[1], -FLIGHT_PLACE_MAX, FLIGHT_PLACE_MAX, &value[1]) &&
+           ParseNumber(fields[2], 0, HEIGHT_MAX, &value[2]);
+}
+
 // Body part names of the clothes command, as the game's clothing rules spell them.
 const char *const clothesPartNames[PORT3DS_CLOTHES_PARTS] = {"torso", "head",    "legs", "feet",  "necklace",
                                                              "watch", "glasses", "hat",  "extra1"};
@@ -558,6 +572,8 @@ bool ParseCommand(int command, char **fields, int count, Port3dsScriptStep *step
         value[4] = count == 4;
         break;
     case PORT3DS_SCRIPT_WANTED:
+        if (count == 1 && strcasecmp(fields[0], "clean") == 0)
+            break;
         value[1] = 6;
         if (count < 1 || count > 2 || !ParseNumber(fields[0], 0, 6, &value[0]) ||
             (count == 2 && !ParseNumber(fields[1], value[0] > 0 ? value[0] : 1, 6, &value[1])))
@@ -1050,6 +1066,19 @@ bool ParseCommand(int command, char **fields, int count, Port3dsScriptStep *step
     case PORT3DS_SCRIPT_AIM_JET:
         if (count != 1 || !ParseNumber(fields[0], 0, AIM_JET_RANGE_MAX, &value[0]))
             return false;
+        break;
+    case PORT3DS_SCRIPT_AIR_START:
+        if (count != 5 || !ParseFlightPlace(fields, value) ||
+            !ParseNumber(fields[3], -HEADING_MAX, HEADING_MAX, &value[3]) ||
+            !ParseNumber(fields[4], 0, FLIGHT_SPEED_MAX, &value[4]))
+            return false;
+        break;
+    case PORT3DS_SCRIPT_FLY:
+        if (count == 1 && strcmp(fields[0], "-") == 0)
+            break;
+        if (count != 4 || !ParseFlightPlace(fields, value) || !ParseNumber(fields[3], 1, FLIGHT_SPEED_MAX, &value[3]))
+            return false;
+        value[4] = 1;
         break;
     }
     step->command = command;
@@ -1703,6 +1732,31 @@ void Port3dsFlightSteer(const Port3dsFlightAim &aim, Port3dsInputState *input)
     input->circleX = FlightStick(roll);
     // Pulling the Circle Pad down raises the nose.
     input->circleY = -FlightStick(pull);
+}
+
+bool Port3dsFlightPoint(const Port3dsScriptStep &step, float startX, float startY, float x, float y, float *pointX,
+                        float *pointY)
+{
+    float dx = (float)step.args[0] - startX, dy = (float)step.args[1] - startY;
+    float length = sqrtf(dx * dx + dy * dy);
+    *pointX = (float)step.args[0];
+    *pointY = (float)step.args[1];
+    if (length < 1.0f)
+        return true;
+    float along = ((x - *pointX) * dx + (y - *pointY) * dy) / length;
+    if (along > -PORT3DS_FLIGHT_LEAD) {
+        *pointX += dx / length * (along + PORT3DS_FLIGHT_LEAD);
+        *pointY += dy / length * (along + PORT3DS_FLIGHT_LEAD);
+    }
+    return along >= 0.0f;
+}
+
+void Port3dsFlightPace(float speed, float wanted, Port3dsInputState *input)
+{
+    if (speed < wanted)
+        input->buttons |= PORT3DS_BUTTON_A;
+    else if (speed > wanted + FLIGHT_BRAKE_MARGIN)
+        input->buttons |= PORT3DS_BUTTON_X;
 }
 
 void Port3dsCameraTrackOffset(const Port3dsScriptStep &step, float heading, float *x, float *y, float *z)
