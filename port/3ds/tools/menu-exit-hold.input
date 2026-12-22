@@ -77,4 +77,8 @@
 58650  A
 60000  -                # x=255: accelerating goes on without a new press
 60500  snap drive
-61500  quit
+61000  R                # handbrake, then Select while it is down
+61500  R+SELECT
+62000  R                # r1=255: Select leaves a held button as it was
+62500  -
+66000  quit             # leaves time for the last picture

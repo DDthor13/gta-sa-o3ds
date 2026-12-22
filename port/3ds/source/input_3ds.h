@@ -93,6 +93,9 @@ struct Port3dsChordState
     bool selectHeld;
     bool selectChordUsed;
     unsigned suppressedPartners;
+    // Partner buttons down last frame, and those of them down before Select.
+    unsigned partnersHeld;
+    unsigned heldBeforeSelect;
 };
 
 int Port3dsClampCStickSensitivity(int pct);

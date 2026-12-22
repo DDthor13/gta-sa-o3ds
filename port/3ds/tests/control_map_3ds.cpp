@@ -107,6 +107,29 @@ static void CheckSwap()
     CHECK(strcmp(Port3dsJoyButtonInputName(map, 12), "Start") == 0);
     CHECK(strcmp(Port3dsJoyButtonInputName(map, 13), "D-Pad Up") == 0);
 
+    // R held before Select keeps its function in this layout while L chords.
+    Port3dsAssignButton(&map, PORT3DS_MAP_R, PORT3DS_MAP_L);
+    const unsigned frames[][2] = {
+        {PORT3DS_BUTTON_R, 1u << PORT3DS_MAP_L},
+        {PORT3DS_BUTTON_SELECT | PORT3DS_BUTTON_R, 1u << PORT3DS_MAP_L},
+        {PORT3DS_BUTTON_SELECT | PORT3DS_BUTTON_R | PORT3DS_BUTTON_L,
+         1u << PORT3DS_MAP_L | 1u << PORT3DS_MAP_SELECT},
+        {PORT3DS_BUTTON_SELECT | PORT3DS_BUTTON_L, 1u << PORT3DS_MAP_SELECT},
+        {PORT3DS_BUTTON_L, 0},
+        {0, 0},
+        {PORT3DS_BUTTON_L, 1u << PORT3DS_MAP_R},
+        {PORT3DS_BUTTON_SELECT | PORT3DS_BUTTON_L, 1u << PORT3DS_MAP_R},
+    };
+    Port3dsChordState chord = {};
+    remap = Port3dsRemapState();
+    for (unsigned i = 0; i < sizeof(frames) / sizeof(frames[0]); i++) {
+        const Port3dsInputState input = {frames[i][0], 0, 0, 0, 0};
+        state = MapInput(input, &chord);
+        Port3dsRemapButtons(map, false, &remap, &state);
+        CHECK(Port3dsHeldMapInputs(state) == frames[i][1]);
+    }
+    Port3dsAssignButton(&map, PORT3DS_MAP_R, PORT3DS_MAP_R);
+
     // Repeating the current assignment and unknown ids change nothing.
     const Port3dsControlMap before = map;
     CHECK(Port3dsAssignButton(&map, PORT3DS_MAP_A, PORT3DS_MAP_A) == -1);
