@@ -45,6 +45,8 @@ void PortPostEffectsNoteFilter(RwRGBA col1, RwRGBA col2);
 void PortTestDrawIm2DLines();
 // True while a script hides the top screen HUD for a shot.
 bool PortTestHudHidden();
+// True while a text about to be printed on the top screen is left out of a shot.
+bool PortTestTextsHidden();
 #endif
 
 #endif

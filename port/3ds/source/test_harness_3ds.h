@@ -29,6 +29,8 @@ int PortTestHarnessBottomScreenMode(int persisted);
 int PortTestHarnessTopHudMode(int persisted);
 // True while a script hides the top screen HUD for a shot.
 bool PortTestHudHidden();
+// True while a text about to be printed on the top screen is left out of a shot.
+bool PortTestTextsHidden();
 bool PortTestHarnessNewGameActive();
 bool PortTestHarnessShouldAutoStartNewGame();
 bool PortTestControlLogged();
@@ -68,6 +70,10 @@ static inline int PortTestHarnessTopHudMode(int persisted)
     return persisted;
 }
 static inline bool PortTestHudHidden()
+{
+    return false;
+}
+static inline bool PortTestTextsHidden()
 {
     return false;
 }

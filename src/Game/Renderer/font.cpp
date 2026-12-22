@@ -925,6 +925,11 @@ void CFont::PrintStringFromBottom(float x, float Bottomy, char *pCharacters)
 
 void CFont::PrintString(float x, float y, char *pCharacters)
 {
+#if defined(PLATFORM_3DS) && defined(GTASA_3DS_TEST_HARNESS)
+    // Only the drawing is left out, so messages and titles keep their timing.
+    if (PortTestTextsHidden())
+        return;
+#endif
     if (*pCharacters != '*' && *pCharacters != '\0')
     {
         if (Details.Background)

@@ -1563,6 +1563,11 @@ static void DrawSubtitleBackground(float x, float y, char *pText)
     const int32 background = GetSubtitleSetting(SUBTITLE_SETTING_BACKGROUND);
     if (background == SUBTITLE_BACKGROUND_OFF)
         return;
+#if defined(PLATFORM_3DS) && defined(GTASA_3DS_TEST_HARNESS)
+    // The box goes with its text when a scripted shot leaves texts out.
+    if (PortTestTextsHidden())
+        return;
+#endif
     CRect box;
     CFont::GetTextRect(&box, x, y, pText);
     if (CFont::GetNumberLines(x, y, pText) == 1)

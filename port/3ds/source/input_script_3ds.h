@@ -241,11 +241,13 @@ enum Port3dsScriptCommand
     // - it turns cutscenes 1 on; cutscenes 0 while it plays skips the rest of it
     // - a name the cutscene archive does not hold is refused with a log line
     PORT3DS_SCRIPT_CUTSCENE,
-    // hud 0|1: hide the top screen HUD and help texts for a shot, or put them back:
+    // hud 0 [texts] / hud 1: hide the top screen HUD and help texts for a shot, or put them back:
     // - 0 holds the game's script switches for player info, radar, names and markers off
     // - the crosshair, mission timers and frame rate counter are left out as well
     // - a help text on screen or coming up meanwhile is dropped
-    // - mission text lines, subtitles and titles are not hidden
+    // - mission text lines, subtitles, titles and the radio station name stay
+    // - 0 texts leaves out every text of the top screen as well, and 0 alone draws them again
+    // - a text left out runs its time as if it were seen, and the pause menu keeps its texts
     // - 1 puts the switches back as they stood; the bottom screen is never changed
     PORT3DS_SCRIPT_HUD,
 };
@@ -324,7 +326,7 @@ struct Port3dsScriptStep
     // body: FAT, MUSCLE
     // vehicle and train: X, Y, H, SPEED, Z or PORT3DS_SCRIPT_NO_HEIGHT, model or kind as label
     // cutscene: AREA
-    // hud: shown
+    // hud: shown, texts hidden
     int args[5];
     char label[PORT3DS_SCRIPT_LABEL];
 };
