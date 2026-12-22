@@ -15,8 +15,9 @@
 # gap between them is a time limit and not a wait.
 # Log lines: cannon, heli hit, roadblock, leg, road, aim, pursuit, tally,
 # aim cone, aim turn, road tally, stuck, stuck pair. The pursuit line gives
-# at each snap the stars, the police helicopters in the air, the roadblocks
-# met, the tank's health and the law enforcement vehicles by model. The road
+# at each snap the stars, the police helicopters in the air, the news
+# helicopter the game sends as the second one, the roadblocks met, the
+# tank's health and the law enforcement vehicles by model. The road
 # tally counts samples off the road, and the stuck lines name vehicles
 # wedged into each other.
 # A run passes on two leg lines, a road tally near zero, the tally line and

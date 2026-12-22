@@ -878,12 +878,23 @@ CAutomobile *TestInputPlayerRhino()
     return vehicle && vehicle->GetModelIndex() == MODEL_RHINO ? (CAutomobile *)vehicle : NULL;
 }
 
-// Return true for a police helicopter that has not been brought down.
-bool TestInputHeliAlive(CVehicle *vehicle)
+// Return true for a helicopter of the given model that has not been brought down.
+bool TestInputHeliModelAlive(CVehicle *vehicle, int model)
 {
-    return vehicle && vehicle->GetModelIndex() == MODEL_POLMAV && !vehicle->m_nPhysicalFlags.bRenderScorched &&
+    return vehicle && vehicle->GetModelIndex() == model && !vehicle->m_nPhysicalFlags.bRenderScorched &&
            !vehicle->m_nVehicleFlags.bIsDrowning && vehicle->m_nHealth > 0.0f &&
            vehicle->AutoPilot.Mission != CAutoPilot::MISSION_HELI_CRASH_AND_BURN;
+}
+
+bool TestInputHeliAlive(CVehicle *vehicle)
+{
+    return TestInputHeliModelAlive(vehicle, MODEL_POLMAV);
+}
+
+// The game sends a news helicopter as the second one beside the police.
+bool TestInputNewsHeliAlive(CVehicle *vehicle)
+{
+    return TestInputHeliModelAlive(vehicle, MODEL_VCNMAV);
 }
 
 // Return true for a police helicopter still flying under its own control.
@@ -2273,7 +2284,7 @@ void TestInputSnapFires(const Port3dsScriptStep &step)
 }
 
 // Log what the game has sent after the player, as a labeled snap finds it:
-// - the wanted stars, police helicopters not brought down, and roadblocks met so far
+// - the wanted stars, police and news helicopters not brought down, and roadblocks met so far
 // - the health of the player's vehicle
 // - law enforcement vehicles on the ground by model, without wrecks and the player's own
 void TestInputSnapPursuit(const char *label)
@@ -2282,7 +2293,7 @@ void TestInputSnapPursuit(const char *label)
     CVehicle *own = FindPlayerVehicle();
     Port3dsPursuitCount units;
     memset(&units, 0, sizeof(units));
-    int helis = 0;
+    int helis = 0, news = 0;
     CVehiclePool &pool = CPools::GetVehiclePool();
     for (int i = 0; i < pool.GetSize(); i++) {
         CVehicle *vehicle = pool.GetSlot(i);
@@ -2290,12 +2301,14 @@ void TestInputSnapPursuit(const char *label)
             continue;
         if (TestInputHeliAlive(vehicle))
             helis++;
+        else if (TestInputNewsHeliAlive(vehicle))
+            news++;
         else if (vehicle->IsLawEnforcementVehicle() && vehicle->GetStatus() != STATUS_WRECKED)
             Port3dsPursuitAdd(&units, vehicle->GetModelIndex());
     }
     char detail[200];
-    int used = snprintf(detail, sizeof(detail), "%s wanted=%d helis=%d roadblocks=%d vehicle=%.0f units=%d", label,
-                        ped ? (int)ped->GetWantedLevel() : 0, helis, testRoadBlocksScript + testRoadBlocksDynamic,
+    int used = snprintf(detail, sizeof(detail), "%s wanted=%d helis=%d news=%d roadblocks=%d vehicle=%.0f units=%d", label,
+                        ped ? (int)ped->GetWantedLevel() : 0, helis, news, testRoadBlocksScript + testRoadBlocksDynamic,
                         own ? own->m_nHealth : 0.0f, units.total);
     if (used < (int)sizeof(detail))
         Port3dsPursuitText(units, detail + used, (int)sizeof(detail) - used);
