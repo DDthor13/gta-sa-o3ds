@@ -1624,6 +1624,7 @@ void TestInputHelis(CPlayerPed *ped, int count)
 
 void TestInputSnapReport(const Port3dsScriptStep &step);
 void TestInputSnapLine(const Port3dsScriptStep &step);
+void TestInputTrafficReport(const char *label);
 void TestInputSnapCounters(const Port3dsScriptStep &step);
 
 // Return the wheel-contact ride height above ground for a scripted vehicle.
@@ -2138,6 +2139,8 @@ void TestInputSnapLine(const Port3dsScriptStep &step)
             snprintf(detail + used, sizeof(detail) - used, " want=%s/%s", clock, weather);
         }
         PortDiagEvent("test input: snap", detail);
+        if (testTrafficOff)
+            TestInputTrafficReport(step.label);
         if (testPostFxActive && testLastFilterValid) {
             char fxDetail[128];
             snprintf(fxDetail, sizeof(fxDetail), "label=%s col1=%u,%u,%u,%u col2=%u,%u,%u,%u", step.label,
@@ -2609,6 +2612,36 @@ void TestInputTrafficCount(int *peds, int *vehicles)
     CVehiclePool &vehiclePool = CPools::GetVehiclePool();
     for (int i = 0; i < vehiclePool.GetSize(); i++)
         *vehicles += vehiclePool.GetSlot(i) != NULL;
+}
+
+// Log the vehicles near the player, his own left out, while traffic is off.
+void TestInputTrafficReport(const char *label)
+{
+    CVehiclePool &pool = CPools::GetVehiclePool();
+    const CVehicle *own = FindPlayerVehicle();
+    const CVector player = FindPlayerCoors();
+    int random = 0, parked = 0, mission = 0, nearestModel = -1;
+    float nearest = TRAFFIC_CLEAR_RANGE;
+    for (int i = 0; i < pool.GetSize(); i++) {
+        const CVehicle *vehicle = pool.GetSlot(i);
+        if (!vehicle || vehicle == own)
+            continue;
+        const float distance = (vehicle->GetPosition() - player).Magnitude();
+        if (distance > TRAFFIC_CLEAR_RANGE)
+            continue;
+        const int source = vehicle->GetVehicleCreatedBy();
+        random += source == RANDOM_VEHICLE;
+        parked += source == PARKED_VEHICLE;
+        mission += source != RANDOM_VEHICLE && source != PARKED_VEHICLE;
+        if (distance < nearest) {
+            nearest = distance;
+            nearestModel = vehicle->GetModelIndex();
+        }
+    }
+    char detail[128];
+    snprintf(detail, sizeof(detail), "%s others=%d random=%d parked=%d mission=%d nearest=%d dist=%.0f", label,
+             random + parked + mission, random, parked, mission, nearestModel, nearestModel < 0 ? 0.0f : nearest);
+    PortDiagEvent("test input: traffic", detail);
 }
 
 // Toggle ambient traffic spawning and nearby world population.
@@ -3661,16 +3694,6 @@ void TestInputCommandUpdate()
         CClock::SetGameClock(testClockHours, testClockMinutes, 0);
     if (testWeatherHeld)
         CWeather::ForceWeatherNow(testWeatherType);
-    // Reassert custom density multipliers because game scripts periodically reset them.
-    if (testDensityHeld) {
-        CPopulation::PedDensityMultiplier = testDensityPeds / 100.0f;
-        CCarCtrl::CarDensityMultiplier = testDensityCars / 100.0f;
-    }
-    // Keep spawn densities at zero while traffic is disabled.
-    if (testTrafficOff) {
-        CPopulation::PedDensityMultiplier = 0.0f;
-        CCarCtrl::CarDensityMultiplier = 0.0f;
-    }
     // Maintain scripted wanted stars and keep random heli slots occupied by scripted helis.
     if (testWantedLevel > 0 && ped) {
         CWanted::SetMaximumWantedLevel(testWantedMax);
@@ -4757,6 +4780,28 @@ void PortTestDrawIm2DLines()
         pointIndices[i] = (RwImVertexIndex)(7 - i);
     }
     RwIm2DRenderIndexedPrimitive_BUGFIX(rwPRIMTYPEPOINTLIST, idxPoints, 8, pointIndices, 8);
+}
+
+// Set the scripted densities again after the game scripts and before anything spawns.
+// The end of any mission puts both multipliers back to one in the middle of a frame.
+void PortTestTrafficUpdate()
+{
+    if (!testInputActive)
+        return;
+    if (testDensityHeld) {
+        CPopulation::PedDensityMultiplier = testDensityPeds / 100.0f;
+        CCarCtrl::CarDensityMultiplier = testDensityCars / 100.0f;
+    }
+    if (testTrafficOff) {
+        CPopulation::PedDensityMultiplier = 0.0f;
+        CCarCtrl::CarDensityMultiplier = 0.0f;
+    }
+}
+
+// True while a script keeps the parked car generators from making cars.
+bool PortTestTrafficOff()
+{
+    return testInputActive && testTrafficOff;
 }
 
 // Run the scripted camera after the world has moved and before the camera is processed.
