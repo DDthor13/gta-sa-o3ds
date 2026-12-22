@@ -31,6 +31,26 @@ const long VEHICLE_LOD_MIN = 300;
 const long VEHICLE_LOD_MAX = 1000;
 // Maximum sweep movement speed in metres per second.
 const long SWEEP_SPEED_MAX = 60;
+// Maximum scripted driving speed in metres per second.
+const long DRIVE_SPEED_MAX = 40;
+// Stick deflection above which a driven turn slows down, near 30 degrees off.
+const int DRIVE_TURN_STICK = 104;
+// Driven steering starts outside the Circle Pad deadzone and grows faster.
+const int DRIVE_STEER_MIN = 40;
+const int DRIVE_STEER_IDLE = 4;
+// Cannon aiming deadband and full-deflection error in degrees.
+const float AIM_DEADBAND = 0.4f;
+const float AIM_FULL_DEGREES = 20.0f;
+// Bias growth per second of error, its bound, and the error above which it resets.
+const float AIM_BIAS_RATE = 2.0f;
+const float AIM_BIAS_MAX = 20.0f;
+const float AIM_BIAS_RESET = 30.0f;
+// Smallest useful deflection, just outside the largest C-Stick deadzone.
+const float AIM_STICK_MIN = 70.0f;
+// Target body radius in metres and alignment tolerance bounds in degrees.
+const float AIM_TARGET_RADIUS = 1.5f;
+const float AIM_TOLERANCE_MIN = 1.5f;
+const float AIM_TOLERANCE_MAX = 8.0f;
 // Scale bounds in thousandths and blended fill screen limit.
 const long SCALE_MIN = 300;
 const long SCALE_MAX = 1000;
@@ -93,6 +113,8 @@ const CommandName commandNames[] = {
     {"gyrolog", PORT3DS_SCRIPT_GYRO_LOG}, {"shot", PORT3DS_SCRIPT_SHOT},
     {"touch", PORT3DS_SCRIPT_TOUCH},
     {"remap", PORT3DS_SCRIPT_REMAP},
+    {"aimheli", PORT3DS_SCRIPT_AIM_HELI}, {"drive", PORT3DS_SCRIPT_DRIVE},
+    {"roadblock", PORT3DS_SCRIPT_ROADBLOCK}, {"tally", PORT3DS_SCRIPT_TALLY},
 };
 
 struct ButtonName
@@ -338,7 +360,9 @@ bool ParseCommand(int command, char **fields, int count, Port3dsScriptStep *step
         value[4] = count == 4;
         break;
     case PORT3DS_SCRIPT_WANTED:
-        if (count != 1 || !ParseNumber(fields[0], 0, 6, &value[0]))
+        value[1] = 6;
+        if (count < 1 || count > 2 || !ParseNumber(fields[0], 0, 6, &value[0]) ||
+            (count == 2 && !ParseNumber(fields[1], value[0] > 0 ? value[0] : 1, 6, &value[1])))
             return false;
         break;
     case PORT3DS_SCRIPT_HELIS:
@@ -611,6 +635,35 @@ bool ParseCommand(int command, char **fields, int count, Port3dsScriptStep *step
             return false;
         value[2] = 1;
         break;
+    case PORT3DS_SCRIPT_AIM_HELI:
+        if (count != 1 || !ParseNumber(fields[0], 0, 1, &value[0]))
+            return false;
+        break;
+    case PORT3DS_SCRIPT_DRIVE:
+        if (count < 3 || count > 5 || !ParseNumber(fields[0], -MAP_MAX, MAP_MAX, &value[0]) ||
+            !ParseNumber(fields[1], -MAP_MAX, MAP_MAX, &value[1]) ||
+            !ParseNumber(fields[2], 1, DRIVE_SPEED_MAX, &value[2]) ||
+            (count >= 4 && !ParseLabel(fields[3], step->label)) ||
+            (count == 5 && strcasecmp(fields[4], "leg") != 0))
+            return false;
+        value[3] = count == 5;
+        step->steer = true;
+        step->targetX = (int)value[0];
+        step->targetY = (int)value[1];
+        break;
+    case PORT3DS_SCRIPT_ROADBLOCK:
+        if (count != 4)
+            return false;
+        for (int i = 0; i < 4; i++)
+            if (!ParseNumber(fields[i], -MAP_MAX, MAP_MAX, &value[i]))
+                return false;
+        if (value[0] == value[2] && value[1] == value[3])
+            return false;
+        break;
+    case PORT3DS_SCRIPT_TALLY:
+        if (count != 0)
+            return false;
+        break;
     }
     step->command = command;
     for (int i = 0; i < 5; i++)
@@ -828,6 +881,121 @@ void Port3dsInputScriptPace(bool vehicle, float speed, float ahead, bool stalled
         input->buttons &= ~PORT3DS_BUTTON_A;
     if (ahead < PORT3DS_SCRIPT_BRAKE_GAP && speed > PORT3DS_SCRIPT_BRAKE_SPEED)
         input->buttons |= PORT3DS_BUTTON_X;
+}
+
+void Port3dsInputScriptDrive(float speed, float limit, bool stalled, Port3dsInputState *input)
+{
+    input->buttons &= ~(PORT3DS_BUTTON_A | PORT3DS_BUTTON_X);
+    // Reversing on opposite lock swings the nose toward the target.
+    if (stalled) {
+        input->buttons |= PORT3DS_BUTTON_X;
+        input->circleX = -input->circleX;
+        return;
+    }
+    if (abs(input->circleX) > DRIVE_TURN_STICK && limit > PORT3DS_SCRIPT_DRIVE_TURN_SPEED)
+        limit = PORT3DS_SCRIPT_DRIVE_TURN_SPEED;
+    int steer = abs(input->circleX);
+    if (steer > DRIVE_STEER_IDLE) {
+        steer = DRIVE_STEER_MIN + steer * 9 / 8;
+        steer = steer > STICK_MAX ? (int)STICK_MAX : steer;
+        input->circleX = input->circleX < 0 ? -steer : steer;
+    }
+    if (speed < limit)
+        input->buttons |= PORT3DS_BUTTON_A;
+    else if (speed > limit + PORT3DS_SCRIPT_DRIVE_BRAKE_MARGIN)
+        input->buttons |= PORT3DS_BUTTON_X;
+}
+
+void Port3dsInputScriptFollow(Port3dsScriptStep *step, float startX, float startY, float x, float y, float offset)
+{
+    float dx = step->targetX - startX, dy = step->targetY - startY;
+    float length = sqrtf(dx * dx + dy * dy);
+    if (!step->steer || length == 0.0f)
+        return;
+    dx /= length;
+    dy /= length;
+    float along = (x - startX) * dx + (y - startY) * dy + PORT3DS_SCRIPT_DRIVE_AHEAD;
+    if (along >= length)
+        return;
+    step->targetX = (int)floorf(startX + along * dx + offset * dy + 0.5f);
+    step->targetY = (int)floorf(startY + along * dy - offset * dx + 0.5f);
+}
+
+bool Port3dsInputScriptPassed(const Port3dsScriptStep &step, float startX, float startY, float x, float y)
+{
+    float dx = step.targetX - startX, dy = step.targetY - startY;
+    float length = sqrtf(dx * dx + dy * dy);
+    if (!step.steer || length == 0.0f)
+        return false;
+    float along = ((x - step.targetX) * dx + (y - step.targetY) * dy) / length;
+    float across = ((x - step.targetX) * dy - (y - step.targetY) * dx) / length;
+    return along >= 0.0f && fabsf(across) < PORT3DS_SCRIPT_DRIVE_PASS_WIDTH;
+}
+
+void Port3dsAimSolve(float right, float forward, float up, Port3dsAimSolution *solution)
+{
+    float flat = sqrtf(right * right + forward * forward);
+    float slope = flat > 0.0f ? up / flat : (up < 0.0f ? -1.0f : 1.0f);
+    slope = slope > 1.0f ? 1.0f : slope < -1.0f ? -1.0f : slope;
+    solution->yaw = flat > 0.0f ? atan2f(-right, forward) * DEGREES : 0.0f;
+    solution->elevation = asinf(slope) * DEGREES;
+    solution->distance = sqrtf(flat * flat + up * up);
+    solution->inRange = flat <= PORT3DS_AIM_RANGE;
+    solution->reachable = solution->inRange && solution->elevation <= PORT3DS_AIM_ELEVATION_MAX &&
+                          solution->elevation >= PORT3DS_AIM_ELEVATION_MIN;
+}
+
+int Port3dsAimSelect(const Port3dsAimSolution *solutions, int count, int current, float gunYaw)
+{
+    int best = -1;
+    float bestCost = 0.0f;
+    for (int i = 0; i < count; i++) {
+        float cost = solutions[i].distance + fabsf(Wrap(solutions[i].yaw - gunYaw)) * PORT3DS_AIM_TURN_WEIGHT -
+                     (i == current ? PORT3DS_AIM_KEEP_BONUS : 0.0f);
+        if (best >= 0) {
+            if (solutions[best].reachable != solutions[i].reachable) {
+                if (solutions[best].reachable)
+                    continue;
+            } else if (cost >= bestCost) {
+                continue;
+            }
+        }
+        best = i;
+        bestCost = cost;
+    }
+    return best;
+}
+
+void Port3dsAimStick(float yawError, float elevationError, int *stickX, int *stickY)
+{
+    *stickX = *stickY = 0;
+    yawError = Wrap(yawError);
+    float error = sqrtf(yawError * yawError + elevationError * elevationError);
+    if (error < AIM_DEADBAND)
+        return;
+    float share = error < AIM_FULL_DEGREES ? error / AIM_FULL_DEGREES : 1.0f;
+    float stick = AIM_STICK_MIN + (STICK_MAX - AIM_STICK_MIN) * share;
+    // Positive yaw lies to the left, against the stick's right
+    *stickX = (int)floorf(-yawError / error * stick + 0.5f);
+    *stickY = (int)floorf(elevationError / error * stick + 0.5f);
+}
+
+float Port3dsAimBias(float bias, float error, float seconds)
+{
+    error = Wrap(error);
+    if (fabsf(error) > AIM_BIAS_RESET)
+        return 0.0f;
+    bias += error * AIM_BIAS_RATE * seconds;
+    return bias > AIM_BIAS_MAX ? AIM_BIAS_MAX : bias < -AIM_BIAS_MAX ? -AIM_BIAS_MAX : bias;
+}
+
+bool Port3dsAimAligned(float yawError, float elevationError, float distance)
+{
+    float tolerance = distance > 0.0f ? atanf(AIM_TARGET_RADIUS / distance) * DEGREES : AIM_TOLERANCE_MAX;
+    tolerance = tolerance > AIM_TOLERANCE_MAX   ? AIM_TOLERANCE_MAX
+                : tolerance < AIM_TOLERANCE_MIN ? AIM_TOLERANCE_MIN
+                                                : tolerance;
+    return fabsf(Wrap(yawError)) <= tolerance && fabsf(elevationError) <= tolerance;
 }
 
 bool Port3dsInputScriptArrived(const Port3dsScriptStep &step, float x, float y)
