@@ -52,8 +52,10 @@ in length play alike;
 it steps its clock 1/30 s a frame, completes disc reads in the frame and
 converts one resource a frame, and each labelled snap of an input script
 waits until no model is requested, then freezes the game for 150 frames and
-writes its snap line a few frozen frames in, so that --capture-on 'snap: \\S+ '
-captures the same picture whenever the capture lands in the freeze.
+writes its snap line a few frozen frames in, so that
+--capture-on 'test input: snap: \\S+ ' captures the same picture whenever the
+capture lands in the freeze. The shorter 'snap: \\S+ ' also matches the counter
+lines the game writes with each snap, so one snap would give many captures.
 
 --hold-until REGEX ends the hold at the first log line written during it that
 matches, after the --capture-on capture of that line, so a script that ends in
@@ -81,15 +83,52 @@ instead of copying them and have their own user directory. Azahar binds its
 screenshot RPC server to UDP port 45987 with no setting, so slot N moves it to
 45987+N with rpc-port-shim.c. Without --output a slot above 0 writes its
 artifacts to build/3ds/emulator/latest-slotN.
+
+Each capture writes screens.png, top.png and bottom.png. In the 400-pixel top
+screen modes they come from Azahar's screenshot: 400x480, 400x240 and 320x240.
+Azahar shows only the left 400 columns of the 800x240 top screen mode, so in
+that mode the runner reads the frame the game presented from the game's memory:
+top.png is 800x240 and screens.png is 800x480, with the bottom screen centred
+below. A pixel of that top screen is half as wide as it is tall on the
+console. The read counts only when the game presented no frame during it and
+is repeated otherwise, so the capture fails when no such read succeeds.
+
+--present N|auto shows the run for a screen recording, on macOS only. Azahar's
+window comes to the front at the left of the free area of the display that
+holds the menu bar, its content 40 points below the top of that area, with the
+status bar hidden. Both screens are drawn without smoothing at N times their
+pixels: the top screen at 0,0 and the bottom screen at 40N,240N, in display
+pixels from the top-left corner of the window's content. With --top-only the
+window ends below the top screen. auto is the largest N whose window fits the
+free area, read when the run starts; a given N that does not fit, or whose
+window would be smaller than the 400x480 points Azahar keeps, is refused.
+--behind leaves the window behind the others, for a rehearsal. The run is
+muted unless --sound is given, and the settings the option changes are put back
+after the run.
+
+Azahar shows only the left half of the 800x240 top screen mode. A presented
+run therefore gets the game's sa.ini with Top2DMode=0 for the run, the
+profile's file being put back afterwards, and fails unless the game logs the
+400x240 mode at boot, or when a script step changes it to 800x240.
+
+summary.json holds the rectangles under "presentation" and, under "timeline",
+the wall-clock time of the launch, the marker, each script step and snap, and
+the end. A step's time is the game's own log time moved to the host clock at
+the log writes around it, so it is exact while the emulator keeps full speed
+and approximate between two writes otherwise. A capture of a presented run
+keeps one pixel of each block and so matches other runs.
 """
 
 import argparse
 import binascii
+import bisect
 import ctypes
+import datetime
 import fcntl
 import fnmatch
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -140,10 +179,37 @@ COPIED_DIRECTORIES = ("config", "sysdata", "nand", "shaders")
 COPY_LIMIT = 64 * 1024 * 1024
 SEED_FILES = ("sa.ini", "gta_sa.set", "GTASAsf*.b")
 RPC_VERSION = 2
+RPC_READ_MEMORY = 1
+RPC_PROCESS_LIST = 3
+RPC_SELECT_PROCESS = 4
 RPC_TAKE_SCREENSHOT = 5
 RPC_READ_SCREENSHOT = 6
 RPC_RAW_RGB = 2
 RPC_MAX_READ = 32 * 1024
+# Pages where the game may map the display service's shared memory
+DISPLAY_PAGES = range(0x10000000, 0x10008000, 0x1000)
+# The top screen's record in it: the slot last presented, then two frame slots
+TOP_RECORD = 0x200
+TOP_RECORD_BYTES = 60
+LINEAR_HEAPS = ((0x14000000, 0x1C000000), (0x30000000, 0x40000000))
+WIDE_COLUMNS = 800
+WIDE_BYTES = WIDE_COLUMNS * 240 * 3
+WIDE_TRIES = 12
+# How long a wide read waits for the game's next frame before it starts
+PRESENT_WAIT_SECONDS = 0.05
+# A slower step of a wide read could hide two presented frames
+STEADY_STEP_SECONDS = 0.025
+# Points left above the content of a presented window for its title bar
+PRESENT_TITLE_ROOM = 40
+PRESENT_LARGEST = 16
+# Azahar keeps its window at least this large, in points
+PRESENT_SMALLEST = (400, 480)
+SETTINGS_FILE = "sa.ini"
+TOP_MODE_KEY = re.compile(rb"^([ \t]*Top2DMode[ \t]*=)[^\r\n]*", re.MULTILINE)
+TOP_MODE_LINE = re.compile(r"^\[\d+\] top2d: mode=(\S+)", re.MULTILINE)
+STAMPED_LINE = re.compile(r"^\[(\d+)\] (.*)$")
+STEP_LINE = re.compile(r"^test input: step: (\d+) t=(\d+) ")
+SNAP_LINE = re.compile(r"^test input: snap: (\S+) ")
 USER_DIRECTORY = Path("3ds/gtasa/user")
 NATIVE_LOG = Path("3ds/gtasa/user/headless.log")
 PREVIOUS_NATIVE_LOG = Path("3ds/gtasa/user/headless.prev.log")
@@ -300,10 +366,6 @@ def _reap_linux_launcher(pid):
 
 def close_emulator(pid, log):
     processes = azahar_processes()
-    if pid is None:
-        if len(processes) > 1:
-            raise RunnerError("cannot identify the Azahar process to close")
-        pid = next(iter(processes), None)
     if pid is None or pid not in processes:
         _reap_linux_launcher(pid)
         return
@@ -367,8 +429,12 @@ def set_ini_values(path, values):
         setting = (section, key)
         if setting in remaining:
             ending = "\n" if line.endswith("\n") else ""
-            lines[index] = f"{key}={remaining.pop(setting)}{ending}"
+            value = remaining.pop(setting)
+            # A value of None removes the key from the file
+            lines[index] = "" if value is None else f"{key}={value}{ending}"
     for (wanted_section, key), value in remaining.items():
+        if value is None:
+            continue
         header = f"[{wanted_section}]"
         try:
             section_index = next(i for i, line in enumerate(lines) if line.strip() == header)
@@ -389,7 +455,149 @@ def set_ini_values(path, values):
     os.replace(temporary, path)
 
 
-def configure_profile(profile, mode, factor_3d=None, render_3d=None):
+def get_ini_values(path, settings):
+    # The value of each (section, key) in the file, None for a key it lacks
+    values = dict.fromkeys(settings)
+    section = None
+    for line in path.read_text(encoding="utf-8").splitlines() if path.exists() else []:
+        stripped = line.strip()
+        if stripped.startswith("[") and stripped.endswith("]"):
+            section = stripped[1:-1]
+        elif section is not None and "=" in line:
+            key, value = line.split("=", 1)
+            if (section, key.strip()) in values:
+                values[(section, key.strip())] = value
+    return values
+
+
+def main_display():
+    # Display with the menu bar: points from its top-left corner, pixels per point
+    script = ("ObjC.import('AppKit'); var s = $.NSScreen.screens.objectAtIndex(0), f = s.frame, v = s.visibleFrame; "
+              "JSON.stringify([s.backingScaleFactor, f.size.width, f.size.height, v.origin.x, v.origin.y, "
+              "v.size.width, v.size.height])")
+    try:
+        output = subprocess.check_output(["osascript", "-l", "JavaScript", "-e", script], text=True, timeout=30)
+        scale, width, height, left, bottom, free_width, free_height = json.loads(output)
+    except (OSError, subprocess.SubprocessError, ValueError) as error:
+        raise RunnerError(f"cannot read the size of the main display: {error}")
+    return {"scale": scale, "width": int(width), "left": int(left), "top": int(height - bottom - free_height),
+            "free_width": int(free_width), "free_height": int(free_height)}
+
+
+def plan_presentation(multiple, display, top_only=False):
+    # Where a presented run draws the screens; multiple None takes the largest that fits
+    shown = "the top screen" if top_only else "both screens"
+
+    def content(times):
+        rows = 240 if top_only else 480
+        return math.ceil(400 * times / display["scale"]), math.ceil(rows * times / display["scale"])
+
+    def fits(times):
+        width, height = content(times)
+        return width <= display["free_width"] and height + PRESENT_TITLE_ROOM <= display["free_height"]
+
+    def kept(times):
+        # A window Azahar enlarges would show more than the plan says
+        width, height = content(times)
+        return width >= PRESENT_SMALLEST[0] and height >= PRESENT_SMALLEST[1]
+
+    free = f"{display['free_width']}x{display['free_height']} points"
+    if multiple is None:
+        multiple = max((times for times in range(1, PRESENT_LARGEST + 1) if fits(times) and kept(times)), default=None)
+        if multiple is None:
+            raise RunnerError(f"the display's free area of {free} is too small to present {shown}")
+    else:
+        width, height = content(multiple)
+        if not fits(multiple):
+            raise RunnerError(f"--present {multiple} needs {width}x{height + PRESENT_TITLE_ROOM} points for {shown} "
+                              f"and the display has {free} free")
+        if not kept(multiple):
+            raise RunnerError(f"--present {multiple} gives {shown} a window of {width}x{height} points, and Azahar "
+                              f"keeps its window at least {PRESENT_SMALLEST[0]}x{PRESENT_SMALLEST[1]} points")
+    width, height = content(multiple)
+    return {
+        "multiple": multiple,
+        "top_only": top_only,
+        # Pixels from the top-left corner of the window's content: x, y, width, height
+        "top": [0, 0, 400 * multiple, 240 * multiple],
+        # With the top screen only, this lies below the window's edge
+        "bottom": [40 * multiple, 240 * multiple, 320 * multiple, 240 * multiple],
+        # The window's content on the display, in points from its top-left corner
+        "content": [display["left"], display["top"] + PRESENT_TITLE_ROOM, width, height],
+        "pixels_per_point": display["scale"],
+        "display_width": display["width"],
+    }
+
+
+def window_geometry(x, y, width, height, display_width):
+    # Qt's saved window place: frame, normal place, screen, two states, display width, content
+    content = struct.pack(">4i", x, y, x + width - 1, y + height - 1)
+    frame = struct.pack(">4i", x, y - PRESENT_TITLE_ROOM, x + width - 1, y + height - 1)
+    data = struct.pack(">IHH", 0x1D9D0CB, 3, 0) + frame + content + struct.pack(">iBBi", 0, 0, 0, display_width) + content
+    return "@ByteArray(" + "".join(f"\\x{byte:x}" for byte in data) + ")"
+
+
+def presentation_settings(plan, sound=False):
+    # The profile values of a presented run, with the flags that put them in force
+    values = {
+        # Azahar's custom layout takes both screens as pixel rectangles
+        ("Layout", "layout_option"): "6",
+        ("Layout", "custom_second_layer_opacity"): "100",
+        ("Layout", "filter_mode"): "false",
+        ("UI", "fullscreen"): "false",
+        ("UI", "singleWindowMode"): "true",
+        ("UI", "showStatusBar"): "false",
+        ("Audio", "volume"): "1" if sound else "0",
+    }
+    for screen in ("top", "bottom"):
+        for part, value in zip(("x", "y", "width", "height"), plan[screen]):
+            values[("Layout", f"custom_{screen}_{part}")] = str(value)
+    values.update({(section, key + "\\default"): "false" for section, key in values})
+    values[("UI", "UILayout\\geometry")] = window_geometry(*plan["content"], plan["display_width"])
+    return values
+
+
+def presented_files(profile, sd_files, output):
+    # Azahar shows only the left half of the 800x240 top screen mode
+    # - so the run gets the game's settings with the 400x240 mode chosen
+    files = dict(sd_files)
+    source = files[SETTINGS_FILE] if SETTINGS_FILE in files else sd_file_target(profile, SETTINGS_FILE)
+    if source is not None and source.is_file():
+        files[SETTINGS_FILE] = output / SETTINGS_FILE
+        files[SETTINGS_FILE].write_bytes(TOP_MODE_KEY.sub(rb"\g<1>0", source.read_bytes()))
+    return list(files.items())
+
+
+def check_top_mode(text, booted):
+    # Fail a presented run whose top screen the window cannot show whole
+    modes = TOP_MODE_LINE.findall(text)
+    if modes and modes[0] != "400x240":
+        raise RunnerError(f"the game booted with the top screen in the {modes[0]} mode, and a presented run needs 400x240")
+    if "800x240" in modes:
+        raise RunnerError("the game changed the top screen to the 800x240 mode, of which Azahar shows the left half")
+    if booted and not modes:
+        raise RunnerError("the game did not log its top screen mode, so the presented picture is not known to be whole")
+
+
+def keep_settings(profile, settings):
+    # Record the profile values a run replaces, so that they outlive a killed run
+    saved = get_ini_values(profile / AZAHAR_CONFIG / "qt-config.ini", settings)
+    write_run_record(profile, settings=[[section, key, value] for (section, key), value in saved.items()])
+
+
+def restore_settings(profile):
+    # Put back the values a run recorded; returns how many
+    record = read_run_record(profile)
+    saved = record.pop("settings", None)
+    if not isinstance(saved, list):
+        return 0
+    values = {(entry[0], entry[1]): entry[2] for entry in saved if isinstance(entry, list) and len(entry) == 3}
+    set_ini_values(profile / AZAHAR_CONFIG / "qt-config.ini", values)
+    (profile / RUN_RECORD).write_text(json.dumps(record) + "\n", encoding="utf-8")
+    return len(values)
+
+
+def configure_profile(profile, mode, factor_3d=None, render_3d=None, presented=None):
     config = profile / AZAHAR_CONFIG / "qt-config.ini"
     values = {
         ("Core", "use_cpu_jit"): "true" if mode == "jit" else "false",
@@ -421,6 +629,7 @@ def configure_profile(profile, mode, factor_3d=None, render_3d=None):
     if render_3d is not None:
         values[("Layout", "render_3d")] = str(render_3d)
         values[("Layout", "render_3d\\default")] = "false"
+    values.update(presented or {})
     set_ini_values(config, values)
 
 
@@ -562,6 +771,7 @@ class NewGameSwitch:
         set_new_game_marker(self.profile, False)
         set_input_script(self.profile, None)
         set_draw_distance(self.profile, None)
+        restore_settings(self.profile)
         remove_run_files(self.profile)
         for directory in self.created:
             try:
@@ -570,13 +780,19 @@ class NewGameSwitch:
                 pass
 
 
+def wall_clock():
+    return time_ns() / 1e9
+
+
 def read_snapshot(path):
-    # file identity and contents from one open
+    # file identity, contents and time of last change from one open
+    # - the time is read last, so nothing read was written after it
     try:
         with path.open("rb") as handle:
-            return os.fstat(handle.fileno()).st_ino, handle.read()
+            inode, data = os.fstat(handle.fileno()).st_ino, handle.read()
+            return inode, data, os.fstat(handle.fileno()).st_mtime
     except OSError:
-        return None, b""
+        return None, b"", None
 
 
 class NativeLogTail:
@@ -592,18 +808,28 @@ class NativeLogTail:
         self.gaps = 0
         self.decoded = ""
         self.decoded_size = -1
+        # (stream length, wall-clock time) each time the stream grew
+        self.sightings = []
 
     def poll(self):
-        inode, current = read_snapshot(self.current)
+        length = len(self.stream)
+        changed = self.read()
+        if len(self.stream) != length:
+            now = wall_clock()
+            self.sightings.append((len(self.stream), now if changed is None else min(changed, now)))
+
+    def read(self):
+        # Append what is new; returns when the current file last changed
+        inode, current, changed = read_snapshot(self.current)
         known = bytes(self.stream[len(self.stream) - self.generation:])
         replaced = self.inode is not None and inode is not None and inode != self.inode
         if current.startswith(known) and not replaced:
             self.stream += current[self.generation:]
             self.generation = len(current)
             self.inode = inode if inode is not None else self.inode
-            return
+            return changed
         # rotated: finish the old generation from the previous file
-        _, previous = read_snapshot(self.previous)
+        _, previous, _ = read_snapshot(self.previous)
         if previous.startswith(known):
             self.stream += previous[self.generation:]
         else:
@@ -614,12 +840,64 @@ class NativeLogTail:
         self.stream += current
         self.generation = len(current)
         self.inode = inode
+        return changed
 
     def text(self):
         if self.decoded_size != len(self.stream):
             self.decoded = self.stream.decode("utf-8", errors="replace")
             self.decoded_size = len(self.stream)
         return self.decoded
+
+
+def run_timeline(stream, sightings, marker, launched, ended):
+    # Wall-clock times of the launch, the marker, each script step and snap, and the end
+    lines = []
+    anchors = []
+    end = 0
+    pending = list(sightings)
+    for raw in bytes(stream).splitlines(keepends=True):
+        end += len(raw)
+        stamped = STAMPED_LINE.match(raw.decode("utf-8", errors="replace").rstrip("\r\n")) if raw.endswith(b"\n") else None
+        # A sighting dates its last stamped line: the game clock had reached it
+        while pending and pending[0][0] < end:
+            length, seen = pending.pop(0)
+            if lines:
+                anchors.append((lines[-1][0], seen - lines[-1][0] / 1000))
+        if stamped:
+            lines.append((int(stamped.group(1)), stamped.group(2)))
+    if lines and pending:
+        anchors.append((lines[-1][0], pending[-1][1] - lines[-1][0] / 1000))
+    # The game clock never gains on the host clock
+    # - so a later sighting bounds every earlier one
+    for index in range(len(anchors) - 2, -1, -1):
+        anchors[index] = (anchors[index][0], min(anchors[index][1], anchors[index + 1][1]))
+    stamps = [stamp for stamp, _ in anchors]
+
+    def host_time(stamp):
+        after = min(bisect.bisect_left(stamps, stamp), len(anchors) - 1)
+        late_stamp, late = anchors[after]
+        if after == 0 or late_stamp <= stamp:
+            return stamp / 1000 + late
+        early_stamp, early = anchors[after - 1]
+        return stamp / 1000 + early + (late - early) * (stamp - early_stamp) / (late_stamp - early_stamp)
+
+    def event(name, moment, **details):
+        text = datetime.datetime.fromtimestamp(moment).astimezone().isoformat(timespec="milliseconds")
+        return {"event": name, "time": text, "seconds": round(moment - launched, 3), **details}
+
+    events = [event("launch", launched)]
+    marked = False
+    for stamp, text in lines if anchors else []:
+        step, snap = STEP_LINE.match(text), SNAP_LINE.match(text)
+        if not marked and marker in text:
+            marked = True
+            events.append(event("marker", host_time(stamp), text=marker))
+        elif step:
+            events.append(event("step", host_time(stamp), step=int(step.group(1)), script_ms=int(step.group(2))))
+        elif snap:
+            events.append(event("snap", host_time(stamp), label=snap.group(1)))
+    events.append(event("end", ended))
+    return events
 
 
 def hold_run(pid, emulator_log, seconds, native=None, captures=None, log_captures=None, stop=None):
@@ -660,7 +938,7 @@ def hold_run(pid, emulator_log, seconds, native=None, captures=None, log_capture
         time.sleep(0.5)
 
 
-def launch_azahar(app, profile, rom, log, rpc_port=RPC_ADDRESS[1], shim=None):
+def launch_azahar(app, profile, rom, log, rpc_port=RPC_ADDRESS[1], shim=None, shown=False):
     if is_linux():
         # Launch Azahar on Linux, using xvfb-run when DISPLAY is unset
         env = dict(os.environ)
@@ -701,7 +979,8 @@ def launch_azahar(app, profile, rom, log, rpc_port=RPC_ADDRESS[1], shim=None):
             pass
         raise RunnerError("Azahar did not start within 20s; see launcher.log")
     # Launch a separate Azahar instance and match it by HOME
-    command = ["open", "-g", "-n", "-F", "-a", str(app), "--env", f"HOME={profile}"]
+    # - without -g its window comes to the front
+    command = ["open"] + ([] if shown else ["-g"]) + ["-n", "-F", "-a", str(app), "--env", f"HOME={profile}"]
     if shim:
         command += ["--env", f"GTASA_RPC_PORT={rpc_port}", "--env", f"DYLD_INSERT_LIBRARIES={shim}"]
     command += ["--args", str(rom)]
@@ -813,6 +1092,79 @@ class RPCClient:
             pixels.extend(chunk)
         return width, height, bytes(pixels)
 
+    def read_memory(self, address, size):
+        data = bytearray()
+        while len(data) < size:
+            amount = min(RPC_MAX_READ, size - len(data))
+            chunk = self.request(RPC_READ_MEMORY, (address + len(data), amount))
+            if len(chunk) != amount:
+                raise RPCError(f"memory read of {amount} bytes at {address + len(data):#x} returned {len(chunk)}")
+            data.extend(chunk)
+        return bytes(data)
+
+    def find_top_record(self):
+        # Address of the top screen's record in the game process, or None
+        listing = self.request(RPC_PROCESS_LIST, (0, 16))
+        count = struct.unpack_from("<I", listing)[0] if len(listing) >= 4 else 0
+        for position in range(min(count, (len(listing) - 4) // 20)):
+            self.request(RPC_SELECT_PROCESS, (1, struct.unpack_from("<I", listing, 4 + 20 * position)[0]))
+            for page in DISPLAY_PAGES:
+                record = self.request(RPC_READ_MEMORY, (page + TOP_RECORD, TOP_RECORD_BYTES))
+                if top_frame(record) is not None:
+                    return page + TOP_RECORD
+        return None
+
+    def wide_top(self):
+        # The 800x240 top screen as RGB rows, or None in any other mode
+        record = self.find_top_record()
+        if record is None:
+            return None
+        for _ in range(WIDE_TRIES):
+            # The frame just presented stays untouched longest, so wait for one
+            shown = self.read_memory(record, 1)[0]
+            deadline = time.monotonic() + PRESENT_WAIT_SECONDS
+            while time.monotonic() < deadline and self.read_memory(record, 1)[0] == shown:
+                time.sleep(0.001)
+            frame = top_frame(self.read_memory(record, TOP_RECORD_BYTES))
+            if frame is None or not frame[2]:
+                return None
+            shown, address, _ = frame
+            # A read of up to 8 bytes makes Azahar fetch the whole frame at once
+            # - larger reads fetch page by page and return a broken picture
+            self.read_memory(address, 4)
+            data = bytearray()
+            steady = True
+            while steady and len(data) < WIDE_BYTES:
+                began = time.monotonic()
+                data.extend(self.read_memory(address + len(data), min(RPC_MAX_READ, WIDE_BYTES - len(data))))
+                steady = self.read_memory(record, 1)[0] == shown and time.monotonic() - began < STEADY_STEP_SECONDS
+            if steady:
+                return upright_top(bytes(data), WIDE_COLUMNS)
+        raise RPCError(f"the wide top screen changed during each of {WIDE_TRIES} reads")
+
+
+def top_frame(record):
+    # (slot, address, wide) of the frame last presented, or None without a BGR8 top screen
+    if len(record) != TOP_RECORD_BYTES or record[0] > 1:
+        return None
+    _, address, _, stride, mode, _, _ = struct.unpack_from("<7I", record, 4 + 28 * record[0])
+    if stride != 720 or mode & 7 != 1 or not any(low <= address < high for low, high in LINEAR_HEAPS):
+        return None
+    # Bit 6 marks the 400-pixel mode and bit 5 stereo; the 800-pixel mode sets neither
+    return record[0], address, not mode & 0x60
+
+
+def upright_top(data, columns):
+    # Screen columns left to right, each bottom up, as blue, green, red
+    rows = bytearray()
+    for y in range(240):
+        start = (239 - y) * 3
+        row = bytearray(columns * 3)
+        for channel in range(3):
+            row[2 - channel::3] = data[start + channel:start + channel + columns * 720:720]
+        rows.extend(row)
+    return bytes(rows)
+
 
 def png_chunk(kind, data):
     checksum = binascii.crc32(kind + data) & 0xFFFFFFFF
@@ -829,16 +1181,36 @@ def write_png(path, width, height, pixels):
     path.write_bytes(data)
 
 
-def save_screenshots(output, width, height, pixels):
-    if (width, height) != (400, 480):
-        raise RunnerError(f"unexpected screenshot layout {width}x{height}; expected 400x480")
-    write_png(output / "screens.png", width, height, pixels)
-    write_png(output / "top.png", 400, 240, pixels[:400 * 240 * 3])
+def save_screenshots(output, width, height, pixels, wide_top=None):
+    multiple = width // 400
+    if multiple < 1 or (width, height) != (400 * multiple, 480 * multiple):
+        raise RunnerError(f"unexpected screenshot layout {width}x{height}; expected a whole multiple of 400x480")
+    if multiple > 1:
+        # A presented run draws every pixel as a block, so keep one pixel of each
+        middle = multiple // 2
+        rows = bytearray()
+        for y in range(480):
+            start = ((y * multiple + middle) * width + middle) * 3
+            line = pixels[start:start + (width - middle) * 3]
+            row = bytearray(1200)
+            for channel in range(3):
+                row[channel::3] = line[channel::multiple * 3]
+            rows.extend(row)
+        width, height, pixels = 400, 480, bytes(rows)
     bottom = bytearray()
     for y in range(240, 480):
         row = pixels[(y * width + 40) * 3:(y * width + 360) * 3]
         bottom.extend(row)
     write_png(output / "bottom.png", 320, 240, bytes(bottom))
+    if wide_top is None:
+        write_png(output / "screens.png", width, height, pixels)
+        write_png(output / "top.png", 400, 240, pixels[:400 * 240 * 3])
+        return
+    # The screenshot's top screen is the left half only, so the game's frame replaces it
+    write_png(output / "top.png", WIDE_COLUMNS, 240, wide_top)
+    margin = bytes((WIDE_COLUMNS - 320) // 2 * 3)
+    lower = b"".join(margin + bottom[y * 960:(y + 1) * 960] + margin for y in range(240))
+    write_png(output / "screens.png", WIDE_COLUMNS, 480, wide_top + lower)
 
 
 def capture_with_retries(output, address=RPC_ADDRESS):
@@ -847,7 +1219,7 @@ def capture_with_retries(output, address=RPC_ADDRESS):
         client = RPCClient(address=address)
         try:
             width, height, pixels = client.capture()
-            save_screenshots(output, width, height, pixels)
+            save_screenshots(output, width, height, pixels, client.wide_top())
             return
         except RPCError as error:
             last_error = error
@@ -952,6 +1324,8 @@ def run_attempt(options, profile, app, mode):
         "measure_log_bytes": None,
     }
     pid = None
+    presentation = getattr(options, "presentation", None)
+    launched = ended = None
     try:
         native_log.parent.mkdir(parents=True, exist_ok=True)
         emulator_log.parent.mkdir(parents=True, exist_ok=True)
@@ -963,21 +1337,32 @@ def run_attempt(options, profile, app, mode):
         emulator_log.write_text("", encoding="utf-8")
         factor_3d = getattr(options, "factor_3d", None)
         render_3d = getattr(options, "render_3d", None)
+        settings = {}
         if factor_3d is not None or render_3d is not None:
-            configure_profile(profile, mode, factor_3d=factor_3d, render_3d=render_3d)
-        else:
-            configure_profile(profile, mode)
+            settings.update(factor_3d=factor_3d, render_3d=render_3d)
+        sd_files = getattr(options, "sd_files", ())
+        shown = {}
+        if presentation:
+            settings["presented"] = presentation_settings(presentation, getattr(options, "sound", False))
+            keep_settings(profile, settings["presented"])
+            sd_files = presented_files(profile, sd_files, output)
+            shown = {} if getattr(options, "behind", False) else {"shown": True}
+        configure_profile(profile, mode, **settings)
         switch = NewGameSwitch(profile, options.new_game, getattr(options, "input_script", None),
-                               getattr(options, "draw_distance", None), getattr(options, "sd_files", ()))
+                               getattr(options, "draw_distance", None), sd_files)
         rpc_port = getattr(options, "rpc_port", RPC_ADDRESS[1])
         with switch, (output / "launcher.log").open("w", encoding="utf-8") as launcher_log:
             try:
-                pid = launch_azahar(app, profile, options.rom, launcher_log, rpc_port, getattr(options, "rpc_shim", None))
+                launched = wall_clock()
+                pid = launch_azahar(app, profile, options.rom, launcher_log, rpc_port, getattr(options, "rpc_shim", None),
+                                    **shown)
                 result["pid"] = pid
                 write_run_record(profile, pid=pid)
                 deadline = time.monotonic() + options.timeout
                 while time.monotonic() < deadline:
                     native.poll()
+                    if presentation:
+                        check_top_mode(native.text(), False)
                     emulator_text = emulator_log.read_text(encoding="utf-8", errors="replace")
                     cpu_jit = CPU_JIT.search(emulator_text)
                     expected_jit = "true" if mode == "jit" else "false"
@@ -1009,6 +1394,8 @@ def run_attempt(options, profile, app, mode):
                     stop = re.compile(options.hold_until) if getattr(options, "hold_until", None) else None
                     hold_run(pid, emulator_log, options.hold, native, captures, log_captures, stop)
                     emulator_text = emulator_log.read_text(encoding="utf-8", errors="replace")
+                if presentation and result["marker_seen"]:
+                    check_top_mode(native.text(), True)
                 if result["marker_seen"] and not find_fault(emulator_text):
                     left = game_left(native)
                     if left is not None:
@@ -1018,7 +1405,15 @@ def run_attempt(options, profile, app, mode):
                         capture_with_retries(output, (RPC_ADDRESS[0], rpc_port))
                         result["screenshots"] = True
             finally:
-                close_emulator(pid, launcher_log)
+                ended = wall_clock()
+                if pid is None:
+                    # An undetected launch may have left an instance of this profile
+                    # - an instance of any other profile belongs to another run
+                    for late, home in sorted(azahar_homes().items()):
+                        if home == str(profile):
+                            close_emulator(late, launcher_log)
+                else:
+                    close_emulator(pid, launcher_log)
     except (RunnerError, OSError, subprocess.SubprocessError) as error:
         result["error"] = str(error)
     finally:
@@ -1028,6 +1423,14 @@ def run_attempt(options, profile, app, mode):
             result["error"] = f"the game rejected the input script ({rejected})"
         (output / "native.log").write_bytes(bytes(native.stream))
         result["native_log_gaps"] = native.gaps
+        if presentation:
+            result["presentation"] = {name: presentation[name]
+                                      for name in ("multiple", "top", "bottom", "content", "pixels_per_point")}
+            if presentation["top_only"]:
+                result["presentation"]["bottom"] = None
+            if launched is not None:
+                result["timeline"] = run_timeline(native.stream, native.sightings, options.marker, launched,
+                                                  ended or wall_clock())
         # Save measurement log when scripted run produced one
         if measure_log.is_file():
             shutil.copyfile(measure_log, output / "measure.log")
@@ -1306,12 +1709,23 @@ def recover_slot(profile, log):
     if isinstance(pid, int) and homes.get(pid) == str(profile):
         log.write(f"stopping Azahar {pid} left in {profile} by an earlier run\n")
         close_emulator(pid, log)
+    if restore_settings(profile):
+        log.write(f"put back the settings an earlier run changed in {profile}\n")
     removed = remove_run_files(profile)
     if removed:
         log.write(f"removed SD files left in {profile}: {', '.join(removed)}\n")
     others = [str(other) for other, home in azahar_homes().items() if home == str(profile)]
     if others:
         raise RunnerError(f"Azahar is already running with PID(s) {', '.join(others)} in {profile}")
+
+
+def parse_multiple(text):
+    # auto is 0: the largest whole multiple that fits the display
+    if text == "auto":
+        return 0
+    if not text.isdigit() or not 1 <= int(text) <= PRESENT_LARGEST:
+        raise argparse.ArgumentTypeError(f"--present needs auto or a whole number from 1 to {PRESENT_LARGEST}: {text!r}")
+    return int(text)
 
 
 def parse_args():
@@ -1360,7 +1774,18 @@ def parse_args():
                         help="optional Azahar Layout/factor_3d slider value (0..100)")
     parser.add_argument("--render-3d", type=int, metavar="0..5",
                         help="optional Azahar Layout/render_3d stereoscopic mode (0..5)")
+    parser.add_argument("--present", type=parse_multiple, metavar="N|auto",
+                        help="show the run for a screen recording: window in front, both screens at N times their "
+                             "pixels without smoothing, muted, and a timeline of wall-clock times in summary.json")
+    parser.add_argument("--top-only", action="store_true", help="with --present, end the window below the top screen")
+    parser.add_argument("--behind", action="store_true", help="with --present, leave the window behind the others")
+    parser.add_argument("--sound", action="store_true", help="with --present, play the game's sound")
     options = parser.parse_args()
+    if options.present is not None and is_linux():
+        parser.error("--present needs macOS")
+    for name in ("top_only", "behind", "sound"):
+        if getattr(options, name) and options.present is None:
+            parser.error(f"--{name.replace('_', '-')} needs --present")
     # Expand --repeatable flag into empty repeatable SD marker entry
     if options.repeatable and "repeatable" not in [name for name, _ in options.sd_files]:
         options.sd_files.append(("repeatable", None))
@@ -1451,6 +1876,13 @@ def main():
             options.output = DEFAULT_OUTPUT.with_name(f"{DEFAULT_OUTPUT.name}-slot{slot}")
         print(f"slot {slot}: profile {profile}, RPC port {options.rpc_port}, artifacts {options.output}", flush=True)
         try:
+            options.presentation = None
+            if options.present is not None:
+                plan = options.presentation = plan_presentation(options.present or None, main_display(), options.top_only)
+                screens = f"top screen {plan['top']}" + ("" if plan["top_only"] else f", bottom screen {plan['bottom']}")
+                print(f"presenting at {plan['multiple']}x: {screens} as x, y, width, height in pixels from the top-left "
+                      f"corner of the window's content, which is {plan['content'][2]}x{plan['content'][3]} points",
+                      flush=True)
             recover_slot(profile, sys.stderr)
             if slot:
                 prepare_slot_profile(options.profile, profile)
