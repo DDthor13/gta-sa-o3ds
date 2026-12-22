@@ -20,6 +20,7 @@
 #include "fs_objects_3ds.h"
 #include "fx_fill_3ds.h"
 #include "grass_3ds.h"
+#include "gyro_3ds.h"
 #include "input_3ds.h"
 #include "input_script_3ds.h"
 #include "lines_rate_3ds.h"
@@ -2236,6 +2237,11 @@ void TestInputCommandUpdate()
             else
                 TestInputFireTestClear(ped);
             break;
+        case PORT3DS_SCRIPT_GYRO_LOG:
+            PortGyroCaptureStart(step.args[0]);
+            snprintf(detail, sizeof(detail), "%d", step.args[0]);
+            PortDiagEvent("test input: gyrolog", detail);
+            break;
         case PORT3DS_SCRIPT_OPAQUE_SORT: {
             bool enabled = step.args[0] != 0;
             snprintf(detail, sizeof(detail), "opaque_sort %d", enabled ? 1 : 0);
@@ -2253,6 +2259,7 @@ void TestInputCommandUpdate()
             TestInputLocalLightClear();
             if (testFireCorridorActive || testFireCjBurn)
                 TestInputFireTestClear(ped);
+            PortGyroCaptureStop();
             TestInputEnexReset();
             testIm2DLines = false;
             TestInputPostFxReset();

@@ -503,6 +503,7 @@ add_test(NAME screen_grab_3ds COMMAND screen_grab_3ds_test)
 # Verify New 3DS gyroscope filter math, FOV scaling, and refcount-safe power transitions
 add_executable(gyro_3ds_test gyro_3ds.cpp ../source/gyro_3ds.cpp)
 set_property(TARGET gyro_3ds_test PROPERTY CXX_STANDARD 98)
+target_compile_definitions(gyro_3ds_test PRIVATE GTASA_3DS_TEST_HARNESS=1)
 target_include_directories(gyro_3ds_test PRIVATE ../include)
 add_test(NAME gyro_3ds COMMAND gyro_3ds_test)
 
