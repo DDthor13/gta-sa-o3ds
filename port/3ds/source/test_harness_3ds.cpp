@@ -189,6 +189,7 @@ bool testFireCjBurn;
 // Minimum player health held by the scripted health command, 0 when released.
 int testHealthHold;
 CAutomobile *testCarFires[PORT3DS_CAR_FIRES_MAX];
+Int32 testCarFireIds[PORT3DS_CAR_FIRES_MAX];
 // Gallery saving forced on until the scripted photo is written.
 bool testPhotoForced;
 // Bytecode of the script that launches a mission: launch, mission index, terminate.
@@ -1923,6 +1924,11 @@ void TestInputFireTestCjBurn(CPlayerPed *ped)
 void TestInputCarFiresClear()
 {
     for (int i = 0; i < PORT3DS_CAR_FIRES_MAX; i++) {
+        if (!testCarFires[i])
+            continue;
+        int32 fire = CTheScripts::GetActualScriptThingIndex(testCarFireIds[i], SCRIPT_THING_FIRE);
+        if (fire >= 0 && fire < MAX_NUM_FIRES)
+            gFireManager.RemoveScriptFire((Int16)fire);
         if (CPools::GetVehiclePool().IsValidPtr(testCarFires[i])) {
             CWorld::Remove(testCarFires[i]);
             delete testCarFires[i];
@@ -1931,7 +1937,7 @@ void TestInputCarFiresClear()
     }
 }
 
-// Park cars in rows of four ahead of the camera and set their engines on fire.
+// Park cars in rows of four facing the camera, each with an engine fire and a body fire.
 void TestInputCarFires(CPlayerPed *ped, int count)
 {
     TestInputCarFiresClear();
@@ -1953,8 +1959,9 @@ void TestInputCarFires(CPlayerPed *ped, int count)
                 continue;
             CAutomobile *car = new CAutomobile(MODEL_ADMIRAL, MISSION_VEHICLE, true);
             car->SetPosition(CVector(position.x, position.y, z + car->GetDistanceFromCentreOfMassToBaseOfModel()));
-            car->SetHeading(atan2f(-forward.x, forward.y));
+            car->SetHeading(atan2f(forward.x, -forward.y));
             CWorld::Add(car);
+            testCarFireIds[made] = gFireManager.StartScriptFire(car->GetPosition(), car, FIRE_DEFAULT_SIZE, true, 0, 2);
             testCarFires[made++] = car;
         }
     }
@@ -1966,10 +1973,8 @@ void TestInputCarFires(CPlayerPed *ped, int count)
 void TestInputCarFiresHold()
 {
     for (int i = 0; i < PORT3DS_CAR_FIRES_MAX; i++) {
-        if (!CPools::GetVehiclePool().IsValidPtr(testCarFires[i])) {
-            testCarFires[i] = NULL;
+        if (!CPools::GetVehiclePool().IsValidPtr(testCarFires[i]))
             continue;
-        }
         testCarFires[i]->m_nHealth = VEHICLE_HEALTH_ON_FIRE - 1.0f;
         testCarFires[i]->m_BlowUpTimer = 0.0f;
     }
