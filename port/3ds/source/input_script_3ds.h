@@ -303,6 +303,9 @@ enum Port3dsScriptCommand
     // - TEXT is up to 24 letters, digits, spaces and ",.-"
     // - hud 0 leaves a cue on screen
     PORT3DS_SCRIPT_CUE,
+    // gyroaim 0|1: switch gyro aiming off or on for this run, leaving the stored setting alone:
+    // - from then on logs the player's vehicle, its gun and the camera twice a second
+    PORT3DS_SCRIPT_GYRO_AIM,
 };
 
 // Cue types of the beat window that name a stick direction:
@@ -393,6 +396,7 @@ struct Port3dsScriptStep
     // carfires: COUNT
     // gyrorate: X, Y, Z
     // locktest: lock release setting, or -1 to clear
+    // gyroaim: on
     // loadsave: SLOT
     // camfrom: X, Y, Z
     // camlook: X, Y, Z, player

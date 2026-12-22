@@ -193,6 +193,7 @@ const CommandName commandNames[] = {
     {"await", PORT3DS_SCRIPT_AWAIT},
     {"aimjet", PORT3DS_SCRIPT_AIM_JET},
     {"cue", PORT3DS_SCRIPT_CUE},
+    {"gyroaim", PORT3DS_SCRIPT_GYRO_AIM},
 };
 
 struct ButtonName
@@ -938,6 +939,7 @@ bool ParseCommand(int command, char **fields, int count, Port3dsScriptStep *step
             return false;
         break;
     case PORT3DS_SCRIPT_CUTSCENES:
+    case PORT3DS_SCRIPT_GYRO_AIM:
         if (count != 1 || !ParseNumber(fields[0], 0, 1, &value[0]))
             return false;
         break;
