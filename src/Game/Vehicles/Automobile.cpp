@@ -74,6 +74,7 @@
 #include "../Control/replay.h"
 #ifdef PLATFORM_3DS
 #include "../FrontEnd/Frontend.h"
+#include "coll_select_3ds.h"
 #include "gyro_3ds.h"
 #include "update_stage_3ds.h"
 #include "special_stick_3ds.h"
@@ -1238,6 +1239,9 @@ bool CAutomobile::UpdateMovingCollision(float fScriptControl)
             }
         }
 
+#ifdef PLATFORM_3DS
+        PORT_COLL_SELECT_CHANGED(pColData);
+#endif
         if (pColData->m_pTrianglePlaneArray)
         {
             for (i = 0; i < pColData->m_nNoOfTriangles; i++)
