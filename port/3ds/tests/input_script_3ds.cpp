@@ -1527,6 +1527,100 @@ static void CheckMission()
     CHECK(Port3dsParseInputScript("0 place 4001 -1181 0 1031\n", &script) == 1);
 }
 
+// Verify the camera commands, their decimal metres, and the track and orbit places.
+static void CheckCamera()
+{
+    CHECK(Port3dsParseInputScript("0 camfrom 2495 -1668.5 13.25\n"
+                                  "10 camlook -4000 4000 -0.5\n"
+                                  "20 CAMLOOK Player\n"
+                                  "30 campath 2500 -1700 40 6000\n"
+                                  "40 campath 2500.1 -1700.05 2000 1 EASE\n"
+                                  "50 camtrack 4 -1.5 0.75 5000\n"
+                                  "60 camorbit 6 2 12000 6000\n"
+                                  "70 camorbit 1 -0.5 -500 600000 -90\n"
+                                  "80 camoff\n"
+                                  "90 camoff ease\n",
+                                  &script) == 0);
+    CHECK(script.count == 10);
+    CHECK(script.steps[0].command == PORT3DS_SCRIPT_CAM_FROM && script.steps[0].args[0] == 249500 &&
+          script.steps[0].args[1] == -166850 && script.steps[0].args[2] == 1325);
+    CHECK(script.steps[1].command == PORT3DS_SCRIPT_CAM_LOOK && script.steps[1].args[0] == -400000 &&
+          script.steps[1].args[1] == 400000 && script.steps[1].args[2] == -50 && script.steps[1].args[3] == 0);
+    CHECK(script.steps[2].command == PORT3DS_SCRIPT_CAM_LOOK && script.steps[2].args[3] == 1);
+    CHECK(script.steps[3].command == PORT3DS_SCRIPT_CAM_PATH && script.steps[3].args[0] == 250000 &&
+          script.steps[3].args[1] == -170000 && script.steps[3].args[2] == 4000 && script.steps[3].args[3] == 6000 &&
+          script.steps[3].args[4] == 0);
+    CHECK(script.steps[4].args[0] == 250010 && script.steps[4].args[1] == -170005 &&
+          script.steps[4].args[2] == 200000 && script.steps[4].args[3] == 1 && script.steps[4].args[4] == 1);
+    CHECK(script.steps[5].command == PORT3DS_SCRIPT_CAM_TRACK && script.steps[5].args[0] == 400 &&
+          script.steps[5].args[1] == -150 && script.steps[5].args[2] == 75 && script.steps[5].args[3] == 5000);
+    // An orbit starts behind the subject unless a start angle is given
+    CHECK(script.steps[6].command == PORT3DS_SCRIPT_CAM_ORBIT && script.steps[6].args[0] == 600 &&
+          script.steps[6].args[1] == 200 && script.steps[6].args[2] == 12000 && script.steps[6].args[3] == 6000 &&
+          script.steps[6].args[4] == 180);
+    CHECK(script.steps[7].args[0] == 100 && script.steps[7].args[1] == -50 && script.steps[7].args[2] == -500 &&
+          script.steps[7].args[3] == 600000 && script.steps[7].args[4] == -90);
+    CHECK(script.steps[8].command == PORT3DS_SCRIPT_CAM_OFF && script.steps[8].args[0] == 0);
+    CHECK(script.steps[9].command == PORT3DS_SCRIPT_CAM_OFF && script.steps[9].args[0] == 1);
+
+    static const char *const bad[] = {
+        "0 camfrom",                    "0 camfrom 1 2",                "0 camfrom 1 2 3 4",
+        "0 camfrom 4000.01 0 0",        "0 camfrom 0 -4001 0",          "0 camfrom 0 0 2000.5",
+        "0 camfrom 0 0 -1001",          "0 camfrom 1. 2 3",             "0 camfrom .5 2 3",
+        "0 camfrom 1.234 2 3",          "0 camfrom 1,5 2 3",            "0 camfrom - 2 3",
+        "0 camfrom player",             "0 camlook",                    "0 camlook 1 2",
+        "0 camlook car",                "0 camlook player 1",           "0 campath 1 2 3",
+        "0 campath 1 2 3 0",            "0 campath 1 2 3 600001",       "0 campath 1 2 3 1.5",
+        "0 campath 1 2 3 1000 smooth",  "0 campath 1 2 3 1000 ease 1",  "0 campath player 1000",
+        "0 camtrack 4 0 0",             "0 camtrack 0 0 0 1000",        "0 camtrack 501 0 0 1000",
+        "0 camtrack 4 0 -500.01 1000",  "0 camtrack 4 0 0 0",           "0 camtrack 4 0 0 1000 ease",
+        "0 camorbit 6 2 12000",         "0 camorbit 0.99 2 12000 1000", "0 camorbit 501 2 12000 1000",
+        "0 camorbit 6 501 12000 1000",  "0 camorbit 6 2 499 1000",      "0 camorbit 6 2 -499 1000",
+        "0 camorbit 6 2 0 1000",        "0 camorbit 6 2 600001 1000",   "0 camorbit 6 2 12000 0",
+        "0 camorbit 6 2 12000 1000 361", "0 camorbit 6 2 12000 1000 0 1", "0 camoff cut",
+        "0 camoff ease 1",              "0 cam off"};
+    for (unsigned i = 0; i < sizeof(bad) / sizeof(bad[0]); i++)
+        CHECK(Port3dsParseInputScript(bad[i], &script) == 1);
+
+    // Right of a subject facing north is east; facing west it is north
+    Port3dsScriptStep track;
+    memset(&track, 0, sizeof(track));
+    track.args[0] = 400;
+    track.args[1] = 100;
+    track.args[2] = 50;
+    float x, y, z;
+    Port3dsCameraTrackOffset(track, 0.0f, &x, &y, &z);
+    CHECK(Near(x, 4.0f) && Near(y, 1.0f) && Near(z, 0.5f));
+    Port3dsCameraTrackOffset(track, 90.0f, &x, &y, &z);
+    CHECK(Near(x, -1.0f) && Near(y, 4.0f) && Near(z, 0.5f));
+    Port3dsCameraTrackOffset(track, -180.0f, &x, &y, &z);
+    CHECK(Near(x, -4.0f) && Near(y, -1.0f));
+
+    // An orbit starts behind a subject facing north and turns left seen from above
+    Port3dsScriptStep orbit;
+    memset(&orbit, 0, sizeof(orbit));
+    orbit.args[0] = 600;
+    orbit.args[1] = 200;
+    orbit.args[2] = 12000;
+    orbit.args[4] = 180;
+    Port3dsCameraOrbitOffset(orbit, 0.0f, 0, &x, &y, &z);
+    CHECK(Near(x, 0.0f) && Near(y, -6.0f) && Near(z, 2.0f));
+    Port3dsCameraOrbitOffset(orbit, 0.0f, 3000, &x, &y, &z);
+    CHECK(Near(x, 6.0f) && Near(y, 0.0f) && Near(z, 2.0f));
+    Port3dsCameraOrbitOffset(orbit, 0.0f, 6000, &x, &y, &z);
+    CHECK(Near(x, 0.0f) && Near(y, 6.0f));
+    // Whole turns leave the place unchanged, however many have passed
+    Port3dsCameraOrbitOffset(orbit, 0.0f, 12000 * 40 + 3000, &x, &y, &z);
+    CHECK(Near(x, 6.0f) && Near(y, 0.0f));
+    // The start angle counts from the subject's heading; a negative period turns clockwise
+    orbit.args[4] = 0;
+    Port3dsCameraOrbitOffset(orbit, 90.0f, 0, &x, &y, &z);
+    CHECK(Near(x, -6.0f) && Near(y, 0.0f));
+    orbit.args[2] = -12000;
+    Port3dsCameraOrbitOffset(orbit, 90.0f, 3000, &x, &y, &z);
+    CHECK(Near(x, 0.0f) && Near(y, 6.0f));
+}
+
 int main()
 {
     CheckCommands();
@@ -1585,6 +1679,7 @@ int main()
     CheckErrors();
     CheckEmpty();
     CheckTiming();
+    CheckCamera();
     if (failures)
         fprintf(stderr, "%d failure(s)\n", failures);
     return failures ? 1 : 0;

@@ -1,0 +1,72 @@
+# Test input script: scripted camera moves on the Las Venturas Strip.
+# Use: emulator-run.py --until-control --hold 300 --hold-until "clean exit"
+#      --capture-on 'test input: snap: \S+ ' --input-script FILE
+# Five moves: a crane path that looks at a point, a path that looks at the
+# running player, an orbit of the player, a camera tracking beside a driven
+# car, and an orbit of that car ended by camoff. Each has snaps near its
+# start, middle and end, and one after the game camera is back. Two chained
+# paths follow, with a snap in each and one after them. A capture can land
+# up to two seconds after its snap, so the snaps leave that room.
+# Camera lengths are metres, camera times milliseconds on the game clock.
+# Log: "test input: camera" names each move with its first place and look-at
+# point, then twice a second gives the camera as last drawn: pos, dir as
+# heading and pitch in degrees, mode and control. Mode 15 with control 1 is
+# the scripted camera; mode 4 on foot or 18 in a car with control 0 is the
+# game camera, logged at each end and half a second after it.
+0      name camera
+10     time 12:00
+20     weather 1
+30     traffic 0
+40     top2d 0
+50     warp 2050 1340 180
+# A crane: the camera rises behind the player and looks down the road.
+3000   camfrom 2050 1352 11
+3010   camlook 2050 1300 11
+3020   campath 2050 1352 45 8000 ease
+3500   snap crane.start
+6500   snap crane.mid
+9000   snap crane.end
+13000  snap crane.back
+# A path along the road that keeps the running player in the picture.
+16500  camfrom 2044 1338 11.5
+16510  camlook player
+16520  campath 2044 1290 13 8000
+16530  - @2050,1250
+17000  snap dolly.start
+17010  - @2050,1250
+20000  snap dolly.mid
+20010  - @2050,1250
+22500  snap dolly.end
+22510  - @2050,1250
+24500  -
+26500  snap dolly.back
+# An orbit: half a turn to the left around the standing player.
+30000  camorbit 5 1.5 16000 8000
+30500  snap orbit.start
+33500  snap orbit.mid
+36000  snap orbit.end
+40000  snap orbit.back
+# A camera ahead and to the right of a car driven south at 6 m/s.
+43500  damage 2050 1340 180 6 1000
+45500  camtrack 5 3 0.5 8000
+46000  snap track.start
+49000  snap track.mid
+51500  snap track.end
+55500  snap track.back
+# An orbit of the driven car from behind it, ended by an eased camoff.
+59000  damage 2050 1340 180 6 1000
+60000  camorbit 9 3 16000 60000 200
+60500  snap round.start
+63500  snap round.mid
+66000  snap round.end
+68000  camoff ease
+71000  snap round.back
+# Two paths in a row: the first starts where the game camera is, and the
+# second takes over before the first ends, from where the camera is then.
+74500  damage 2050 1340 180 6 1000
+75000  campath 2050 1310 30 5000 ease
+76500  snap chain.one
+78000  campath 2044 1280 11 5000
+79500  snap chain.two
+85000  snap chain.back
+88500  quit
