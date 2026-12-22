@@ -1,10 +1,16 @@
 # Test input script: flames inside the burning house of the Burning Desire mission.
 # Starts main.scm mission 22, plays its stages up to the burning interior, takes
-# pictures of the lounge and the bedroom in mono and stereo, more than 5 and more
-# than 10 seconds after the fires start, then sprays the extinguisher at a fire.
+# pictures of the entrance, then of the lounge and the bedroom in mono and stereo,
+# more than 5 and more than 10 seconds after the fires start, then sprays the
+# extinguisher at a fire.
 # The "test input: fires" line of each snap logs the mission stage and the area.
+# The entrance view looks down a corridor that holds no fire: the fires burn in
+# the rooms behind its walls and past its far end, and the mission fills it with
+# smoke. Without the particle limits it shows 0.05 to 0.09 percent of flame
+# pixels, so its flame share is shown and not checked.
 # Use: emulator-run.py --until-control --input-script FILE, then
 # flame-check.py --snap NAME with lounge, bedroom, lounge2, lounge3d, bedroom3d, spray
+# and --show NAME with entry1, entry2
 0 name burning
 100 traffic 0
 # Captures hold 400 columns, so the 800-column mono picture would be cut
@@ -38,6 +44,11 @@
 50000 snap door
 # Stage 4: the burning rooms in mono, a gallery photo after each picture
 50500 enex GANG
+# The entrance view, held until the player is turned to the lounge
+52200 snap entry1
+53100 photo
+54300 snap entry2
+55200 photo
 56000 place 2350 -1182 158 1028
 57500 snap lounge
 58400 photo

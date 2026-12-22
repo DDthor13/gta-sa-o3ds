@@ -77,6 +77,16 @@ class FlameCheckTest(unittest.TestCase):
         self.assertEqual(self.run_tool("--snap", "hall", "--none", "before", run)[0], 0)
         self.assertEqual(self.run_tool("--none", "hall", run)[0], 1)
 
+    def test_shown_snap_never_fails(self):
+        run = self.make_run({"entry": picture((5, 10, 7, 11)), "hall": picture((0, 10, 20, 20))})
+        status, output, _ = self.run_tool("--show", "entry", run)
+        self.assertEqual(status, 0)
+        self.assertIn("show entry: 0.22% flame pixels, not checked", output)
+        self.assertIn("ok   hall", output)
+        self.assertEqual(self.run_tool("--snap", "hall", "--show", "entry", run)[0], 0)
+        self.assertEqual(self.run_tool("--snap", "entry", run)[0], 1)
+        self.assertEqual(self.run_tool("--show", "attic", run)[0], 2)
+
     def test_missing_snap_or_picture(self):
         run = self.make_run({"hall": picture((0, 10, 20, 20)), "lost": None})
         self.assertEqual(self.run_tool("--snap", "attic", run)[0], 2)
