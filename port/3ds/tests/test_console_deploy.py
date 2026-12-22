@@ -773,6 +773,17 @@ def make_cia(title=None, version=0x800, signature=0x10004, certificates=0, ticke
     return bytes(data[:max(size, body + 0x9E)])
 
 
+class RatedPace(console_deploy.Pace):
+    # Its time passes with the bytes sent, at the rate given for the upload
+    def __init__(self, rate, floor, window, left):
+        self.rate, self.seconds = rate, 0.0
+        super().__init__(floor, window, left, timer=lambda: self.seconds)
+
+    def note(self, count):
+        self.seconds += count / self.rate
+        super().note(count)
+
+
 class DeployCase(unittest.TestCase):
     def setUp(self):
         self.console = FakeConsole()
@@ -790,6 +801,16 @@ class DeployCase(unittest.TestCase):
         listed = mock.patch.object(console_deploy, "GAME_FILES", self.game_files)
         listed.start()
         self.addCleanup(listed.stop)
+
+    def rate_uploads(self, *rates):
+        # Measure each upload at the rate given for it, in bytes a second
+        # - so the machine's own speed decides nothing
+        # - the list returned holds the rates no upload has used yet
+        left = list(rates)
+        patcher = mock.patch.object(console_deploy, "Pace", lambda *sizes: RatedPace(left.pop(0), *sizes))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return left
 
     def list_files(self, required=(), optional=()):
         lines = [f"required {name}" for name in required] + [f"optional {name}" for name in optional]
@@ -1690,8 +1711,11 @@ class BreakTests(DeployCase):
 
     def test_a_fast_partial_file_is_never_discarded(self):
         self.console.log_on_break = [stat_line(self.PATH)]
+        # 6 MB/s against a floor of 5 MB/s, judged from the first 0.6 MB on
+        rates = self.rate_uploads(6_000_000)
         code, out, _ = self.sync("--rate-floor", "5", "--rate-window", "0.1")
         self.assertEqual(code, 0, out)
+        self.assertEqual(rates, [])
         self.assertNotIn("discarding", out)
         self.assertEqual(self.console.count("DELETE", "/:api/part"), 0)
         self.assertEqual(self.big_puts(), [(self.PATH, 0, SIZE)])
@@ -3123,11 +3147,13 @@ class SlowRangeTests(RangeCase):
             patcher.start()
             self.addCleanup(patcher.stop)
         self.console.discard_on_short = True
-        self.console.speeds = [0, 0.01]
         self.console.log_on_break = [stat_line(self.PATH, lull_ms=1000)]
+        # The second upload alone is below the floor of 50 MB/s
+        rates = self.rate_uploads(200_000_000, 5_000_000, 200_000_000, 200_000_000)
         code, out, _ = self.sync("--rate-floor", "50", "--rate-window", "0.3")
         self.assertEqual(code, 0, out)
-        self.assertIn("reconnecting (1 of 6)", out)
+        self.assertEqual(rates, [])
+        self.assertIn("the rate stayed at 5.00 MB/s, below the floor of 50.00 MB/s, for 0.3 s; reconnecting (1 of 6)", out)
         self.assertIn("the console lost the partial file: restoring it from the newest copy", out)
         self.assertNotIn("did not arrive", out)
         self.assertEqual(self.starts(), [0, 16_000_000, 32_000_000])
