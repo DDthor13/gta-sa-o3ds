@@ -454,7 +454,9 @@ sdmc_directory=/private/assets/
         self.assertEqual(emulator_run.game_left(tail), "HOME menu")
 
     def run_scripted_attempt(self, steps, hold, limit=160, extra=None, stale=None, capture_error=None,
-                             expect_error=False):
+                             expect_error=False, launch_error=None, homes=None):
+        # launch_error: raised by the launch, as when no new instance is detected
+        # homes: pid -> HOME of the Azahar processes running beside the run
         profile = Path(self.temporary.name) / "profile"
         sdmc = profile / emulator_run.AZAHAR_DATA / "sdmc" / emulator_run.NATIVE_LOG.parent
         sdmc.mkdir(parents=True)
@@ -470,6 +472,7 @@ sdmc_directory=/private/assets/
         options.__dict__.update(extra or {})
         self.launch_calls = []
         self.capture = mock.Mock(side_effect=capture_error)
+        self.close = mock.Mock()
 
         class Clock:
             def __init__(self):
@@ -489,6 +492,8 @@ sdmc_directory=/private/assets/
 
         def launch(*arguments):
             self.launch_calls.append(arguments)
+            if launch_error is not None:
+                raise launch_error
             clock.game = GameLog(sdmc, limit)
             return 4242
 
@@ -496,10 +501,11 @@ sdmc_directory=/private/assets/
                 mock.patch.object(emulator_run, "configure_profile"), \
                 mock.patch.object(emulator_run, "launch_azahar", launch), \
                 mock.patch.object(emulator_run, "azahar_processes", lambda: {4242: "azahar"}), \
-                mock.patch.object(emulator_run, "close_emulator"), \
+                mock.patch.object(emulator_run, "azahar_homes", lambda: dict(homes or {})), \
+                mock.patch.object(emulator_run, "close_emulator", self.close), \
                 mock.patch.object(emulator_run, "capture_with_retries", self.capture):
             result = emulator_run.run_attempt(options, profile, Path("Azahar.app"), "jit")
-        if capture_error is None and not expect_error:
+        if capture_error is None and launch_error is None and not expect_error:
             self.assertIsNone(result["error"])
         return result, clock.game, (output / "jit" / "native.log").read_bytes()
 
@@ -1100,6 +1106,37 @@ sdmc_directory=/private/assets/
         self.assertEqual(commands[0][:3], ["osascript", "-l", "JavaScript"])
         self.assertIn("runningApplicationWithProcessIdentifier(4242).terminate }", commands[0][4])
         self.assertNotIn("tell application", commands[0][4])
+        kill.assert_not_called()
+
+    def test_failed_launch_closes_only_instances_of_the_run_profile(self):
+        profile = Path(self.temporary.name) / "profile"
+        error = emulator_run.RunnerError("Azahar did not start; LaunchServices may be showing a modal")
+        homes = {501: "/profiles/other", 502: str(profile), 503: None, 504: str(profile) + ".slot1"}
+        result, _, _ = self.run_scripted_attempt([], hold=0, launch_error=error, homes=homes)
+        self.assertEqual(result["error"], str(error))
+        self.assertEqual([call.args[0] for call in self.close.call_args_list], [502])
+
+    def test_failed_launch_leaves_the_only_running_instance_of_another_run(self):
+        error = emulator_run.RunnerError("Azahar did not start; LaunchServices may be showing a modal")
+        result, _, _ = self.run_scripted_attempt([], hold=0, launch_error=error, homes={501: "/profiles/other"})
+        self.assertEqual(result["error"], str(error))
+        self.close.assert_not_called()
+
+    def test_detected_launch_closes_its_own_process(self):
+        def marker(game):
+            game.write("[0] test switch: player control")
+
+        self.run_scripted_attempt([marker], hold=0, homes={501: "/profiles/other", 4242: "/profiles/unread"})
+        self.assertEqual([call.args[0] for call in self.close.call_args_list], [4242])
+
+    def test_close_without_a_process_id_closes_nothing(self):
+        commands = []
+        with mock.patch.object(emulator_run, "is_linux", lambda: False), \
+                mock.patch.object(emulator_run.subprocess, "run", lambda command, **_: commands.append(command)), \
+                mock.patch.object(emulator_run, "azahar_processes", lambda: {4343: "azahar"}), \
+                mock.patch.object(emulator_run.os, "kill") as kill:
+            emulator_run.close_emulator(None, io.StringIO())
+        self.assertEqual(commands, [])
         kill.assert_not_called()
 
     def test_linux_close_sends_sigterm_and_reaps_launcher(self):

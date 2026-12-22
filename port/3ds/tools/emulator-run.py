@@ -296,10 +296,6 @@ def _reap_linux_launcher(pid):
 
 def close_emulator(pid, log):
     processes = azahar_processes()
-    if pid is None:
-        if len(processes) > 1:
-            raise RunnerError("cannot identify the Azahar process to close")
-        pid = next(iter(processes), None)
     if pid is None or pid not in processes:
         _reap_linux_launcher(pid)
         return
@@ -1000,7 +996,14 @@ def run_attempt(options, profile, app, mode):
                         capture_with_retries(output, (RPC_ADDRESS[0], rpc_port))
                         result["screenshots"] = True
             finally:
-                close_emulator(pid, launcher_log)
+                if pid is None:
+                    # An undetected launch may have left an instance of this profile
+                    # - an instance of any other profile belongs to another run
+                    for late, home in sorted(azahar_homes().items()):
+                        if home == str(profile):
+                            close_emulator(late, launcher_log)
+                else:
+                    close_emulator(pid, launcher_log)
     except (RunnerError, OSError, subprocess.SubprocessError) as error:
         result["error"] = str(error)
     finally:
