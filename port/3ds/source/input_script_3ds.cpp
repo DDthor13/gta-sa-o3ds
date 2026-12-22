@@ -153,6 +153,7 @@ const CommandName commandNames[] = {
     {"soundfile", PORT3DS_SCRIPT_SOUND_FILE},
     {"cutscene", PORT3DS_SCRIPT_CUTSCENE},
     {"hud", PORT3DS_SCRIPT_HUD},
+    {"rhythm", PORT3DS_SCRIPT_RHYTHM},
 };
 
 struct ButtonName
@@ -961,6 +962,11 @@ bool ParseCommand(int command, char **fields, int count, Port3dsScriptStep *step
             value[1] = 1;
         }
         break;
+    case PORT3DS_SCRIPT_RHYTHM:
+        if (count < 1 || count > 2 || !ParseNumber(fields[0], 0, 1, &value[0]) ||
+            (count == 2 && (!value[0] || !ParseNumber(fields[1], 0, 100, &value[1]))))
+            return false;
+        break;
     }
     step->command = command;
     for (int i = 0; i < 5; i++)
@@ -1468,4 +1474,67 @@ void Port3dsScriptClothesTexture(const Port3dsScriptStep &step, char *name)
     for (int i = 0; i < PORT3DS_CLOTHES_TEXTURE; i++)
         name[i] = (char)(step.args[1 + i / 4] >> (8 * (i % 4)));
     name[PORT3DS_CLOTHES_TEXTURE] = '\0';
+}
+
+bool Port3dsRhythmPress(int cue, Port3dsInputState *input)
+{
+    int x = 0, y = 0;
+    switch (cue) {
+    case PORT3DS_RHYTHM_DANCE_LEFT:
+    case PORT3DS_RHYTHM_LEFT:
+        x = -1;
+        break;
+    case PORT3DS_RHYTHM_DANCE_RIGHT:
+    case PORT3DS_RHYTHM_RIGHT:
+        x = 1;
+        break;
+    case PORT3DS_RHYTHM_DANCE_UP:
+    case PORT3DS_RHYTHM_UP:
+        y = 1;
+        break;
+    case PORT3DS_RHYTHM_DANCE_DOWN:
+    case PORT3DS_RHYTHM_DOWN:
+        y = -1;
+        break;
+    case PORT3DS_RHYTHM_UP_RIGHT:
+        x = y = 1;
+        break;
+    case PORT3DS_RHYTHM_DOWN_LEFT:
+        x = y = -1;
+        break;
+    case PORT3DS_RHYTHM_UP_LEFT:
+        x = -1;
+        y = 1;
+        break;
+    case PORT3DS_RHYTHM_DOWN_RIGHT:
+        x = 1;
+        y = -1;
+        break;
+    default:
+        return false;
+    }
+    if (cue <= PORT3DS_RHYTHM_DANCE_RIGHT) {
+        input->circleX = x * (int)STICK_MAX;
+        input->circleY = y * (int)STICK_MAX;
+    } else {
+        input->cStickX = x * (int)STICK_MAX;
+        input->cStickY = y * (int)STICK_MAX;
+    }
+    return true;
+}
+
+bool Port3dsRhythmDue(int timeLeft, int frameMs)
+{
+    return timeLeft <= frameMs / 2 && timeLeft >= -PORT3DS_RHYTHM_LATE_MS;
+}
+
+bool Port3dsRhythmHeld(int timeLeft, int gap)
+{
+    int hold = gap > 0 && gap / 3 < PORT3DS_RHYTHM_HOLD_MS ? gap / 3 : (int)PORT3DS_RHYTHM_HOLD_MS;
+    return timeLeft > -hold;
+}
+
+bool Port3dsRhythmMissed(int index, int percent)
+{
+    return (index + 1) * percent / 100 > index * percent / 100;
 }

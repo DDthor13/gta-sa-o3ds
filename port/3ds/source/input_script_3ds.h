@@ -254,6 +254,37 @@ enum Port3dsScriptCommand
     // - a text left out runs its time as if it were seen, and the pause menu keeps its texts
     // - 1 puts the switches back as they stood; the bottom screen is never changed
     PORT3DS_SCRIPT_HUD,
+    // rhythm 0|1 [MISS]: play the lowrider or dance challenge by stick input until switched off:
+    // - each cue comes from the beat window that the challenge itself asks the game for
+    // - it presses only while the challenge shows its score counter
+    // - MISS is the percentage of cues left without a press, 0 by default
+    // - logs each cue as hit or missed by the score, and a tally at the end
+    PORT3DS_SCRIPT_RHYTHM,
+};
+
+// Cue types of the beat window that name a stick direction:
+// - the dance reads the left stick, the lowrider challenge the right one
+enum Port3dsRhythmCue
+{
+    PORT3DS_RHYTHM_DANCE_DOWN = 1,
+    PORT3DS_RHYTHM_DANCE_LEFT = 2,
+    PORT3DS_RHYTHM_DANCE_UP = 3,
+    PORT3DS_RHYTHM_DANCE_RIGHT = 4,
+    PORT3DS_RHYTHM_LEFT = 9,
+    PORT3DS_RHYTHM_RIGHT = 10,
+    PORT3DS_RHYTHM_UP_RIGHT = 11,
+    PORT3DS_RHYTHM_DOWN_LEFT = 12,
+    PORT3DS_RHYTHM_UP = 13,
+    PORT3DS_RHYTHM_DOWN = 14,
+    PORT3DS_RHYTHM_UP_LEFT = 15,
+    PORT3DS_RHYTHM_DOWN_RIGHT = 16,
+};
+
+// Milliseconds after a cue at which a press no longer counts, and the longest press.
+enum
+{
+    PORT3DS_RHYTHM_LATE_MS = 60,
+    PORT3DS_RHYTHM_HOLD_MS = 200,
 };
 
 // Camera command lengths are stored in hundredths of a metre.
@@ -331,6 +362,7 @@ struct Port3dsScriptStep
     // vehicle and train: X, Y, H, SPEED, Z or PORT3DS_SCRIPT_NO_HEIGHT, model or kind as label
     // cutscene: AREA
     // hud: shown, texts hidden
+    // rhythm: on, MISS
     int args[5];
     char label[PORT3DS_SCRIPT_LABEL];
 };
@@ -506,6 +538,16 @@ const int PORT3DS_BODY_STAT_MAX = 1000;
 const char *Port3dsScriptClothesPart(int part);
 // Copy a clothes step's texture name, at most PORT3DS_CLOTHES_TEXTURE characters and a NUL.
 void Port3dsScriptClothesTexture(const Port3dsScriptStep &step, char *name);
+
+// Push the stick a cue asks for all the way, returning false for a beat that is no cue.
+bool Port3dsRhythmPress(int cue, Port3dsInputState *input);
+// Return true for the frame nearest a cue timeLeft milliseconds away, negative once it has passed.
+bool Port3dsRhythmDue(int timeLeft, int frameMs);
+// Return true while a press stays held, ending well before the next cue is the nearest:
+// - gap is the time from the pressed cue to the next one, 0 when none follows
+bool Port3dsRhythmHeld(int timeLeft, int gap);
+// Return true for the cues to miss, spread evenly over a track counted from 0.
+bool Port3dsRhythmMissed(int index, int percent);
 
 // Height argument of a vehicle or train step whose point names no height.
 const int PORT3DS_SCRIPT_NO_HEIGHT = -10000;

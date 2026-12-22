@@ -1966,6 +1966,62 @@ static void CheckHud()
     CHECK(Port3dsParseInputScript("0 hud 0 texts 1\n", &script) == 1);
 }
 
+// Verify the rhythm challenge autoplay switch and its share of missed cues.
+static void CheckRhythm()
+{
+    CHECK(Port3dsParseInputScript("0 rhythm 1\n10 RHYTHM 1 25\n20 rhythm 0\n", &script) == 0);
+    CHECK(script.count == 3);
+    CHECK(script.steps[0].command == PORT3DS_SCRIPT_RHYTHM && script.steps[0].args[0] == 1);
+    CHECK(script.steps[0].args[1] == 0);
+    CHECK(script.steps[1].args[0] == 1 && script.steps[1].args[1] == 25);
+    CHECK(script.steps[2].command == PORT3DS_SCRIPT_RHYTHM && script.steps[2].args[0] == 0);
+    CHECK(Port3dsParseInputScript("0 rhythm 1 100\n", &script) == 0);
+    CHECK(Port3dsParseInputScript("0 rhythm\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 rhythm 2\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 rhythm on\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 rhythm 1 101\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 rhythm 1 -1\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 rhythm 0 5\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 rhythm 1 5 5\n", &script) == 1);
+}
+
+// Verify the stick directions, press timing and missed share of the autoplay.
+static void CheckRhythmPlay()
+{
+    // Horizontal and vertical direction of each cue type, zero for none
+    static const int directions[18][2] = {{0, 0}, {0, -1}, {-1, 0}, {0, 1}, {1, 0},   {0, 0}, {0, 0},  {0, 0},  {0, 0},
+                                          {-1, 0}, {1, 0}, {1, 1},  {-1, -1}, {0, 1}, {0, -1}, {-1, 1}, {1, -1}, {0, 0}};
+    for (int cue = 0; cue < 18; cue++) {
+        Port3dsInputState input;
+        memset(&input, 0, sizeof(input));
+        const int *want = directions[cue];
+        bool dance = cue <= PORT3DS_RHYTHM_DANCE_RIGHT;
+        CHECK(Port3dsRhythmPress(cue, &input) == (want[0] || want[1]));
+        CHECK((dance ? input.circleX : input.cStickX) == want[0] * 156);
+        CHECK((dance ? input.circleY : input.cStickY) == want[1] * 156);
+        CHECK((dance ? input.cStickX : input.circleX) == 0 && (dance ? input.cStickY : input.circleY) == 0);
+        CHECK(input.buttons == 0);
+    }
+    // The type that ends a track asks for nothing
+    Port3dsInputState input;
+    CHECK(!Port3dsRhythmPress(33, &input));
+
+    CHECK(!Port3dsRhythmDue(17, 33) && Port3dsRhythmDue(16, 33) && Port3dsRhythmDue(-17, 33));
+    CHECK(Port3dsRhythmDue(-PORT3DS_RHYTHM_LATE_MS, 33) && !Port3dsRhythmDue(-PORT3DS_RHYTHM_LATE_MS - 1, 33));
+
+    CHECK(Port3dsRhythmHeld(10, 900) && Port3dsRhythmHeld(-199, 900) && !Port3dsRhythmHeld(-200, 900));
+    CHECK(Port3dsRhythmHeld(-99, 300) && !Port3dsRhythmHeld(-100, 300));
+    CHECK(Port3dsRhythmHeld(-199, 0) && !Port3dsRhythmHeld(-200, 0));
+
+    static const int shares[] = {0, 1, 10, 33, 50, 99, 100};
+    for (int i = 0; i < 7; i++) {
+        int missed = 0;
+        for (int k = 0; k < 100; k++)
+            missed += Port3dsRhythmMissed(k, shares[i]) ? 1 : 0;
+        CHECK(missed == shares[i]);
+    }
+}
+
 int main()
 {
     CheckCommands();
@@ -2035,6 +2091,8 @@ int main()
     CheckSoundFile();
     CheckCutscene();
     CheckHud();
+    CheckRhythm();
+    CheckRhythmPlay();
     if (failures)
         fprintf(stderr, "%d failure(s)\n", failures);
     return failures ? 1 : 0;
