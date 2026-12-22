@@ -46,7 +46,11 @@
 #ifdef PLATFORM_3DS
 #include <math.h>
 #include <string.h>
+#include "../Control/pathfind.h"
 #include "bottom_ui_3ds.h"
+#include "radar_roads_3ds.h"
+#include "radar_tiles_3ds.h"
+#include "radar_upscale_3ds.h"
 #include "render_hooks_3ds.h"
 #endif
 
@@ -239,6 +243,137 @@ static void DrawBottomMapRectRing(const CRect &frameRect, float innerOffset, flo
     RwIm2DRenderPrimitive_BUGFIX(rwPRIMTYPETRISTRIP, strip, 10);
 }
 
+static const int32 kRoadBatchQuads = 64;
+static PortRadarRoadCache s_roadCache;
+#ifdef GTASA_3DS_TEST_HARNESS
+static bool s_mapRoads = true;
+#endif
+
+// Collect car path segments of loaded regions around the map origin.
+static void CollectMapRoads(float originX, float originY, float reach)
+{
+    uint64_t regions = 0;
+    for (int32 region = 0; region < NUM_PATH_MAP_AREAS; region++)
+        if (ThePaths.pNodes[region])
+            regions |= (uint64_t)1 << region;
+    if (PortRadarRoadCacheCurrent(s_roadCache, originX, originY, reach, regions))
+        return;
+
+    PortRadarRoadCacheBegin(&s_roadCache, originX, originY, reach, regions);
+    for (int32 region = 0; region < NUM_PATH_MAP_AREAS; region++)
+    {
+        if (!ThePaths.pNodes[region] || !ThePaths.pAdjacentNodes[region] || !ThePaths.pAdjacentLinks[region])
+            continue;
+        for (int32 i = 0; i < ThePaths.NumNodesCarNodes[region]; i++)
+        {
+            const CPathNode &node = ThePaths.pNodes[region][i];
+            if (node.WaterNode)
+                continue;
+            CNodeAddress address;
+            address.Set(region, i);
+            for (int32 k = 0; k < node.NumberAdjNodes; k++)
+            {
+                const CNodeAddress other = ThePaths.pAdjacentNodes[region][node.IndexAdjacentNodes + k];
+                // Both ends list the segment, so only its lower address adds it.
+                if (other.GetRegion() >= NUM_PATH_MAP_AREAS || !ThePaths.pNodes[other.GetRegion()] ||
+                    !(address < other))
+                    continue;
+                const CPathNode *pOther = ThePaths.FindNodePointer(other);
+                const CLinkAddress link = ThePaths.pAdjacentLinks[region][node.IndexAdjacentNodes + k];
+                int32 lanes = 2;
+                if (!link.IsEmpty() && link.GetRegion() < NUM_PATH_MAP_AREAS && ThePaths.pLinks[link.GetRegion()])
+                {
+                    const CCarPathLink *pLink = ThePaths.FindLinkPointer(link);
+                    lanes = pLink->LanesTo + pLink->LanesFro;
+                }
+                const int32 speed = node.Speed < pOther->Speed ? node.Speed : pOther->Speed;
+                PortRadarRoadCacheAdd(&s_roadCache, node.CoorsX, node.CoorsY, pOther->CoorsX, pOther->CoorsY, lanes,
+                                      speed);
+            }
+        }
+    }
+}
+
+struct PortRoadBatch
+{
+    int32 quads;
+    RwIm2DVertex vertices[kRoadBatchQuads * 4];
+};
+
+static void FlushRoadBatch(PortRoadBatch *batch)
+{
+    static RwImVertexIndex indices[kRoadBatchQuads * 6];
+    if (!indices[1])
+    {
+        static const RwImVertexIndex quad[6] = {0, 1, 2, 0, 2, 3};
+        for (int32 i = 0; i < kRoadBatchQuads * 6; i++)
+            indices[i] = (RwImVertexIndex)(i / 6 * 4 + quad[i % 6]);
+    }
+    if (batch->quads)
+        RwIm2DRenderIndexedPrimitive_BUGFIX(rwPRIMTYPETRILIST, batch->vertices, batch->quads * 4, indices,
+                                            batch->quads * 6);
+    batch->quads = 0;
+}
+
+// Draw one soft edge or fill pass over the cached road segments of one tier.
+static void DrawRoadPass(const PortRadarRoadTransform &xf, PortRoadBatch *batch, uint8 tier, bool edge)
+{
+    uint8 edgeRgba[4];
+    uint8 fillRgba[4];
+    PortRadarRoadColors(tier, edgeRgba, fillRgba);
+    const uint8 *rgba = edge ? edgeRgba : fillRgba;
+    const CRGBA color(rgba[0], rgba[1], rgba[2], rgba[3]);
+
+    for (int32 i = 0; i < s_roadCache.count; i++)
+    {
+        const PortRadarRoadLink &link = s_roadCache.links[i];
+        if (link.tier != tier)
+            continue;
+        float x0, y0, x1, y1;
+        PortRadarRoadProjectPoint(xf, link.x0 * PORT_RADAR_ROAD_COORD_SCALE, link.y0 * PORT_RADAR_ROAD_COORD_SCALE,
+                                  &x0, &y0);
+        PortRadarRoadProjectPoint(xf, link.x1 * PORT_RADAR_ROAD_COORD_SCALE, link.y1 * PORT_RADAR_ROAD_COORD_SCALE,
+                                  &x1, &y1);
+        float fillHalf, edgeHalf;
+        PortRadarRoadWidthsPx(tier, link.lanes, xf.pxPerMeter, &fillHalf, &edgeHalf);
+        if (!PortRadarRoadSegmentVisible(xf, x0, y0, x1, y1, edgeHalf))
+            continue;
+        PortRadarRoadQuad quad;
+        if (!PortRadarRoadBuildQuad(x0, y0, x1, y1, edge ? edgeHalf : fillHalf, 0.5f * fillHalf, &quad))
+            continue;
+        RwIm2DVertex *v = &batch->vertices[batch->quads * 4];
+        for (int32 corner = 0; corner < 4; corner++)
+            SetBottomMapVertex(&v[corner], quad.x[corner], quad.y[corner], CSprite2d::NearScreenZ,
+                               CSprite2d::RecipNearClip, color);
+        if (++batch->quads == kRoadBatchQuads)
+            FlushRoadBatch(batch);
+    }
+}
+
+// Overlay loaded vehicle roads as solid ribbons, busier road classes on top.
+static void DrawMapRoads(const PortRadarRoadTransform &xf, float range)
+{
+    static PortRoadBatch batch;
+#ifdef GTASA_3DS_TEST_HARNESS
+    if (!s_mapRoads)
+        return;
+#endif
+    // Wider zooms shrink the tiles, whose own roads are then already sharp.
+    if (!PortRadarRangeWantsUpscale(range))
+        return;
+    CollectMapRoads(xf.originX, xf.originY, range * 1.4142135f);
+    CSprite2d::RenderVertexBuffer();
+    RwRenderStateSet(rwRENDERSTATETEXTURERASTER, (void *)NULL);
+    RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void *)TRUE);
+    batch.quads = 0;
+    // Every soft edge goes below every fill, so junctions stay solid.
+    for (int32 pass = 0; pass < 2; pass++)
+        for (int32 tier = PORT_RADAR_ROAD_MINOR; tier <= PORT_RADAR_ROAD_HIGHWAY; tier++)
+            DrawRoadPass(xf, &batch, (uint8)tier, pass == 0);
+    FlushRoadBatch(&batch);
+    RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void *)FALSE);
+}
+
 static void ComputeBottomTileWindow(float originX, float originY, float range, bool rotated, float aspectRatio,
                                     int32 *outMinTx, int32 *outMaxTx, int32 *outMinTy, int32 *outMaxTy)
 {
@@ -336,6 +471,34 @@ struct PortRadarStreamCache
 
 static PortRadarStreamCache s_radarStreamCache;
 static bool s_radarTexturesReady = false;
+
+static RwTexture *FirstRadarTextureCB(RwTexture *texture, void *data)
+{
+    *(RwTexture **)data = texture;
+    return NULL;
+}
+
+// Hand resident window tiles to the upscale worker while the map magnifies them.
+static void UpscaleResidentRadarTiles(bool bottomActive, float range)
+{
+    if (PortRadarTilesCommit())
+        PortBottomUiMarkDirty();
+    if (!bottomActive || !PortRadarRangeWantsUpscale(range))
+        return;
+    for (int32 k = 0; k < s_radarStreamCache.wantCount; k++)
+    {
+        int32 txd = gRadarTextures[s_radarStreamCache.wantX[k] + s_radarStreamCache.wantY[k] * RADAR_NUM_TILES];
+        if (txd == -1 || CStreaming::ms_aInfoForModel[txd + RESOURCE_ID_TXD].GetStatus() != STRINFO_LOADED)
+            continue;
+        RwTexDictionary *dictionary = CTxdStore::GetTxd(txd);
+        RwTexture *texture = NULL;
+        if (dictionary)
+            RwTexDictionaryForAllTextures(dictionary, FirstRadarTextureCB, &texture);
+        if (texture && !PortRadarTilesRequest(RwTextureGetRaster(texture)))
+            return;
+    }
+}
+
 static int32 s_pinnedRadarTxds[RADAR_NUM_TILES * RADAR_NUM_TILES];
 static int32 s_pinnedRadarCount = 0;
 #endif
@@ -1674,7 +1837,7 @@ void CRadar::StreamRadarSections(int32 x, int32 y)
 
     float bx = 0.0f;
     float by = 0.0f;
-    float bRange = 180.0f;
+    float bRange = PORT_BOTTOM_MAP_DEFAULT_RANGE;
     bool bRot = true;
     float bAspect = 1.0f;
     if (CGame::currArea == AREA_MAIN_MAP && (!FindPlayerPed() || FindPlayerPed()->GetAreaCode() == AREA_MAIN_MAP) &&
@@ -3354,7 +3517,7 @@ void CRadar::PortUpdateRadarTileStreaming()
 
     float bx = 0.0f;
     float by = 0.0f;
-    float bRange = 180.0f;
+    float bRange = PORT_BOTTOM_MAP_DEFAULT_RANGE;
     bool bRot = true;
     float bAspect = 1.0f;
     bool bottomActive = PortBottomUiGetMapStreamWindow(&bx, &by, &bRange, &bRot, &bAspect);
@@ -3394,6 +3557,7 @@ void CRadar::PortUpdateRadarTileStreaming()
             }
         }
         s_radarStreamCache.allWantedLoaded = allLoaded;
+        UpscaleResidentRadarTiles(bottomActive, bRange);
         return;
     }
 
@@ -3444,7 +3608,22 @@ void CRadar::PortUpdateRadarTileStreaming()
     s_radarStreamCache.bMaxTy = bMaxTy;
     s_radarStreamCache.wantCount = wantCount;
     s_radarStreamCache.allWantedLoaded = allLoaded;
+    UpscaleResidentRadarTiles(bottomActive, bRange);
 }
+
+#ifdef GTASA_3DS_TEST_HARNESS
+void CRadar::PortSetMapRoads(bool enabled)
+{
+    s_mapRoads = enabled;
+    PortBottomUiMarkDirty();
+}
+
+void CRadar::PortGetMapRoadLinks(int32 *count, int32 *dropped)
+{
+    *count = s_roadCache.count;
+    *dropped = s_roadCache.dropped;
+}
+#endif
 
 void CRadar::PortRenderBottomMap(const CRect &rect, CVector2D origin, float range, bool rotateWithCamera,
                                  float blipHalfSize)
@@ -3584,6 +3763,11 @@ void CRadar::PortRenderBottomMap(const CRect &rect, CVector2D origin, float rang
             for (int32 tx = minTx; tx <= maxTx; tx++)
                 DrawRadarSection(tx, ty);
 
+        PortRadarRoadTransform roads;
+        PortRadarRoadInitTransform(origin.x, origin.y, clampedRange, gTransformSin, gTransformCos,
+                                   s_bottomViewport.centerX, s_bottomViewport.centerY, scalePx, frameRect.left,
+                                   frameRect.bottom, frameRect.right, frameRect.top, &roads);
+        DrawMapRoads(roads, clampedRange);
         DrawRadarGangOverlay(false);
     }
 

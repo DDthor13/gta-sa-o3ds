@@ -274,7 +274,16 @@ void CheckZoomAndCoordinates()
     CHECK(Near(PortBottomClampRange(50.0f), PORT_BOTTOM_MAP_MIN_RANGE, 0.001f));
     CHECK(Near(PortBottomClampRange(2500.0f), PORT_BOTTOM_MAP_MAX_RANGE, 0.001f));
 
+    CHECK(Near(PORT_BOTTOM_MAP_DEFAULT_RANGE, 380.0f, 0.001f));
+    PortBottomUiState fresh;
+    PortBottomStateInit(fresh, false);
+    CHECK(Near(fresh.mapRange, 380.0f, 0.001f));
     float z = PORT_BOTTOM_MAP_DEFAULT_RANGE;
+    CHECK(Near(PortBottomStepZoom(z, 1), 560.0f, 0.001f));
+    z = PortBottomStepZoom(z, -1);
+    CHECK(Near(z, 260.0f, 0.001f));
+    z = PortBottomStepZoom(z, -1);
+    CHECK(Near(z, 180.0f, 0.001f));
     z = PortBottomStepZoom(z, -1);
     CHECK(Near(z, 120.0f, 0.001f));
     z = PortBottomStepZoom(z, -1);

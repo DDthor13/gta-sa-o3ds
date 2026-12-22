@@ -21,6 +21,7 @@
 #include "diagnostics_3ds.h"
 #include "memory_3ds.h"
 #include "paths_3ds.h"
+#include "radar_upscale_3ds.h"
 #include "startup_3ds.h"
 #include "stream_counters_3ds.h"
 #include "texcache_3ds.h"
@@ -523,6 +524,9 @@ bool PortTexCacheRemap(const char *imagePath, const char *stem, unsigned int pos
                        unsigned int *nativePosn, unsigned int *nativeSize)
 {
     if (cacheImage < 0 || !tableFile)
+        return false;
+    // Radar map tiles decode from their source archive for sharper street edges.
+    if (PortIsRadarTileName(stem))
         return false;
     char path[64];
     NormalizeSource(imagePath, path, sizeof(path));

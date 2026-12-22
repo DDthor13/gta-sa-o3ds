@@ -1,0 +1,21 @@
+# Test input script: capture the bottom-screen map in two dense districts.
+# Use: emulator-run.py --until-control --hold 120 --hold-until 'clean exit'
+#      --capture-on 'test input: snap: \S+ ' --input-script FILE
+# Each place is shown with map tiles only, then with the vector roads.
+0 name mapcmp
+100   time 10:00
+150   weather 0
+200   density 0 0
+250   tophud auto
+300   bottom full
+350   maproads 0
+400   warp 2495 -1668 90
+6000  snap grove-tiles
+8000  maproads 1
+9000  snap grove-roads
+11000 maproads 0
+11050 warp 1480 -1740 0
+18000 snap dtls-tiles
+20000 maproads 1
+21000 snap dtls-roads
+23000 quit

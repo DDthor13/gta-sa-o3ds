@@ -1162,6 +1162,16 @@ static void CheckEndMission()
 }
 
 // Verify opaque_sort and early_depth render toggle commands accept 0 or 1 only
+static void CheckMapRoads()
+{
+    CHECK(Port3dsParseInputScript("0 maproads 0\n10 MAPROADS 1\n", &script) == 0);
+    CHECK(script.count == 2);
+    CHECK(script.steps[0].command == PORT3DS_SCRIPT_MAP_ROADS && script.steps[0].args[0] == 0);
+    CHECK(script.steps[1].command == PORT3DS_SCRIPT_MAP_ROADS && script.steps[1].args[0] == 1);
+    CHECK(Port3dsParseInputScript("0 maproads\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 maproads 2\n", &script) == 1);
+}
+
 static void CheckOpaqueSortAndEarlyDepth()
 {
     CHECK(Port3dsParseInputScript("0 opaque_sort 0\n"
@@ -1270,6 +1280,7 @@ int main()
     CheckEnex();
     CheckEndMission();
     CheckOpaqueSortAndEarlyDepth();
+    CheckMapRoads();
     CheckBike();
     CheckPhoto();
     CheckSteer();

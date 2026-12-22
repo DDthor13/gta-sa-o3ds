@@ -78,6 +78,9 @@ extern const float BYTE_TO_FLOAT[256];
 // Bytes of the first n PortWorldVertex fields
 extern const u32 FIELD_BYTES[6];
 
+// Upscaling progress of world radar map tiles; other rasters stay at NONE.
+enum RadarTileState { RADAR_TILE_NONE, RADAR_TILE_DECODED, RADAR_TILE_UPSCALED };
+
 struct RasterData {
     C3D_Tex texture;
     u32 physAddress;
@@ -112,6 +115,7 @@ struct RasterData {
     bool vramGameTex;
     bool vramQueued;
     bool vramNoPromote;
+    RwUInt8 radarTile;
     RasterData *vramPrev;
     RasterData *vramNext;
     // Owner raster pointer and intrusive list links for shutdown cleanup.
@@ -904,6 +908,7 @@ extern unsigned releaseWaits;
 extern unsigned textureLinearFails;
 extern uint32_t substitutedNow;
 extern size_t largestTexture;
+extern unsigned radarTilesUpscaled;
 extern RwUInt32 pendingDecodedLevels;
 extern bool suppressTextureDegrade;
 extern unsigned decodedMipSkipped;
@@ -1201,6 +1206,10 @@ void FillGpuTexture(RasterData *data);
 void ReadbackRGBA(RasterData *data, RwUInt32 level, RwUInt8 *destination, RwUInt32 width, RwUInt32 height);
 bool ReleaseDeferred();
 bool CreateGpuTexture(RwRaster *raster, RasterData *data, RwUInt32 levels, bool alpha, bool degrade);
+// Replace linear texture storage with an already accounted texture between draws.
+void ReplaceTextureStorage(RwRaster *raster, RasterData *data, const C3D_Tex &texture, size_t bytes);
+// Drop upscaling bookkeeping for a radar tile whose storage is being released.
+void ForgetRadarTile(RasterData *data);
 bool CreateWhiteTexture();
 void DeleteWhiteTexture();
 bool CreateFogRamp();

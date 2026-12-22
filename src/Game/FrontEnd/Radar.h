@@ -379,5 +379,9 @@ public:
     static void PortUpdateRadarTileStreaming();
     static void PortPinActiveRadarTiles(bool pin);
     static void PortEnsureActiveRadarTilesLoaded();
+#ifdef GTASA_3DS_TEST_HARNESS
+    static void PortSetMapRoads(bool enabled);
+    static void PortGetMapRoadLinks(int32 *count, int32 *dropped);
+#endif
 #endif
 };

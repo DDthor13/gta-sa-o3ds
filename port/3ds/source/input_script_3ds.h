@@ -146,6 +146,8 @@ enum Port3dsScriptCommand
     PORT3DS_SCRIPT_PHOTO,
     // firetest <corridor|cjburn|clear>: manage fire visibility smoke and flame fixtures.
     PORT3DS_SCRIPT_FIRE_TEST,
+    // maproads 0|1: toggle the bottom map's vector road overlay.
+    PORT3DS_SCRIPT_MAP_ROADS,
 };
 
 // Subcommands accepted by the firetest script command.

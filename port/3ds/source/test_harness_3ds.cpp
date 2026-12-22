@@ -62,6 +62,7 @@
 #include "Effects/fxManager.h"
 #include "Effects/fxSystem.h"
 #include "FrontEnd/Frontend.h"
+#include "FrontEnd/Radar.h"
 #include "FrontEnd/hud.h"
 #include "ModelInfo/VehicleModelInfo.h"
 #include "Peds/PedIntelligence.h"
@@ -2236,6 +2237,15 @@ void TestInputCommandUpdate()
             else
                 TestInputFireTestClear(ped);
             break;
+        case PORT3DS_SCRIPT_MAP_ROADS: {
+            int32 links, dropped;
+            CRadar::PortSetMapRoads(step.args[0] != 0);
+            CRadar::PortGetMapRoadLinks(&links, &dropped);
+            snprintf(detail, sizeof(detail), "maproads %d links=%d dropped=%d", step.args[0], (int)links,
+                     (int)dropped);
+            PortDiagEvent("test input", detail);
+            break;
+        }
         case PORT3DS_SCRIPT_OPAQUE_SORT: {
             bool enabled = step.args[0] != 0;
             snprintf(detail, sizeof(detail), "opaque_sort %d", enabled ? 1 : 0);
