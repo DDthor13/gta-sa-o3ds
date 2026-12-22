@@ -1,0 +1,160 @@
+# Test input script: button and stick mapping, then the default layout.
+# Use: emulator-run.py --until-control --hold 200
+#      --hold-until "clean exit"
+#      --capture-on 'test input: snap: \S+ ' --input-script FILE
+# Times are script milliseconds after the player-control marker.
+# Exchanges Select+L with Select, swaps the sticks, views the
+# bindings, plays with them, and restores the default mapping.
+0      name remap
+1      top2d 0          # captures need the 400-pixel mode
+2      -
+1000   START            # open the pause menu
+1150   -
+2300   DDOWN
+2450   -
+2650   DDOWN
+2800   -
+3000   DDOWN
+3150   -
+3350   DDOWN
+3500   -
+3700   DDOWN
+3850   -
+4250   A                # Options
+4400   -
+5150   A                # Controller Setup
+5300   -
+6950   snap ctl
+11450  DDOWN
+11600  -
+11800  A                # Button Mapping
+11950  -
+13600  snap btn
+18100  DDOWN            # the Crouch / Horn row
+18250  -
+18450  DDOWN
+18600  -
+18800  DDOWN
+18950  -
+19150  DDOWN
+19300  -
+19500  DDOWN
+19650  -
+19850  DDOWN
+20000  -
+20200  DDOWN
+20350  -
+20550  DDOWN
+20700  -
+20900  DDOWN
+21050  -
+21450  A                # wait for a button
+21600  -
+23050  snap btn.wait
+27550  SELECT           # exchange Select+L with Select
+27700  -
+29350  snap btn.swap
+33850  B
+34000  -
+34750  DDOWN
+34900  -
+35100  A                # Stick Mapping
+35250  -
+36000  DDOWN
+36150  -
+36350  DRIGHT           # one axis takes another source
+36500  -
+37950  snap stk.axis
+42450  DLEFT            # back to its first source
+42600  -
+43050  DUP
+43200  -
+43400  DRIGHT           # swapped sticks
+43550  -
+45000  snap stk.swap
+49500  B
+49650  -
+50400  DUP
+50550  -
+50750  DUP
+50900  -
+51100  A                # View Controls
+51250  -
+52000  A                # Foot Controls
+52150  -
+53800  snap foot
+58300  DUP
+58450  -
+59800  snap foot.end
+64300  B
+64450  -
+65200  B
+65350  -
+66100  B
+66250  -
+67000  B
+67150  -
+67900  B                # resume
+68050  -
+70400  - 0 0 0 156      # the default layout turns the camera
+71900  -
+73500  snap play.def
+78000  remap 1          # drive the stored layout
+78300  - 0 0 0 156      # the C-Stick walks
+79800  -
+81400  snap play.move
+85900  SELECT           # crouch
+86050  -
+88300  snap play.crch
+92800  SELECT           # stand up
+92950  -
+94300  remap 0
+94600  START            # open the pause menu
+94750  -
+95900  DDOWN
+96050  -
+96250  DDOWN
+96400  -
+96600  DDOWN
+96750  -
+96950  DDOWN
+97100  -
+97300  DDOWN
+97450  -
+97850  A                # Options
+98000  -
+98750  A                # Controller Setup
+98900  -
+99650  DDOWN
+99800  -
+100000 A                # Button Mapping
+100150 -
+100900 DUP              # Restore Default Buttons
+101050 -
+101500 A
+101650 -
+103100 snap btn.def
+107600 B
+107750 -
+108500 DDOWN
+108650 -
+108850 A                # Stick Mapping
+109000 -
+109750 DUP              # Restore Defaults
+109900 -
+110100 DUP
+110250 -
+110450 A
+110600 -
+112050 snap stk.def
+116550 B
+116700 -
+117450 B
+117600 -
+118350 B
+118500 -
+119250 B
+119400 -
+120150 B
+120300 -
+122050 quit

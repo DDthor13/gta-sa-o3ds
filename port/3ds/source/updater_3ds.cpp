@@ -823,6 +823,11 @@ extern "C" void PortUpdateGetStatus(PortUpdateStatus *out)
     UnlockState();
 }
 
+extern "C" const char *PortUpdateCurrentVersion()
+{
+    return GTASA_3DS_VERSION;
+}
+
 extern "C" bool PortUpdateHasAvailable()
 {
     if (!stateInitialized)

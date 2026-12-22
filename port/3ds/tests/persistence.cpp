@@ -1,3 +1,4 @@
+#include "control_map_3ds.h"
 #include "../source/persistence_3ds.h"
 #include "../source/input_3ds.h"
 #include "gyro_3ds.h"
@@ -111,6 +112,15 @@ bool RunChild(const char *program, const char *mode)
     return waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0;
 }
 
+Port3dsControlMap RemappedControls()
+{
+    Port3dsControlMap map = Port3dsDefaultControlMap();
+    Port3dsAssignButton(&map, PORT3DS_MAP_SELECT_L, PORT3DS_MAP_SELECT);
+    Port3dsSetStickPreset(&map, PORT3DS_STICKS_SWAPPED);
+    map.inverted[PORT3DS_AXIS_CAMERA_Y] = 1;
+    return map;
+}
+
 int SettingsChild(const char *mode)
 {
     if (strcmp(mode, "--settings-legacy-import") == 0) {
@@ -143,6 +153,10 @@ int SettingsChild(const char *mode)
         PortSettingsSetInt("GTA:San Andreas", "GyroAim", PORT_GYRO_AIMING);
         PortSettingsSetInt("GTA:San Andreas", "GyroSensitivity", 8);
         PortSettingsSetString("GTA:San Andreas", "GyroBias", "-167,-118,-237");
+        char text[PORT3DS_CONTROL_MAP_TEXT];
+        if (!Port3dsEncodeControlMap(RemappedControls(), text, sizeof(text)))
+            return 1;
+        PortSettingsSetString("GTA:San Andreas", "ControlMap", text);
         return 0;
     }
 
@@ -166,6 +180,26 @@ int SettingsChild(const char *mode)
             strcmp(gyroBias, "-167,-118,-237") != 0) {
             fprintf(stderr, "controls reload failed: cpad=%d sens=%d dz=%d curve=%d gyro=%d gsens=%d gbias=%s\n",
                     cpadSens, cstickSens, cstickDeadzone, stickCurve, gyroAim, gyroSens, gyroBias);
+            return 1;
+        }
+        char text[64] = "";
+        Port3dsControlMap map;
+        const Port3dsControlMap expected = RemappedControls();
+        if (!PortSettingsGetString("GTA:San Andreas", "ControlMap", text, sizeof(text)) ||
+            !Port3dsDecodeControlMap(text, &map) || memcmp(&map, &expected, sizeof(map)) != 0) {
+            fprintf(stderr, "control map reload failed: %s\n", text);
+            return 1;
+        }
+        return 0;
+    }
+
+    if (strcmp(mode, "--settings-control-map-invalid") == 0) {
+        char text[64] = "";
+        Port3dsControlMap map;
+        if (!PortSettingsGetString("GTA:San Andreas", "ControlMap", text, sizeof(text)) ||
+            Port3dsDecodeControlMap(text, &map) ||
+            memcmp(&map, &Port3dsDefaultControlMap(), sizeof(map)) != 0) {
+            fprintf(stderr, "invalid control map accepted: %s\n", text);
             return 1;
         }
         return 0;
@@ -391,6 +425,7 @@ void CheckGalleryAndControlsSettings(const char *program)
     const char *controlKeys[] = {
         "CirclePadSensitivity", "CStickSensitivity", "CStickDeadzone", "StickCurve", "GyroAim", "GyroSensitivity",
         "GyroBias",
+        "ControlMap",
     };
     for (size_t i = 0; i < sizeof(controlKeys) / sizeof(controlKeys[0]); i++) {
         const char *section = NULL;
@@ -427,11 +462,17 @@ void CheckGalleryAndControlsSettings(const char *program)
         CHECK(doc.Get("Controls", "GyroSensitivity", &val) && val == "5");
         // No bias is written until one has been learned.
         CHECK(!doc.Has("Controls", "GyroBias"));
+        CHECK(!doc.Has("Controls", "ControlMap"));
     }
 
     // Verify round-trip write and reload across processes.
     CHECK(RunChild(program, "--settings-controls-write"));
     CHECK(RunChild(program, "--settings-controls-read"));
+
+    // Verify a damaged control map falls back to the default layout.
+    const char badMapIni[] = "[Controls]\nControlMap=1:AACDEFGHIJKLMNOPQ:0123:0000\n";
+    CHECK(WriteWholeFile(target, badMapIni, sizeof(badMapIni) - 1));
+    CHECK(RunChild(program, "--settings-control-map-invalid"));
 
     // Verify low out-of-range values clamp and invalid GyroAim falls back to default.
     const char lowIni[] =

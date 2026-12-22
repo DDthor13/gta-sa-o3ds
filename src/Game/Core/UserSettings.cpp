@@ -351,6 +351,7 @@ const UserSettingsKey UserSettingsKeys[] = {
     {"Controls", "GyroAim", "0 off (the default), 1 active while aiming"},
     {"Controls", "GyroSensitivity", "Gyroscope aiming sensitivity, 1 to 10 (5 the default)"},
     {"Controls", "GyroBias", "Learned gyroscope rate at rest, x,y,z in hundredths of a degree per second"},
+    {"Controls", "ControlMap", "Button and stick mapping, written by the Controls menu (none: the default layout)"},
 #endif
 #define BINDING(name) {"Bindings", #name, NULL}
     BINDING(PED_FIREWEAPON),
@@ -1187,6 +1188,7 @@ const NamedKey NamedKeys[] = {
     {"GyroAim", "Controls", "GyroAim", false, NamedKey::BOOL, 0, 1, "0"},
     {"GyroSensitivity", "Controls", "GyroSensitivity", false, NamedKey::CLAMPED, 1, 10, "5"},
     {"GyroBias", "Controls", "GyroBias", false, NamedKey::TEXT, 0, 0, NULL},
+    {"ControlMap", "Controls", "ControlMap", false, NamedKey::TEXT, 0, 0, NULL},
 #endif
 #ifdef PLATFORM_3DS
     {"SkipIntro", "Game", "SkipIntro", false, NamedKey::BOOL, 0, 1, "0"},

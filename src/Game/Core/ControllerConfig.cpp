@@ -2554,8 +2554,10 @@ char *CControllerConfigManager::GetControllerSettingTextJoystick(e_ControllerAct
     const char *Name = PortControlName(Action, ConfigurationForAction[Action][JOY_STICK].m_uiActionInitiator);
     if (Name == NULL)
         return NULL;
-    AsciiToGxtChar(Name, NewStringWithNumber);
-    return NewStringWithNumber;
+    // Hold the longest pair of remapped chord names, joined by a plus sign.
+    static char ControlName[48];
+    AsciiToGxtChar(Name, ControlName);
+    return ControlName;
 #endif
     if (ConfigurationForAction[Action][JOY_STICK].m_uiActionInitiator == NO_JOYBUTTONS)
         return NULL;

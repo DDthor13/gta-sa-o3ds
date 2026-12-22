@@ -15,6 +15,7 @@
 #include "gpu_release_3ds.h"
 #include "gyro_3ds.h"
 #include "render_stage_3ds.h"
+#include "screen_grab_3ds.h"
 #include "skin_3ds.h"
 #include "skin_jobs_3ds.h"
 #include "skin_palette_3ds.h"
@@ -2711,6 +2712,25 @@ void PortRenderClearBottomScissor()
     mainContext.native.scissorValid = false;
     ApplyScissor(mainContext, false);
 }
+
+#ifdef GTASA_3DS_TEST_HARNESS
+bool PortRenderGrabBottomScreen(RwUInt8 *rgbxOut, int width, int height)
+{
+    if (!rgbxOut || !graphicsOpen || frameActive || !gspHasGpuRight() || PortSuspendExiting())
+        return false;
+    // Let the pending transfer and buffer swap finish before reading back.
+    DrainGxQueueNow();
+    u16 fbW = 0;
+    u16 fbH = 0;
+    u8 *fb = gfxGetFramebuffer(GFX_BOTTOM, GFX_LEFT, &fbW, &fbH);
+    if (!fb || gfxGetScreenFormat(GFX_BOTTOM) != GSP_RGB565_OES)
+        return false;
+    // Only a buffer the GPU wrote can differ from the CPU's cached copy.
+    if (bottomOutputActive)
+        GSPGPU_InvalidateDataCache(fb, (u32)fbW * (u32)fbH * 2u);
+    return PortScreenGrabUnrotateRgb565ToRgbx((const unsigned short *)fb, fbW, fbH, rgbxOut, width, height);
+}
+#endif
 
 int PortRenderPhysical2DWidth()
 {

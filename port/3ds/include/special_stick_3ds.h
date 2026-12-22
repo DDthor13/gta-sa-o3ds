@@ -57,11 +57,11 @@ inline int Port3dsSpecialVehicleYawX(int rightX, int rightY)
 
 // Scale a continuous [-128, 128] stick axis smoothly into camera look output range.
 int16_t Port3dsScaleLookAxis(int16_t stick, int16_t maxOutput);
-// Store and query the active C-Stick camera rotation sensitivity scale.
-void Port3dsSetCStickCameraSensitivity(int pct);
-int Port3dsGetCStickCameraSensitivity();
-float Port3dsCStickCameraScaleForPercent(int pct);
-float Port3dsCStickCameraScale();
+// Store and query the camera rotation scale of each axis, set from the stick driving it.
+void Port3dsSetCameraSensitivity(int horizontalPct, int verticalPct);
+float Port3dsCameraScaleForPercent(int pct);
+float Port3dsCameraScaleX();
+float Port3dsCameraScaleY();
 float Port3dsScaleCameraSpeedCap(float baseCap, float scale);
 
 #endif

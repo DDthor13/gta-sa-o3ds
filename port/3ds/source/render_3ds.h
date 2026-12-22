@@ -228,6 +228,10 @@ bool PortRenderSetWorldVariant(int variant);
 void PortRenderSetColorWriteMask(RwUInt32 mask);
 void PortRenderGetViewBasis(PortIm3DViewBasis *out);
 bool PortRenderGrabTopScreen(RwUInt8 *rgbxOut, int width, int height);
+#ifdef GTASA_3DS_TEST_HARNESS
+// Copy the last presented bottom screen as 320x240 RGBX8, between frames only.
+bool PortRenderGrabBottomScreen(RwUInt8 *rgbxOut, int width, int height);
+#endif
 
 // Four-weight GPU vertex-shader skinning mesh draw descriptor:
 struct PortSkinMesh {

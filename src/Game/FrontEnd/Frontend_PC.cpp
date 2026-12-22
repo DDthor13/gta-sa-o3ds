@@ -3319,7 +3319,8 @@ void CMenuManager::UserInput()
     else
     {
 #ifdef PLATFORM_3DS
-        if (GetNumberOfMenuOptions() > 1 || CurrentScreen == SCR_UPDATE || CurrentScreen == SCR_3DS_CHEATS)
+        if (GetNumberOfMenuOptions() > 1 || CurrentScreen == SCR_UPDATE || CurrentScreen == SCR_3DS_CHEATS ||
+            CurrentScreen == SCR_3DS_BUTTON_MAP)
 #else
         if (GetNumberOfMenuOptions() > 1)
 #endif
@@ -3539,7 +3540,7 @@ void CMenuManager::UserInput()
             CurrentScreen == SCR_DISPLAY_ADVANCED ||
 #ifdef PLATFORM_3DS
             CurrentScreen == SCR_3DS_EFFECTS || CurrentScreen == SCR_CONTROLLER_JOYPADSETTINGS ||
-            CurrentScreen == SCR_3DS_AXIS_INVERT ||
+            CurrentScreen == SCR_3DS_STICK_MAP ||
 #endif
             CurrentScreen == SCR_CONTROLLER_CONFIG_PC || CurrentScreen == SCR_CONTROLLER_MOUSESETTINGS ||
             CurrentScreen == SCR_PS2_CONTROLS || CurrentScreen == SCR_DISPLAY_SCREEN ||
@@ -3560,6 +3561,8 @@ void CMenuManager::UserInput()
             case MENUOPT_SLIDER_CSTICK_SENS:
             case MENUOPT_SLIDER_CSTICK_DEADZONE:
             case MENUOPT_SLIDER_GYRO_SENS:
+            case MENUOPT_3DS_BUTTON_MAP:
+            case MENUOPT_3DS_STICK_DEFAULTS:
 #endif
             case MENUOPT_SLIDER_MUSICVOLUME:
             case MENUOPT_SLIDER_SFXVOLUME:

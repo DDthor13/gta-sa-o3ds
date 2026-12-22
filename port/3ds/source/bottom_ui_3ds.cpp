@@ -9,6 +9,7 @@
 #include "bottom_ui_3ds.h"
 #include "cheat_keyboard_3ds.h"
 #include "frontend_3ds.h"
+#include "pool_ui_3ds.h"
 #include "render_3ds.h"
 #include "ui_typography_3ds.h"
 #include "updater_3ds.h"
@@ -69,6 +70,7 @@ const CRGBA COL_PAROLE(144, 98, 16, 255);
 const CRGBA COL_CASH_POS(54, 104, 44, 255);
 const CRGBA COL_HEALTH_NEG(180, 25, 29, 255);
 const CRGBA COL_BLACK(0, 0, 0, 255);
+const CRGBA COL_BALL_REACH(206, 206, 200, 255);
 const CRGBA COL_OXYGEN(172, 203, 241, 255);
 const CRGBA COL_MENU_HEADER_BG(22, 24, 28, 255);
 const CRGBA COL_MENU_CARD_BG(24, 24, 22, 255);
@@ -302,6 +304,7 @@ bool IsPlayerRadioTunable()
 void SyncLiveInteractionFlags()
 {
     g_uiState.waypointActive = FrontEndMenuManager.m_field2c != 0;
+    g_uiState.poolActive = PortPoolUiSync();
 
     CPlayerPed *ped = FindPlayerPed();
     uint16_t carriedMask = (uint16_t)(1u << WEAPONSLOT_TYPE_UNARMED);
@@ -398,6 +401,11 @@ PortBottomRenderFingerprint BuildRenderFingerprint(PortBottomUiView view, CPlaye
                           g_uiState.pressedHit == PORT_BOTTOM_HIT_DIAG &&
                           PortBottomHitTest(view, g_uiState.diagCompiled, fp.waypointActive, g_uiState.radioTunable,
                                             g_uiState.lastX, g_uiState.lastY) == PORT_BOTTOM_HIT_DIAG;
+
+    if (view == PORT_BOTTOM_VIEW_POOL) {
+        fp.poolHash = PortPoolRenderHash(PortPoolUiState());
+        return fp;
+    }
 
     if (view == PORT_BOTTOM_VIEW_MENU) {
         fp.menuScreen = (int)FrontEndMenuManager.PortCurrentScreen();
@@ -2140,8 +2148,10 @@ const char *ScreenHeaderFallback(int screen)
         return "VIEW CONTROLS";
     case SCR_CONTROLLER_JOYPADSETTINGS:
         return "JOYPAD SETTINGS";
-    case SCR_3DS_AXIS_INVERT:
-        return "AXIS INVERSIONS";
+    case SCR_3DS_BUTTON_MAP:
+        return "BUTTON MAPPING";
+    case SCR_3DS_STICK_MAP:
+        return "STICK MAPPING";
     case SCR_GAME:
         return "GAME";
     case SCR_LOADGAME:
@@ -2189,6 +2199,8 @@ PortBottomMenuItemId ResolveActiveMenuItem(const char **outFallbackScreen)
         return PORT_MENU_ITEM_SCREEN_BRIEF;
     if (screen == SCR_CONTROLLER_REDEFINE)
         return PORT_MENU_ITEM_CTRL_REDEFINE_LIST;
+    if (screen == SCR_3DS_BUTTON_MAP)
+        return PORT_MENU_ITEM_CTRL_BUTTON_ROW;
 
     if (screen == SCR_NEWGAME || screen == SCR_LOADMISSION || screen == SCR_SURETOLOAD || screen == SCR_SURETODELETE ||
         screen == SCR_SAVEGAMEPROCEED || screen == SCR_DEFAULT_DISPLAY || screen == SCR_DEFAULT_GRAPHICS ||
@@ -2300,13 +2312,22 @@ PortBottomMenuItemId ResolveActiveMenuItem(const char **outFallbackScreen)
         return PORT_MENU_ITEM_CTRL_GYRO_SENS;
     case MENUOPT_GYRO_CALIBRATE:
         return PORT_MENU_ITEM_CTRL_GYRO_CALIBRATE;
-    case MENUOPT_ONOFF_JOY_LEFT_X_INVERSION:
-    case MENUOPT_ONOFF_JOY_LEFT_Y_INVERSION:
-    case MENUOPT_ONOFF_JOY_LEFT_AXIS_INVERSION:
-    case MENUOPT_ONOFF_JOY_RIGHT_X_INVERSION:
-    case MENUOPT_ONOFF_JOY_RIGHT_Y_INVERSION:
-    case MENUOPT_ONOFF_JOY_RIGHT_AXIS_INVERSION:
-        return PORT_MENU_ITEM_CTRL_JOY_INVERT;
+    case MENUOPT_3DS_BUTTON_MAP:
+        return PORT_MENU_ITEM_CTRL_BUTTON_MAP;
+    case MENUOPT_3DS_STICK_PRESET:
+        return PORT_MENU_ITEM_CTRL_STICK_PRESET;
+    case MENUOPT_3DS_AXIS_MOVE_X:
+    case MENUOPT_3DS_AXIS_MOVE_Y:
+    case MENUOPT_3DS_AXIS_CAMERA_X:
+    case MENUOPT_3DS_AXIS_CAMERA_Y:
+        return PORT_MENU_ITEM_CTRL_STICK_AXIS;
+    case MENUOPT_3DS_INVERT_MOVE_X:
+    case MENUOPT_3DS_INVERT_MOVE_Y:
+    case MENUOPT_3DS_INVERT_CAMERA_X:
+    case MENUOPT_3DS_INVERT_CAMERA_Y:
+        return PORT_MENU_ITEM_CTRL_STICK_INVERT;
+    case MENUOPT_3DS_STICK_DEFAULTS:
+        return PORT_MENU_ITEM_CTRL_STICK_DEFAULTS;
     case MENUOPT_JUMP:
         if (screen == SCR_MAINMENU) {
             if (target == SCR_GAME)
@@ -2355,13 +2376,12 @@ PortBottomMenuItemId ResolveActiveMenuItem(const char **outFallbackScreen)
         } else if (screen == SCR_CONTROLLER_CONFIG_PC) {
             if (target == SCR_REDEFINE_CHOICE)
                 return PORT_MENU_ITEM_CTRL_VIEW;
+            if (target == SCR_3DS_STICK_MAP)
+                return PORT_MENU_ITEM_CTRL_STICK_MAP;
             if (target == SCR_CONTROLLER_JOYPADSETTINGS)
                 return PORT_MENU_ITEM_CTRL_JOYPAD;
             if (target == SCR_DEFAULT_CONTROLS)
                 return PORT_MENU_ITEM_CTRL_DEFAULTS;
-        } else if (screen == SCR_CONTROLLER_JOYPADSETTINGS) {
-            if (target == SCR_3DS_AXIS_INVERT)
-                return PORT_MENU_ITEM_CTRL_AXIS_INVERT;
         } else if (screen == SCR_GAME) {
             if (target == SCR_LOADGAME)
                 return PORT_MENU_ITEM_GAME_LOAD;
@@ -2426,6 +2446,18 @@ void DrawMenuDescriptionView(const PortBottomLayout &layout)
 
     PortBottomMenuDescription desc;
     PortBottomDescribeMenuOption(itemId, FrontEndMenuManager.m_MainMenu != 0, updateStatus.customBranding, &desc);
+
+    PortControlMapCard mapCard;
+    const bool stickCard = itemId == PORT_MENU_ITEM_CTRL_STICK_PRESET || itemId == PORT_MENU_ITEM_CTRL_STICK_AXIS ||
+                           itemId == PORT_MENU_ITEM_CTRL_STICK_INVERT || itemId == PORT_MENU_ITEM_CTRL_STICK_DEFAULTS;
+    if (itemId == PORT_MENU_ITEM_CTRL_BUTTON_ROW) {
+        PortFrontendDescribeControlMap(FrontEndMenuManager.ListSelection, &mapCard);
+        desc.optionTitle = mapCard.title;
+        desc.body = mapCard.body;
+        desc.warning = mapCard.warning;
+    } else if (stickCard) {
+        PortFrontendDescribeControlMap(-1, &mapCard);
+    }
 
     const char *screenTitle = (desc.screenTitle && desc.screenTitle[0]) ? desc.screenTitle : fallbackScreen;
     if (!screenTitle || !screenTitle[0]) {
@@ -2495,6 +2527,9 @@ void DrawMenuDescriptionView(const PortBottomLayout &layout)
     const float bodyMaxY = hasWarning ? 136.0f : (isUpdaterItem ? 182.0f : 222.0f);
     if (!hasReleaseNotes)
         curY = DrawWrappedAscii(22.0f, curY, 276.0f, bodyMaxY, bodySx, bodySy, bodyStep, COL_TEXT_PRIMARY, desc.body);
+    if (stickCard)
+        DrawWrappedAscii(22.0f, curY + 6.0f, 276.0f, bodyMaxY, bodySx, bodySy, bodyStep, COL_MENU_LIGHTBLUE,
+                         mapCard.body);
 
     if (isUpdaterItem) {
         char infoLine[128];
@@ -2746,6 +2781,137 @@ void DrawCheatsKeyboardView()
     }
 }
 
+// Fill an ellipse from convex wedges that share its centre.
+void DrawFilledEllipse(float cx, float cy, float rx, float ry, const CRGBA &color)
+{
+    const int WEDGES = 8;
+    const int ARC_STEPS = 4;
+    for (int w = 0; w < WEDGES; w++) {
+        HorizonPt pts[ARC_STEPS + 2];
+        pts[0].x = cx;
+        pts[0].y = cy;
+        for (int i = 0; i <= ARC_STEPS; i++) {
+            const float angle = 2.0f * PI * (float)(w * ARC_STEPS + i) / (float)(WEDGES * ARC_STEPS);
+            pts[i + 1].x = cx + cosf(angle) * rx;
+            pts[i + 1].y = cy + sinf(angle) * ry;
+        }
+        DrawConvexPoly2D(pts, ARC_STEPS + 2, color);
+    }
+}
+
+void DrawPoolCueBall(const PortPoolTouchState &pool)
+{
+    const float cx = (float)PORT_POOL_BALL_CX;
+    const float cy = (float)PORT_POOL_BALL_CY;
+    const float r = (float)PORT_POOL_BALL_R;
+    DrawFilledEllipse(cx, cy, r, r, COL_TEXT_MUTED);
+    DrawFilledEllipse(cx, cy, r - 1.5f, r - 1.5f, COL_TEXT_PRIMARY);
+
+    // The inner area marks where the cue tip can reach.
+    const float reachX = PORT_POOL_TIP_REACH * 2.0f / PORT_POOL_BALL_WIDTH * r;
+    const float reachY = PORT_POOL_TIP_REACH * 2.0f / PORT_POOL_BALL_HEIGHT * r;
+    DrawFilledEllipse(cx, cy, reachX, reachY, COL_TEXT_MUTED);
+    DrawFilledEllipse(cx, cy, reachX - 1.0f, reachY - 1.0f, COL_BALL_REACH);
+    DrawSolidRect(PORT_POOL_BALL_CX - 5, PORT_POOL_BALL_CY, PORT_POOL_BALL_CX + 6, PORT_POOL_BALL_CY + 1,
+                  COL_TEXT_MUTED);
+    DrawSolidRect(PORT_POOL_BALL_CX, PORT_POOL_BALL_CY - 5, PORT_POOL_BALL_CX + 1, PORT_POOL_BALL_CY + 6,
+                  COL_TEXT_MUTED);
+
+    float x = cx;
+    float y = cy;
+    PortPoolTipToScreen(pool.tipX, pool.tipY, &x, &y);
+    DrawFilledEllipse(x, y, 8.0f, 8.0f, COL_BLACK);
+    DrawFilledEllipse(x, y, 6.5f, 6.5f, COL_MENU_STEEL);
+}
+
+void DrawPoolStroke(const PortPoolTouchState &pool, const PortBottomRect &r)
+{
+    const bool held = pool.held == PORT_POOL_WIDGET_STROKE;
+    const int cx = (r.x0 + r.x1) / 2;
+    const int restY = held ? pool.strokeAnchorY : r.y0 + 92;
+    int cueY = held ? pool.y : restY;
+    if (cueY < r.y0 + 44)
+        cueY = r.y0 + 44;
+    if (cueY > r.y1 - 26)
+        cueY = r.y1 - 26;
+
+    PrintPickerAscii(cx, r.y0 + 6, PORT_PICKER_FONT_TILE_SX, PORT_PICKER_FONT_TILE_SY, FO_CENTRE, COL_GOLD, "SHOT",
+                     r.x1 - r.x0 - 8);
+    PrintPickerAscii(cx, r.y0 + 22, PORT_PICKER_FONT_CLOSE_SX, PORT_PICKER_FONT_CLOSE_SY, FO_CENTRE, COL_TEXT_PRIMARY,
+                     "PUSH UP TO SHOOT", r.x1 - r.x0 - 8);
+    PrintPickerAscii(cx, r.y1 - 18, PORT_PICKER_FONT_CLOSE_SX, PORT_PICKER_FONT_CLOSE_SY, FO_CENTRE, COL_TEXT_PRIMARY,
+                     "PULL DOWN FIRST", r.x1 - r.x0 - 8);
+    if (restY > r.y0 + 40 && restY < r.y1 - 22)
+        DrawSolidRect(r.x0 + 14, restY, r.x1 - 14, restY + 1, COL_TRACK_DIVIDER);
+    // Cue seen from above, with its tip toward the top.
+    DrawSolidRect(cx - 5, cueY, cx + 5, r.y1 - 22, COL_PAROLE);
+    DrawSolidRect(cx - 5, cueY, cx + 5, cueY + 4, COL_TEXT_PRIMARY);
+    DrawSolidRect(cx - 5, cueY - 3, cx + 5, cueY, COL_MENU_STEEL);
+}
+
+void DrawPoolStickPad(const PortPoolTouchState &pool, const PortPoolWidget &widget)
+{
+    const PortBottomRect &r = widget.rect;
+    const bool horizontal = widget.id == PORT_POOL_WIDGET_AIM;
+    const bool held = pool.held == widget.id;
+    const int cx = held ? pool.startX : (r.x0 + r.x1) / 2;
+    const int cy = held && !horizontal ? pool.startY : (r.y0 + r.y1) / 2 + 8;
+    PrintPickerAscii((r.x0 + r.x1) / 2, r.y0 + 6, PORT_PICKER_FONT_TILE_SX, PORT_PICKER_FONT_TILE_SY, FO_CENTRE,
+                     held ? COL_GOLD : COL_TEXT_PRIMARY, widget.label, r.x1 - r.x0 - 8);
+    DrawSolidRect(r.x0 + 14, cy, r.x1 - 14, cy + 1, COL_TRACK_DIVIDER);
+    if (!horizontal)
+        DrawSolidRect(cx, r.y0 + 24, cx + 1, r.y1 - 8, COL_TRACK_DIVIDER);
+    float knobX = (float)(held ? pool.x : cx);
+    float knobY = (float)(held && !horizontal ? pool.y : cy);
+    if (knobX < (float)(r.x0 + 14))
+        knobX = (float)(r.x0 + 14);
+    if (knobX > (float)(r.x1 - 14))
+        knobX = (float)(r.x1 - 14);
+    if (knobY < (float)(r.y0 + 14))
+        knobY = (float)(r.y0 + 14);
+    if (knobY > (float)(r.y1 - 14))
+        knobY = (float)(r.y1 - 14);
+    DrawFilledEllipse(knobX, knobY, 12.0f, 12.0f, held ? COL_GOLD : COL_MENU_STEEL);
+}
+
+void DrawPoolView()
+{
+    const PortPoolTouchState &pool = PortPoolUiState();
+    DrawSolidRect(0, 0, PORT_BOTTOM_SCREEN_WIDTH, PORT_BOTTOM_SCREEN_HEIGHT, COL_BG_WARM_BLACK);
+    DrawSolidRect(0, 0, PORT_BOTTOM_SCREEN_WIDTH, 27, COL_MENU_HEADER_BG);
+    DrawSolidRect(0, 27, PORT_BOTTOM_SCREEN_WIDTH, 28, COL_TRACK_DIVIDER);
+    PrintPickerAscii(10, 7, PORT_PICKER_FONT_HEADER_SX, PORT_PICKER_FONT_HEADER_SY, FO_LEFT, COL_GOLD, "POOL", 76);
+
+    PortPoolLayout layout;
+    PortPoolGetLayout(pool.phase, &layout);
+    if (layout.count == 0) {
+        PrintPickerAscii(PORT_BOTTOM_SCREEN_WIDTH / 2, 112, PORT_PICKER_FONT_HEADER_SX, PORT_PICKER_FONT_HEADER_SY,
+                         FO_CENTRE, COL_TEXT_MUTED, PortPoolPhaseTitle(pool.phase), 280);
+        return;
+    }
+    PrintPickerAscii(PORT_BOTTOM_SCREEN_WIDTH / 2, 7, PORT_PICKER_FONT_SUBHEADER_SX, PORT_PICKER_FONT_SUBHEADER_SY,
+                     FO_CENTRE, COL_TEXT_PRIMARY, PortPoolPhaseTitle(pool.phase), 180);
+
+    for (int i = 0; i < layout.count; i++) {
+        const PortPoolWidget &widget = layout.widgets[i];
+        const PortBottomRect &r = widget.rect;
+        const bool held = pool.held == widget.id;
+        const bool pressed = widget.button != 0 && PortPoolWidgetPressed(pool, widget.id);
+        DrawBorderedRect(r.x0, r.y0, r.x1, r.y1, pressed ? COL_PRESSED_FILL : COL_MENU_CARD_BG,
+                         pressed || (held && !widget.button) ? COL_GOLD : COL_TRACK_DIVIDER);
+        if (widget.id == PORT_POOL_WIDGET_CUE_BALL)
+            DrawPoolCueBall(pool);
+        else if (widget.id == PORT_POOL_WIDGET_STROKE)
+            DrawPoolStroke(pool, r);
+        else if (!widget.button)
+            DrawPoolStickPad(pool, widget);
+        else
+            PrintPickerAscii((r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2 - 6, PORT_PICKER_FONT_TILE_SX,
+                             PORT_PICKER_FONT_TILE_SY, FO_CENTRE, pressed ? COL_GOLD : COL_TEXT_PRIMARY, widget.label,
+                             r.x1 - r.x0 - 8);
+    }
+}
+
 bool ComputeLiveGameplayFlag(bool inMenu)
 {
     if (gGameState != GS_PLAYING_GAME || inMenu)
@@ -2859,6 +3025,12 @@ bool PortBottomUiIsDiagActive()
     return PortBottomWantsDiagConsole(g_uiState);
 }
 
+bool PortBottomUiIsPoolViewActive()
+{
+    EnsureInitialized();
+    return PortBottomResolveView(g_uiState) == PORT_BOTTOM_VIEW_POOL;
+}
+
 void PortBottomUiResetForMenu()
 {
     EnsureInitialized();
@@ -2930,6 +3102,11 @@ void PortBottomUiTouchDown(int x, int y)
         return;
     }
     SyncLiveInteractionFlags();
+    if (PortBottomUiIsPoolViewActive()) {
+        PortBottomTouchCancel(g_uiState);
+        PortPoolTouchDown(PortPoolUiState(), x, y);
+        return;
+    }
     float sinH = 0.0f;
     float cosH = 1.0f;
     GetHeadingSinCos(g_uiState.rotateWithCamera, &sinH, &cosH);
@@ -2941,6 +3118,10 @@ void PortBottomUiTouchMove(int x, int y)
     EnsureInitialized();
     if (!g_uiState.diagActive && PortCheatsIsScreenActive()) {
         PortCheatsHandleTouchMove(x, y);
+        return;
+    }
+    if (PortBottomUiIsPoolViewActive()) {
+        PortPoolTouchMove(PortPoolUiState(), x, y);
         return;
     }
     float sinH = 0.0f;
@@ -2957,6 +3138,7 @@ void PortBottomUiTouchUp(int x, int y)
         return;
     }
     SyncLiveInteractionFlags();
+    PortPoolTouchUp(PortPoolUiState());
     PortBottomAction action = PortBottomTouchUp(g_uiState, x, y);
     ExecuteAction(action);
     if (action != PORT_BOTTOM_ACT_NONE)
@@ -2970,6 +3152,7 @@ void PortBottomUiTouchCancel()
         PortCheatsHandleTouchCancel();
         return;
     }
+    PortPoolTouchCancel(PortPoolUiState());
     PortBottomTouchCancel(g_uiState);
     PortBottomThrottleForceDirty(g_bottomThrottle);
 }
@@ -3060,6 +3243,8 @@ void PortBottomUiRender()
         DrawSplitOrPanoramaView(layout, ped);
     } else if (view == PORT_BOTTOM_VIEW_EXPANDED_MAP && ped) {
         DrawExpandedMapView(layout, ped);
+    } else if (view == PORT_BOTTOM_VIEW_POOL) {
+        DrawPoolView();
     } else if (view != PORT_BOTTOM_VIEW_NONE) {
         DrawIdleView(layout);
     }

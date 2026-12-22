@@ -578,11 +578,12 @@ void CAutomobile::FireTruckControl(CFire *pFire)
         {
             // the global, not GetTimeStep(): through the inline, cl reads it before the call
 #ifdef PLATFORM_3DS
-            const float cstickSens = Port3dsCStickCameraScale();
+            const float cameraSensX = Port3dsCameraScaleX();
+            const float cameraSensY = Port3dsCameraScaleY();
             GunOrientation -= CPad::GetPad(0)->GetCarGunLeftRight() * CTimer::ms_fTimeStep *
-                              PLAYER_FIRETRUCK_ROTATE_RATE / PAD_STICK_RANGE * cstickSens;
+                              PLAYER_FIRETRUCK_ROTATE_RATE / PAD_STICK_RANGE * cameraSensX;
             GunElevation += CPad::GetPad(0)->GetCarGunUpDown() * CTimer::ms_fTimeStep * PLAYER_FIRETRUCK_ELEVATE_RATE /
-                            PAD_STICK_RANGE * cstickSens;
+                            PAD_STICK_RANGE * cameraSensY;
             if (!CPad::GetPad(0)->DisablePlayerControls)
             {
                 float gyroYaw = 0.0f;

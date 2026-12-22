@@ -1,0 +1,52 @@
+# Rhino run down the Las Venturas Strip and back under four wanted stars.
+# Use: emulator-run.py --until-control --hold 300 --hold-until 'clean exit'
+#      --capture-on 'test input: snap: \S+ ' --input-script FILE
+# Expected duration: about two and a half minutes from control to the exit.
+# The tank is driven, aimed and fired by scripted pad input: north on the
+# west road, a turn at the junction, south on the east road, then across
+# to the start. Police helicopters pursue it, and roadblocks with SWAT
+# vans stand across both roads. It halts on the handbrake twice a leg to
+# fire, because the camera cannot be held on targets behind a moving tank.
+# A drive that arrives moves the clock on to the next step's time, so the
+# gap between them is a time limit and not a wait.
+# Log lines: shot, heli hit, roadblock, leg, tally, aim cone.
+0      name strip
+5      endmission
+100    fpslimit 30
+150    time 08:30
+200    weather 0
+250    density 100 100
+300    tophud auto
+350    bottom full
+400    roadblock 2038 1392 2076 1396
+450    roadblock 2038 1491 2076 1496
+1000   tank 2048 1220 0 0
+1400   wanted 4 4  # five stars would bring other units
+2000   helis 3
+2100   aimheli 1
+9000   snap out.start
+# Outbound leg, north
+9100   drive 2048 1290 12
+39000  R  # halt before the first roadblock
+47000  drive 2048 1430 12 out.mid
+87000  drive 2048 1540 12
+117000 R
+125000 drive 2048 1625 12 out.end leg
+# Turn at the far junction
+155000 drive 2056 1645 5
+167000 drive 2066 1640 5
+179000 drive 2066 1610 6 turn
+# Return leg, south
+199000 drive 2066 1545 12 back.start
+229000 R
+237000 drive 2066 1420 12 back.mid
+277000 drive 2066 1330 12
+307000 R
+315000 drive 2066 1282 9
+335000 drive 2052 1266 6
+355000 drive 2048 1226 8 back.end leg
+385000 R
+393000 aimheli 0
+393100 tally
+394000 snap finish
+396000 quit

@@ -38,7 +38,8 @@ enum PortBottomUiView {
     PORT_BOTTOM_VIEW_FULL_MAP,
     PORT_BOTTOM_VIEW_GROVE_SPLIT,
     PORT_BOTTOM_VIEW_PANORAMA,
-    PORT_BOTTOM_VIEW_EXPANDED_MAP
+    PORT_BOTTOM_VIEW_EXPANDED_MAP,
+    PORT_BOTTOM_VIEW_POOL
 };
 
 enum PortBottomAircraftTelemetryMode {
@@ -131,8 +132,13 @@ enum PortBottomMenuItemId {
     PORT_MENU_ITEM_CTRL_GYRO_AIM,
     PORT_MENU_ITEM_CTRL_GYRO_SENS,
     PORT_MENU_ITEM_CTRL_GYRO_CALIBRATE,
-    PORT_MENU_ITEM_CTRL_AXIS_INVERT,
-    PORT_MENU_ITEM_CTRL_JOY_INVERT,
+    PORT_MENU_ITEM_CTRL_BUTTON_MAP,
+    PORT_MENU_ITEM_CTRL_STICK_MAP,
+    PORT_MENU_ITEM_CTRL_BUTTON_ROW,
+    PORT_MENU_ITEM_CTRL_STICK_PRESET,
+    PORT_MENU_ITEM_CTRL_STICK_AXIS,
+    PORT_MENU_ITEM_CTRL_STICK_INVERT,
+    PORT_MENU_ITEM_CTRL_STICK_DEFAULTS,
     PORT_MENU_ITEM_GAME_NEW,
     PORT_MENU_ITEM_GAME_LOAD,
     PORT_MENU_ITEM_GAME_DELETE,
@@ -246,6 +252,7 @@ struct PortBottomUiState {
     bool gameplayStarted;
     bool inMenu;
     bool inGameplayScene;
+    bool poolActive;
     bool diagCompiled;
     bool diagActive;
     bool fullMapOverride;
@@ -334,6 +341,7 @@ struct PortBottomRenderFingerprint {
     int pressedPickerValue;
     uint32_t weaponInventoryHash;
     bool radioTunable;
+    uint32_t poolHash;
 };
 
 struct PortBottomThrottleState {

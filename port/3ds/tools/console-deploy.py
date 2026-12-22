@@ -2242,9 +2242,9 @@ def read_script(path):
         fields = [field for field in re.split(rb"[ \t\r]+", line.split(b"#", 1)[0]) if field]
         if not fields:
             continue
-        if not low <= len(fields) <= high or (len(fields) > 6 and fields[1].lower() not in (b"burn", b"damage", b"enex", b"localight", b"sweepz")):
+        if not low <= len(fields) <= high or (len(fields) > 6 and fields[1].lower() not in (b"burn", b"damage", b"drive", b"enex", b"localight", b"sweepz")):
             raise ConfigError(f"script line {number} has {len(fields)} fields; ordinary steps take 2 to 6, "
-                              "burn, damage, enex, localight and sweepz take 7")
+                              "burn, damage, drive, enex, localight and sweepz take 7")
         if fields[1].lower() == b"fsprobe":
             if len(fields) == 2:
                 raise ConfigError(f"script line {number} has bare 'fsprobe': old binaries run its unsafe 128-open "
@@ -2265,6 +2265,8 @@ def read_script(path):
         if len(fields) >= 3 and fields[1].lower() == b"snap" and fields[2] != b"-":
             label = fields[2]
         elif len(fields) == 6 and fields[1].lower() == b"sweep":
+            label = fields[5]
+        elif len(fields) >= 6 and fields[1].lower() == b"drive":
             label = fields[5]
         elif len(fields) == 7 and fields[1].lower() == b"sweepz":
             label = fields[6]

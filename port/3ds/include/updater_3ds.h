@@ -44,6 +44,8 @@ void PortUpdatePoll();
 void PortUpdateShutdown();
 void PortUpdateGetStatus(PortUpdateStatus *out);
 bool PortUpdateHasAvailable();
+// Return the running build's version string, as compared against releases.
+const char *PortUpdateCurrentVersion();
 bool PortUpdateConsumeAutoOpen();
 bool PortUpdateAutoRestartReady();
 void PortUpdateRequestRestart();

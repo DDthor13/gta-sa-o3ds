@@ -163,11 +163,82 @@ void CheckWide800x240()
 
 }  // namespace
 
+// Verify bottom-screen orientation, 5-6-5 channel order, and expansion to full range.
+void CheckRgb565Bottom()
+{
+    const int dstW = 320;
+    const int dstH = 240;
+    const int srcFbW = dstH;
+    const int srcFbH = dstW;
+    std::vector<unsigned short> src((size_t)srcFbW * (size_t)srcFbH, 0);
+    std::vector<unsigned char> dst((size_t)dstW * (size_t)dstH * 4u, 0x55);
+    // Screen pixel (x, y) lives in framebuffer column x at row 239 - y.
+    src[(size_t)0 * srcFbW + (srcFbW - 1)] = 0xf800;
+    src[(size_t)(dstW - 1) * srcFbW + (srcFbW - 1)] = 0x07e0;
+    src[(size_t)0 * srcFbW + 0] = 0x001f;
+    src[(size_t)(dstW - 1) * srcFbW + 0] = 0xffff;
+    src[(size_t)10 * srcFbW + (srcFbW - 1 - 20)] = (unsigned short)((16u << 11) | (32u << 5) | 8u);
+
+    CHECK(PortScreenGrabUnrotateRgb565ToRgbx(&src[0], srcFbW, srcFbH, &dst[0], dstW, dstH));
+    CHECK(PixelMatches(dst, dstW, 0, 0, 255, 0, 0));
+    CHECK(PixelMatches(dst, dstW, dstW - 1, 0, 0, 255, 0));
+    CHECK(PixelMatches(dst, dstW, 0, dstH - 1, 0, 0, 255));
+    CHECK(PixelMatches(dst, dstW, dstW - 1, dstH - 1, 255, 255, 255));
+    CHECK(PixelMatches(dst, dstW, 10, 20, 132, 130, 66));
+    CHECK(PixelMatches(dst, dstW, 11, 20, 0, 0, 0));
+
+    CHECK(!PortScreenGrabUnrotateRgb565ToRgbx(NULL, srcFbW, srcFbH, &dst[0], dstW, dstH));
+    CHECK(!PortScreenGrabUnrotateRgb565ToRgbx(&src[0], srcFbW, srcFbH, NULL, dstW, dstH));
+    CHECK(!PortScreenGrabUnrotateRgb565ToRgbx(&src[0], srcFbW, srcFbH, &dst[0], dstW, dstH - 1));
+    CHECK(!PortScreenGrabUnrotateRgb565ToRgbx(&src[0], srcFbW, srcFbH * 2, &dst[0], dstW, dstH));
+}
+
+unsigned long ReadLe32(const unsigned char *p)
+{
+    return (unsigned long)p[0] | ((unsigned long)p[1] << 8) | ((unsigned long)p[2] << 16) | ((unsigned long)p[3] << 24);
+}
+
+// Verify the BMP header fields, row padding, and RGBX-to-BGR row conversion.
+void CheckBmp()
+{
+    unsigned char header[PORT_SCREEN_GRAB_BMP_HEADER];
+    memset(header, 0xaa, sizeof(header));
+    CHECK(PortScreenGrabBmpRowBytes(400) == 1200);
+    CHECK(PortScreenGrabBmpRowBytes(320) == 960);
+    CHECK(PortScreenGrabBmpRowBytes(3) == 12);
+    CHECK(PortScreenGrabBmpRowBytes(0) == 0);
+    CHECK(PortScreenGrabBmpHeader(header, 400, 240));
+    CHECK(header[0] == 'B' && header[1] == 'M');
+    CHECK(ReadLe32(header + 2) == 54ul + 1200ul * 240ul);
+    CHECK(ReadLe32(header + 6) == 0);
+    CHECK(ReadLe32(header + 10) == 54);
+    CHECK(ReadLe32(header + 14) == 40);
+    CHECK(ReadLe32(header + 18) == 400);
+    CHECK(ReadLe32(header + 22) == 240);
+    CHECK(header[26] == 1 && header[27] == 0 && header[28] == 24 && header[29] == 0);
+    CHECK(ReadLe32(header + 30) == 0);
+    CHECK(ReadLe32(header + 34) == 1200ul * 240ul);
+    CHECK(ReadLe32(header + 38) == 0 && ReadLe32(header + 42) == 0);
+    CHECK(ReadLe32(header + 46) == 0 && ReadLe32(header + 50) == 0);
+    CHECK(!PortScreenGrabBmpHeader(NULL, 400, 240));
+    CHECK(!PortScreenGrabBmpHeader(header, 0, 240));
+    CHECK(!PortScreenGrabBmpHeader(header, 400, -1));
+
+    const unsigned char rgbx[12] = {1, 2, 3, 255, 4, 5, 6, 255, 7, 8, 9, 255};
+    unsigned char row[12];
+    memset(row, 0xaa, sizeof(row));
+    PortScreenGrabBmpRow(rgbx, 3, row);
+    const unsigned char expected[12] = {3, 2, 1, 6, 5, 4, 9, 8, 7, 0, 0, 0};
+    CHECK(memcmp(row, expected, sizeof(expected)) == 0);
+}
+
 int main()
 {
     CheckRejections();
     CheckNormal400x240();
     CheckWide800x240();
+    CheckRgb565Bottom();
+    CheckBmp();
     if (failures)
         fprintf(stderr, "%d failure(s)\n", failures);
     return failures ? 1 : 0;
