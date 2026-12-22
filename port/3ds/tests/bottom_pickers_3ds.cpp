@@ -281,6 +281,7 @@ void CheckEmptyAndIdleUnobtrusiveness()
                     CHECK(!PortBottomFindButtonRect(layout, PORT_BOTTOM_HIT_QUICK_RADIO, NULL));
                     CHECK(!PortBottomFindButtonRect(layout, PORT_BOTTOM_HIT_WEAPON_ICON, NULL));
                     CHECK(!PortBottomFindButtonRect(layout, PORT_BOTTOM_HIT_RADIO_CARD, NULL));
+                    CHECK(!PortBottomComputeMapPickerClearance(layout, NULL));
                 }
             }
         }
@@ -490,10 +491,10 @@ void CheckTouchFlowsAndMapIsolation()
     CHECK(PortBottomApplyStateAction(state, closeAct));
     CHECK(state.overlayMode == PORT_BOTTOM_OVERLAY_NONE);
 
-    // On foot in FULL_MAP, RAD pill area does nothing.
+    // On foot in FULL_MAP, RAD pill area falls through to map tap cleanly.
     state.radioTunable = false;
     PortBottomTouchDown(state, 252, 24, 0.0f, 1.0f);
-    CHECK(PortBottomTouchUp(state, 252, 24) == PORT_BOTTOM_ACT_NONE);
+    CHECK(PortBottomTouchUp(state, 252, 24) == PORT_BOTTOM_ACT_MAP_TAP);
 }
 
 void CheckMapMiniPillNonOverlapMatrix()
@@ -501,6 +502,7 @@ void CheckMapMiniPillNonOverlapMatrix()
     const PortBottomUiView mapViews[2] = {PORT_BOTTOM_VIEW_FULL_MAP, PORT_BOTTOM_VIEW_EXPANDED_MAP};
     for (int vi = 0; vi < 2; vi++) {
         const PortBottomUiView view = mapViews[vi];
+        const bool full = view == PORT_BOTTOM_VIEW_FULL_MAP;
         for (int d = 0; d < 2; d++) {
             const bool diag = d != 0;
             const int expectedY0 = diag ? 42 : 10;
@@ -514,22 +516,44 @@ void CheckMapMiniPillNonOverlapMatrix()
 
                     PortBottomRect wpnRect;
                     CHECK(PortBottomFindButtonRect(layout, PORT_BOTTOM_HIT_QUICK_WEAPONS, &wpnRect));
-                    CHECK(RectEquals(wpnRect, 282, expectedY0, 316, expectedY1));
+                    CHECK(RectEquals(wpnRect, full ? 274 : 282, expectedY0, full ? 310 : 316, expectedY1));
 
                     PortBottomRect radRect;
                     const bool hasRad = PortBottomFindButtonRect(layout, PORT_BOTTOM_HIT_QUICK_RADIO, &radRect);
                     CHECK(hasRad == tunable);
                     if (hasRad) {
-                        CHECK(RectEquals(radRect, 244, expectedY0, 278, expectedY1));
+                        CHECK(RectEquals(radRect, full ? 234 : 244, expectedY0, full ? 270 : 278, expectedY1));
                         CHECK(!RectsOverlap(radRect, wpnRect));
                     }
 
-                    // Pills stay in the side column, clear of the map and its other controls.
-                    CHECK(!RectsOverlap(wpnRect, layout.mapViewport));
+                    // Pills float over the full-screen map and stay beside the square one.
+                    CHECK(RectsOverlap(wpnRect, layout.mapViewport) == full);
                     CHECK(!RectsOverlap(wpnRect, layout.footerRect));
                     PortBottomRect diagRect;
                     if (PortBottomFindButtonRect(layout, PORT_BOTTOM_HIT_DIAG, &diagRect))
                         CHECK(!RectsOverlap(wpnRect, diagRect));
+
+                    if (full) {
+                        PortBottomRect clearance;
+                        CHECK(PortBottomComputeMapPickerClearance(layout, &clearance));
+                        CHECK(RectEquals(clearance, tunable ? 234 : 274, expectedY0, 310, expectedY1));
+                        CHECK(!RectsOverlap(clearance, MakeRect(248, 213, 314, 231)));
+
+                        // Registering the pills pushes a top-right compass north below them.
+                        PortBottomRect overlays[PORT_BOTTOM_MAX_MAP_OVERLAYS];
+                        int count = 0;
+                        if (diag)
+                            overlays[count++] = diagRect;
+                        overlays[count++] = clearance;
+                        PortBottomSetMapOverlayClearance(count, overlays);
+                        float nx = 290.0f;
+                        float ny = 8.0f;
+                        uint8_t alpha = 0;
+                        PortBottomApplyActiveNorthClearance(layout.mapViewport, 6.0f, &nx, &ny, &alpha);
+                        CHECK(ny >= (float)expectedY1 + 8.0f - 0.01f);
+                        CHECK(alpha == 255);
+                        PortBottomSetMapOverlayClearance(0, NULL);
+                    }
                 }
             }
         }

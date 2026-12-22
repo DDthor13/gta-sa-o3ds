@@ -127,6 +127,16 @@ void PopulateWeaponSlot(PortBottomLayout *layout, int prevX0)
     layout->weaponIconRect = MakeRect(iconHitX0 + 6, 32, iconHitX1 - 6, 76);
 }
 
+void PopulateMapPickerPills(PortBottomLayout *layout, bool diagCompiled, bool radioTunable)
+{
+    // Place quick picker pills below the top-right diagnostic trigger when present.
+    const int pillY0 = diagCompiled ? 42 : 10;
+    const int pillY1 = pillY0 + 28;
+    if (radioTunable)
+        AddButton(layout, PORT_BOTTOM_HIT_QUICK_RADIO, 234, pillY0, 270, pillY1, true, true);
+    AddButton(layout, PORT_BOTTOM_HIT_QUICK_WEAPONS, 274, pillY0, 310, pillY1, true, true);
+}
+
 // Fill the 80-pixel column right of a full-height square map with its controls.
 void PopulateMapSidePanel(PortBottomLayout *layout, bool diagCompiled, bool radioTunable)
 {
@@ -395,17 +405,28 @@ void PortBottomGetLayout(PortBottomUiView view, bool diagCompiled, bool waypoint
     if (view == PORT_BOTTOM_VIEW_FULL_MAP) {
         outLayout->hasMap = true;
         outLayout->hasFloatingPill = true;
-        PopulateMapSidePanel(outLayout, diagCompiled, radioTunable);
+        outLayout->mapViewport = MakeRect(0, 0, PORT_BOTTOM_SCREEN_WIDTH, PORT_BOTTOM_SCREEN_HEIGHT);
         outLayout->districtX = 15;
         outLayout->districtY = 11;
-        outLayout->districtMaxWidth = 206;
+        const int rightLimit = radioTunable ? 230 : (diagCompiled ? 253 : 270);
+        outLayout->districtMaxWidth = rightLimit - outLayout->districtX - 8;
         outLayout->rangeX = 15;
         outLayout->rangeY = 32;
         outLayout->rangeRightAlign = false;
         outLayout->rangeMaxWidth = 80;
-        outLayout->footerRect = MakeRect(244, 106, 316, waypointActive ? 190 : 162);
-        if (waypointActive)
-            AddButton(outLayout, PORT_BOTTOM_HIT_CLEAR_WP, 244, 162, 316, 190, false, true);
+
+        AddButton(outLayout, PORT_BOTTOM_HIT_ZOOM_OUT, 11, 201, 43, 229, true, true);
+        AddButton(outLayout, PORT_BOTTOM_HIT_ZOOM_IN, 43, 201, 75, 229, true, true);
+        AddButton(outLayout, PORT_BOTTOM_HIT_CENTER, 75, 201, 151, 229, true, true);
+        if (waypointActive) {
+            AddButton(outLayout, PORT_BOTTOM_HIT_CLEAR_WP, 151, 201, 215, 229, true, true);
+            outLayout->footerRect = MakeRect(11, 201, 215, 229);
+        } else {
+            outLayout->footerRect = MakeRect(11, 201, 151, 229);
+        }
+        if (diagCompiled)
+            AddButton(outLayout, PORT_BOTTOM_HIT_DIAG, 257, 10, 309, 38, true, true);
+        PopulateMapPickerPills(outLayout, diagCompiled, radioTunable);
         return;
     }
 
@@ -555,10 +576,39 @@ bool PortBottomFindButtonRect(const PortBottomLayout &layout, PortBottomHitId id
     return false;
 }
 
-bool PortBottomGetAircraftCardRects(PortBottomUiView view, PortBottomRect *outAlt, PortBottomRect *outHorizon)
+bool PortBottomComputeMapPickerClearance(const PortBottomLayout &layout, PortBottomRect *outRect)
 {
-    // Cards sit inside the map frame, altimeter on the right and horizon at the lower left.
-    if (view == PORT_BOTTOM_VIEW_FULL_MAP || view == PORT_BOTTOM_VIEW_EXPANDED_MAP) {
+    PortBottomRect wpnRect;
+    PortBottomRect radRect;
+    const bool hasWpn = PortBottomFindButtonRect(layout, PORT_BOTTOM_HIT_QUICK_WEAPONS, &wpnRect);
+    const bool hasRad = PortBottomFindButtonRect(layout, PORT_BOTTOM_HIT_QUICK_RADIO, &radRect);
+    if (!hasWpn && !hasRad)
+        return false;
+
+    PortBottomRect combined = hasWpn ? wpnRect : radRect;
+    if (hasWpn && hasRad) {
+        if (radRect.x0 < combined.x0)
+            combined.x0 = radRect.x0;
+        if (radRect.y0 < combined.y0)
+            combined.y0 = radRect.y0;
+        if (radRect.x1 > combined.x1)
+            combined.x1 = radRect.x1;
+        if (radRect.y1 > combined.y1)
+            combined.y1 = radRect.y1;
+    }
+    if (outRect)
+        *outRect = combined;
+    return true;
+}
+
+bool PortBottomGetAircraftCardRects(PortBottomUiView view, bool diagCompiled, PortBottomRect *outAlt,
+                                    PortBottomRect *outHorizon)
+{
+    // Cards sit inside the map frame, clear of the controls drawn over the map.
+    if (view == PORT_BOTTOM_VIEW_FULL_MAP) {
+        *outAlt = MakeRect(287, diagCompiled ? 74 : 40, 309, 218);
+        *outHorizon = MakeRect(218, 165, 283, 229);
+    } else if (view == PORT_BOTTOM_VIEW_EXPANDED_MAP) {
         *outAlt = MakeRect(206, 40, 228, 200);
         *outHorizon = MakeRect(12, 165, 77, 228);
     } else if (view == PORT_BOTTOM_VIEW_GROVE_SPLIT) {

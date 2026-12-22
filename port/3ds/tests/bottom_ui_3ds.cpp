@@ -31,6 +31,59 @@ bool Near(float a, float b, float eps)
     return fabsf(a - b) <= eps;
 }
 
+bool RectEquals(const PortBottomRect &r, int x0, int y0, int x1, int y1)
+{
+    return r.x0 == x0 && r.y0 == y0 && r.x1 == x1 && r.y1 == y1;
+}
+
+struct ExpectedTarget {
+    PortBottomHitId id;
+    int x0, y0, x1, y1;
+    bool present;
+};
+
+// Every button has its exact rectangle, and every other pixel is a map tap.
+void CheckFullMapTargets(const PortBottomLayout &layout, bool diagCompiled, bool waypointActive, bool radioTunable)
+{
+    const int pillY0 = diagCompiled ? 42 : 10;
+    const ExpectedTarget targets[] = {
+        {PORT_BOTTOM_HIT_ZOOM_OUT, 11, 201, 43, 229, true},
+        {PORT_BOTTOM_HIT_ZOOM_IN, 43, 201, 75, 229, true},
+        {PORT_BOTTOM_HIT_CENTER, 75, 201, 151, 229, true},
+        {PORT_BOTTOM_HIT_CLEAR_WP, 151, 201, 215, 229, waypointActive},
+        {PORT_BOTTOM_HIT_DIAG, 257, 10, 309, 38, diagCompiled},
+        {PORT_BOTTOM_HIT_QUICK_RADIO, 234, pillY0, 270, pillY0 + 28, radioTunable},
+        {PORT_BOTTOM_HIT_QUICK_WEAPONS, 274, pillY0, 310, pillY0 + 28, true},
+    };
+    const int targetCount = (int)(sizeof(targets) / sizeof(targets[0]));
+    int present = 0;
+    for (int i = 0; i < targetCount; i++) {
+        const ExpectedTarget &t = targets[i];
+        PortBottomRect rect;
+        const bool found = PortBottomFindButtonRect(layout, t.id, &rect);
+        CHECK(found == t.present);
+        if (found)
+            CHECK(RectEquals(rect, t.x0, t.y0, t.x1, t.y1));
+        present += t.present ? 1 : 0;
+    }
+    CHECK(layout.buttonCount == present);
+
+    int wrongPixels = 0;
+    for (int y = 0; y < PORT_BOTTOM_SCREEN_HEIGHT; y++) {
+        for (int x = 0; x < PORT_BOTTOM_SCREEN_WIDTH; x++) {
+            PortBottomHitId expected = PORT_BOTTOM_HIT_MAP_VIEWPORT;
+            for (int i = 0; i < targetCount; i++) {
+                const ExpectedTarget &t = targets[i];
+                if (t.present && x >= t.x0 && x < t.x1 && y >= t.y0 && y < t.y1)
+                    expected = t.id;
+            }
+            if (PortBottomHitTest(layout.view, diagCompiled, waypointActive, radioTunable, x, y) != expected)
+                wrongPixels++;
+        }
+    }
+    CHECK(wrongPixels == 0);
+}
+
 void CheckLayoutValidity(PortBottomUiView view, bool diagCompiled, bool waypointActive, bool radioTunable)
 {
     PortBottomLayout layout;
@@ -63,6 +116,8 @@ void CheckLayoutValidity(PortBottomUiView view, bool diagCompiled, bool waypoint
     }
 
     CHECK(sawDiag == diagCompiled);
+    PortBottomRect altCard;
+    PortBottomRect horizonCard;
     if (layout.hasMap) {
         CHECK(layout.mapViewport.x0 >= 0 && layout.mapViewport.x1 <= PORT_BOTTOM_SCREEN_WIDTH);
         CHECK(layout.mapViewport.y0 >= 0 && layout.mapViewport.y1 <= PORT_BOTTOM_SCREEN_HEIGHT);
@@ -70,14 +125,13 @@ void CheckLayoutValidity(PortBottomUiView view, bool diagCompiled, bool waypoint
             CHECK(!RectsOverlap(layout.mapViewport, layout.headerRect));
         if (layout.hasFooter)
             CHECK(!RectsOverlap(layout.mapViewport, layout.footerRect));
-        // Every gameplay layout shows the same distance in each direction.
         const PortBottomRect &map = layout.mapViewport;
-        CHECK(map.x1 - map.x0 == map.y1 - map.y0);
+        // Every layout but the full-screen map shows the same distance in each direction.
+        if (view != PORT_BOTTOM_VIEW_FULL_MAP)
+            CHECK(map.x1 - map.x0 == map.y1 - map.y0);
         CHECK(map.x1 - map.x0 >= 120);
 
-        PortBottomRect altCard;
-        PortBottomRect horizonCard;
-        CHECK(PortBottomGetAircraftCardRects(view, &altCard, &horizonCard));
+        CHECK(PortBottomGetAircraftCardRects(view, diagCompiled, &altCard, &horizonCard));
         CHECK(RectContainsRect(map, altCard));
         CHECK(RectContainsRect(map, horizonCard));
         CHECK(!RectsOverlap(altCard, horizonCard));
@@ -92,14 +146,28 @@ void CheckLayoutValidity(PortBottomUiView view, bool diagCompiled, bool waypoint
     }
 
     if (view == PORT_BOTTOM_VIEW_FULL_MAP) {
-        CHECK(layout.mapViewport.x0 == 0 && layout.mapViewport.y0 == 0 && layout.mapViewport.x1 == 240 &&
-              layout.mapViewport.y1 == 240);
-        CHECK(layout.rangeY - layout.districtY >= 21);
-        CHECK(layout.districtX + layout.districtMaxWidth <= layout.mapViewport.x1 - 11);
+        CHECK(RectEquals(layout.mapViewport, 0, 0, 320, 240));
+        CHECK(layout.districtX == 15 && layout.districtY == 11);
+        CHECK(layout.rangeX == 15 && layout.rangeY == 32 && !layout.rangeRightAlign && layout.rangeMaxWidth == 80);
+        const int expectedRight = radioTunable ? 230 : (diagCompiled ? 253 : 270);
+        CHECK(layout.districtMaxWidth == expectedRight - layout.districtX - 8);
         CHECK(sawClear == waypointActive);
-        PortBottomHitId hitClearArea =
-            PortBottomHitTest(view, diagCompiled, waypointActive, radioTunable, 280, 176);
-        CHECK(hitClearArea == (waypointActive ? PORT_BOTTOM_HIT_CLEAR_WP : PORT_BOTTOM_HIT_NONE));
+        CHECK(RectEquals(layout.footerRect, 11, 201, waypointActive ? 215 : 151, 229));
+        CheckFullMapTargets(layout, diagCompiled, waypointActive, radioTunable);
+
+        // Aircraft cards stay clear of every control and of the widest district label.
+        CHECK(PortBottomGetAircraftCardRects(view, diagCompiled, &altCard, &horizonCard));
+        PortBottomRect scrim;
+        scrim.x0 = 11;
+        scrim.y0 = 10;
+        scrim.x1 = expectedRight;
+        scrim.y1 = layout.rangeY + 14;
+        CHECK(!RectsOverlap(scrim, altCard) && !RectsOverlap(scrim, horizonCard));
+        for (int i = 0; i < layout.buttonCount; i++) {
+            const PortBottomRect &r = layout.buttons[i].rect;
+            CHECK(!RectsOverlap(r, scrim));
+            CHECK(!RectsOverlap(r, altCard) && !RectsOverlap(r, horizonCard));
+        }
     }
 
     if (view == PORT_BOTTOM_VIEW_EXPANDED_MAP) {
@@ -365,6 +433,17 @@ void CheckZoomAndCoordinates()
         CHECK(syStep < syOrigin);
         CHECK(Near(fabsf(sxStep - sxOrigin), fabsf(syStep - syOrigin), 0.001f));
     }
+
+    // The full-screen map spans twice its range across the width, less in height.
+    PortBottomLayout full;
+    PortBottomGetLayout(PORT_BOTTOM_VIEW_FULL_MAP, false, false, false, &full);
+    float west = 0.0f, east = 0.0f, south = 0.0f, north = 0.0f;
+    PortBottomScreenToWorld(full.mapViewport, 0.0f, 0.0f, PORT_BOTTOM_MAP_DEFAULT_RANGE, 0.0f, 1.0f, 0.0f, 240.0f,
+                            &west, &south);
+    PortBottomScreenToWorld(full.mapViewport, 0.0f, 0.0f, PORT_BOTTOM_MAP_DEFAULT_RANGE, 0.0f, 1.0f, 320.0f, 0.0f,
+                            &east, &north);
+    CHECK(Near(east - west, 760.0f, 0.01f));
+    CHECK(Near(north - south, 570.0f, 0.01f));
 }
 
 void CheckTouchInteraction()
@@ -570,9 +649,9 @@ void CheckOffMapLiveOrigin()
     PortBottomLayout layout;
     PortBottomGetLayout(PORT_BOTTOM_VIEW_FULL_MAP, false, false, false, &layout);
     const PortBottomRect &vp = layout.mapViewport;
-    const float cx = 120.0f;
+    const float cx = 160.0f;
     const float cy = 120.0f;
-    const float scale = 120.0f;
+    const float scale = 160.0f;
 
     // North-up projection places a northeast off-map target at the exact screen offset.
     float sx = 0.0f;
