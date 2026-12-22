@@ -103,6 +103,7 @@
 #include "Vehicles/train.h"
 #include "Weapons/ProjectileInfo.h"
 #include "Weapons/Weapon.h"
+#include "Weapons/WeaponEffects.h"
 #include "Weapons/WeaponInfo.h"
 #include "skeleton/skeleton.h"
 
@@ -279,6 +280,45 @@ const uint32 AIM_HIT_WINDOW_MS = 1500;
 const int AIM_PRESS_FRAMES = 2;
 // Smaller health losses come from other gunfire, not the cannon.
 const float AIM_HIT_HEALTH = 20.0f;
+// Scripted plane aiming: firing range in metres, 0 when off, the plane followed and the missile presses:
+// - watched planes keep their health, so each loss is logged once
+int testJetRange;
+CVehicle *testJetTarget;
+int testJetPressFrames;
+uint32 testJetPressed, testJetLogged;
+struct TestJet
+{
+    CVehicle *plane;
+    float health;
+    int state;
+};
+enum { TEST_JET_MAX = 8 };
+// A plane without health falls burning, and a further hit or the ground breaks it up.
+enum { TEST_JET_FLYING, TEST_JET_FALLING, TEST_JET_BROKEN };
+TestJet testJets[TEST_JET_MAX];
+bool testJetMissiles[MAX_PROJECTILES];
+int testJetShots, testJetHits, testJetKills;
+// Metres each degree off the nose counts for when choosing between planes.
+const float JET_TURN_WEIGHT = 1.0f;
+const float JET_KEEP_BONUS = 60.0f;
+const int JET_PRESS_FRAMES = 2;
+const uint32 JET_PRESS_GAP_MS = 1100;
+// Degrees off the nose within which a missile is fired, so that the hit stays in view.
+const float JET_FIRE_ANGLE = 20.0f;
+const uint32 JET_LOG_MS = 500;
+// Height in metres below which the nose is kept above the horizon.
+const float JET_FLOOR_HEIGHT = 40.0f;
+const float JET_FLOOR_CLIMB = 8.0f;
+// Watched main.scm variables with the value last logged, and the wait step running.
+struct TestMissionVar
+{
+    bool local;
+    int index;
+    Int32 value;
+};
+enum { TEST_MISSION_VARS = 8 };
+TestMissionVar testMissionVars[TEST_MISSION_VARS];
+int testMissionVarCount;
 // Scripted driving state:
 // - step being driven, its start point, and the finished step awaiting its log
 // - leg totals run from the first drive step to one marked as a leg end
@@ -721,6 +761,14 @@ void TestInputStripReset()
     testRoadBlocksScript = testRoadBlocksDynamic = testRoadBlocksSwat = testRoadBlockSwatPeds = 0;
     testRoadBlockWatch = false;
     testStuckPairCount = testStuckFrames = testStuckBodies = 0;
+    testJetRange = 0;
+    testJetTarget = NULL;
+    testJetPressFrames = 0;
+    testJetPressed = testJetLogged = 0;
+    memset(testJets, 0, sizeof(testJets));
+    memset(testJetMissiles, 0, sizeof(testJetMissiles));
+    testJetShots = testJetHits = testJetKills = 0;
+    testMissionVarCount = 0;
 }
 
 // Remove the lock-on fixture and give the player's gyro settings back.
@@ -1001,6 +1049,233 @@ void TestInputAimApply(Port3dsInputState *input)
     }
 }
 
+// Return true for another plane that chases, attacks or falls, flown without a pilot ped.
+bool TestInputJetFlying(CVehicle *vehicle)
+{
+    if (!vehicle || vehicle->GetVehicleType() != VEHICLE_TYPE_PLANE || vehicle == FindPlayerVehicle() ||
+        vehicle->m_nPhysicalFlags.bRenderScorched)
+        return false;
+    switch (vehicle->AutoPilot.Mission) {
+        case CAutoPilot::MISSION_PLANE_FOLLOW_ENTITY:
+        case CAutoPilot::MISSION_PLANE_ATTACK_PLAYER:
+        case CAutoPilot::MISSION_PLANE_ATTACK_PLAYER_POLICE:
+        case CAutoPilot::MISSION_PLANE_DOG_FIGHT_ENTITY:
+        case CAutoPilot::MISSION_PLANE_DOG_FIGHT_PLAYER:
+        case CAutoPilot::MISSION_PLANE_CRASH_AND_BURN:
+            return true;
+        default:
+            return false;
+    }
+}
+
+// Fly the player's plane at the nearest hostile plane and fire once the game has locked on.
+void TestInputJetApply(Port3dsInputState *input)
+{
+    CVehicle *vehicle = FindPlayerVehicle();
+    if (!vehicle || vehicle->GetVehicleType() != VEHICLE_TYPE_PLANE || TIMER_PAUSED)
+        return;
+    CPlane *plane = (CPlane *)vehicle;
+    const CMatrix &matrix = plane->GetMatrix();
+    const CVector position = plane->GetPosition();
+    const CVector nose = matrix.GetForward();
+    const float heading = atan2f(nose.x, nose.y) * 180.0f / PI;
+    const float climb = atan2f(nose.z, nose.Magnitude2D()) * 180.0f / PI;
+    CVehicle *best = NULL;
+    float bestCost = 0.0f, distance = 0.0f;
+    Port3dsFlightAim aim;
+    memset(&aim, 0, sizeof(aim));
+    CVehiclePool &pool = CPools::GetVehiclePool();
+    for (int i = 0; i < pool.GetSize(); i++) {
+        CVehicle *other = pool.GetSlot(i);
+        if (!TestInputJetFlying(other))
+            continue;
+        CVector offset = other->GetPosition() - position;
+        float bearing = atan2f(offset.x, offset.y) * 180.0f / PI - heading;
+        bearing = bearing > 180.0f ? bearing - 360.0f : bearing < -180.0f ? bearing + 360.0f : bearing;
+        float cost = offset.Magnitude() + fabsf(bearing) * JET_TURN_WEIGHT -
+                     (other == testJetTarget ? JET_KEEP_BONUS : 0.0f);
+        if (best && cost >= bestCost)
+            continue;
+        best = other;
+        bestCost = cost;
+        distance = offset.Magnitude();
+        aim.bearing = bearing;
+        aim.elevation = atan2f(offset.z, offset.Magnitude2D()) * 180.0f / PI - climb;
+    }
+    testJetTarget = best;
+    if (position.z < JET_FLOOR_HEIGHT)
+        aim.elevation = MAX(aim.elevation, JET_FLOOR_CLIMB - climb);
+    // Without a target the plane levels out.
+    if (!best)
+        aim.elevation = MAX(aim.elevation, -climb);
+    aim.bank = atan2f(-matrix.GetRight().z, matrix.GetUp().z) * 180.0f / PI;
+    aim.rollRate = DotProduct(plane->m_vecTurnSpeed, nose) * 50.0f * 180.0f / PI;
+    aim.pitchRate = DotProduct(plane->m_vecTurnSpeed, matrix.GetRight()) * 50.0f * 180.0f / PI;
+    Port3dsFlightSteer(aim, input);
+
+    // The game locks on while the button is held, and a press then sends a homing missile.
+    input->buttons |= PORT3DS_BUTTON_R;
+    input->buttons &= ~PORT3DS_BUTTON_L;
+    uint32 now = CTimer::GetTimeInMilliseconds();
+    bool locked = best && plane->m_pLastMissileTarget == best && plane->m_FireMissilePressedTime &&
+                  now - plane->m_FireMissilePressedTime > PLANE_MISSILE_LOCK_ON_TIME && CWeaponEffects::IsLockedOn(0);
+    if (testJetPressFrames) {
+        testJetPressFrames--;
+        input->buttons |= PORT3DS_BUTTON_L;
+    } else if (locked && distance <= (float)testJetRange && fabsf(aim.bearing) <= JET_FIRE_ANGLE &&
+               fabsf(aim.elevation) <= JET_FIRE_ANGLE && now - testJetPressed > JET_PRESS_GAP_MS) {
+        testJetPressed = now;
+        testJetPressFrames = JET_PRESS_FRAMES - 1;
+        input->buttons |= PORT3DS_BUTTON_L;
+    }
+    if (now - testJetLogged < JET_LOG_MS)
+        return;
+    testJetLogged = now;
+    char detail[200];
+    snprintf(detail, sizeof(detail),
+             "target=%d dist=%.0f off=%.0f,%.0f bank=%.0f climb=%.0f speed=%.0f pos=%.0f,%.0f,%.0f stick=%d,%d "
+             "locked=%d health=%.0f",
+             best ? (int)best->GetModelIndex() : -1, distance, aim.bearing, aim.elevation, aim.bank, climb,
+             plane->m_vecMoveSpeed.Magnitude() * 50.0f, position.x, position.y, position.z, input->circleX,
+             input->circleY, locked ? 1 : 0, plane->m_nHealth);
+    PortDiagEvent("test input: jet aim", detail);
+}
+
+// Log the player's homing missiles and every health loss of a hostile plane.
+void TestInputJetWatch()
+{
+    char detail[160];
+    CVehicle *mine = FindPlayerVehicle();
+    for (int i = 0; i < MAX_PROJECTILES; i++) {
+        const CProjectileInfo &info = gaProjectileInfo[i];
+        bool own = info.m_bProjectileActive && mine && info.m_pEntProjectileOwner == mine &&
+                   (info.m_eProjectileType == WEAPONTYPE_ROCKET_HS || info.m_eProjectileType == WEAPONTYPE_ROCKET);
+        if (own && !testJetMissiles[i]) {
+            testJetShots++;
+            snprintf(detail, sizeof(detail), "%d %s target=%d dist=%.0f", testJetShots,
+                     info.m_eProjectileType == WEAPONTYPE_ROCKET_HS ? "homing" : "unguided",
+                     info.m_pTargetEntity ? (int)info.m_pTargetEntity->GetModelIndex() : -1,
+                     info.m_pTargetEntity ? (info.m_pTargetEntity->GetPosition() - mine->GetPosition()).Magnitude()
+                                          : 0.0f);
+            PortDiagEvent("test input: missile", detail);
+        }
+        testJetMissiles[i] = own;
+    }
+    CVehiclePool &pool = CPools::GetVehiclePool();
+    for (int k = 0; k < TEST_JET_MAX; k++)
+        if (testJets[k].plane && !pool.IsValidPtr(testJets[k].plane))
+            testJets[k].plane = NULL;
+    for (int i = 0; i < pool.GetSize(); i++) {
+        CVehicle *vehicle = pool.GetSlot(i);
+        TestJet *entry = NULL;
+        for (int k = 0; k < TEST_JET_MAX && vehicle; k++)
+            if (testJets[k].plane == vehicle)
+                entry = &testJets[k];
+        if (!entry) {
+            for (int k = 0; k < TEST_JET_MAX && !entry && TestInputJetFlying(vehicle); k++)
+                if (!testJets[k].plane)
+                    entry = &testJets[k];
+            if (entry) {
+                entry->plane = vehicle;
+                entry->health = vehicle->m_nHealth;
+                entry->state = TEST_JET_FLYING;
+            }
+            continue;
+        }
+        int state = vehicle->m_nPhysicalFlags.bRenderScorched ? TEST_JET_BROKEN
+                    : vehicle->m_nHealth <= 0.0f              ? TEST_JET_FALLING
+                                                              : TEST_JET_FLYING;
+        // A falling plane or a wreck keeps its last attacker, so later losses are not counted as hits.
+        bool flying = entry->state == TEST_JET_FLYING;
+        if ((flying && vehicle->m_nHealth < entry->health - 1.0f) || state > entry->state) {
+            bool own = flying && mine &&
+                       (vehicle->pLastDamageEntity == mine || vehicle->pLastDamageEntity == FindPlayerPed());
+            testJetHits += own;
+            testJetKills += own && state != TEST_JET_FLYING;
+            CVector offset = vehicle->GetPosition() - FindPlayerCoors();
+            snprintf(detail, sizeof(detail), "health=%.0f>%.0f weapon=%d by=%s dist=%.0f height=%.0f %s", entry->health,
+                     vehicle->m_nHealth, flying ? (int)vehicle->LastDamagedWeaponType : -1,
+                     own      ? "player"
+                     : flying ? "other"
+                              : "fall",
+                     offset.Magnitude(), vehicle->GetPosition().z,
+                     state == TEST_JET_BROKEN    ? "broken"
+                     : state == TEST_JET_FALLING ? "falling"
+                                                 : "damaged");
+            PortDiagEvent("test input: jet hit", detail);
+        }
+        entry->state = state;
+        entry->health = vehicle->m_nHealth;
+    }
+}
+
+// Return the storage of a main.scm variable, or NULL when there is none to read.
+Int32 *TestMissionVariable(bool local, int index)
+{
+    if (local)
+        return CTheScripts::bAlreadyRunningAMissionScript && index < NUM_MISSION_LOCAL_VARIABLES
+                   ? &CTheScripts::LocalVariablesForCurrentMission[index]
+                   : NULL;
+    return index + (int)sizeof(Int32) <= SIZE_MAIN_SCRIPT ? (Int32 *)&CTheScripts::ScriptSpace[index] : NULL;
+}
+
+// Set a variable when a value is given, and watch it from now on.
+void TestInputMissionVariable(const Port3dsScriptStep &step)
+{
+    char detail[96];
+    const bool local = step.args[0] != 0;
+    Int32 *variable = TestMissionVariable(local, step.args[1]);
+    int slot = 0;
+    while (slot < testMissionVarCount &&
+           (testMissionVars[slot].local != local || testMissionVars[slot].index != step.args[1]))
+        slot++;
+    if (!variable || slot == TEST_MISSION_VARS) {
+        snprintf(detail, sizeof(detail), "%c%d %s", local ? 'l' : 'g', step.args[1],
+                 variable ? "watch list full" : "no such variable now");
+        PortDiagEvent("test input: mvar failed", detail);
+        return;
+    }
+    snprintf(detail, sizeof(detail), "%c%d=%d%s", local ? 'l' : 'g', step.args[1], (int)*variable,
+             step.args[3] ? " set" : "");
+    if (step.args[3]) {
+        snprintf(detail, sizeof(detail), "%c%d=%d set from %d", local ? 'l' : 'g', step.args[1], step.args[2],
+                 (int)*variable);
+        *variable = step.args[2];
+    }
+    PortDiagEvent("test input: mvar", detail);
+    testMissionVars[slot].local = local;
+    testMissionVars[slot].index = step.args[1];
+    testMissionVars[slot].value = *variable;
+    if (slot == testMissionVarCount)
+        testMissionVarCount++;
+}
+
+// Log every change of the watched variables with the player's place.
+void TestInputMissionVariableWatch()
+{
+    char detail[96];
+    for (int i = 0; i < testMissionVarCount; i++) {
+        TestMissionVar &watched = testMissionVars[i];
+        Int32 *variable = TestMissionVariable(watched.local, watched.index);
+        if (!variable || *variable == watched.value)
+            continue;
+        CVector place = FindPlayerCoors();
+        snprintf(detail, sizeof(detail), "%c%d=%d was %d at %.1f,%.1f,%.1f", watched.local ? 'l' : 'g', watched.index,
+                 (int)*variable, (int)watched.value, place.x, place.y, place.z);
+        PortDiagEvent("test input: mvar", detail);
+        watched.value = *variable;
+    }
+}
+
+// Return true once the variable of a wait step has reached its value.
+bool TestInputAwaited(const Port3dsScriptStep &step)
+{
+    if (step.command != PORT3DS_SCRIPT_AWAIT)
+        return false;
+    Int32 *variable = TestMissionVariable(step.args[0] != 0, step.args[1]);
+    return variable && *variable >= step.args[2];
+}
+
 // Script state replaces native input
 void TestInputApply(Port3dsInputState *input)
 {
@@ -1025,8 +1300,19 @@ void TestInputApply(Port3dsInputState *input)
                     (testDriveStep == testInputStep &&
                      Port3dsInputScriptPassed(testInput.steps[testInputStep], testDriveStartX, testDriveStartY,
                                               position.x, position.y)));
-    int step = Port3dsInputScriptStep(testInput, testInputStep, elapsed, arrived);
+    const bool awaited = testInputStep >= 0 && TestInputAwaited(testInput.steps[testInputStep]);
+    int step = Port3dsInputScriptStep(testInput, testInputStep, elapsed, arrived || awaited);
     if (step != testInputStep) {
+        if (testInputStep >= 0 && testInput.steps[testInputStep].command == PORT3DS_SCRIPT_AWAIT) {
+            // A wait that is over moves the script clock on, so step times act as time limits.
+            char detail[48];
+            snprintf(detail, sizeof(detail), "%c%d %s after %u ms", testInput.steps[testInputStep].args[0] ? 'l' : 'g',
+                     testInput.steps[testInputStep].args[1], awaited ? "reached" : "timed out",
+                     elapsed - testInput.steps[testInputStep].time);
+            PortDiagEvent("test input: await", detail);
+            if (awaited && elapsed < testInput.steps[step].time)
+                elapsed = testInputClock = testInput.steps[step].time;
+        }
         if (testDriveStep >= 0 && testDriveStep == testInputStep) {
             // An early arrival moves the script clock on, so step times act as time limits.
             if (arrived) {
@@ -1054,9 +1340,11 @@ void TestInputApply(Port3dsInputState *input)
     if (step < 0)
         memset(input, 0, sizeof(*input));
     else
-        *input = testInput.steps[step].input;
+        *input = Port3dsInputScriptHeld(testInput, step);
     if (testAimOn)
         TestInputAimApply(input);
+    if (testJetRange)
+        TestInputJetApply(input);
     if (testLockWatch && CTimer::GetTimeInMilliseconds() - testLockStart >= LOCK_AIM_DELAY_MS)
         input->buttons |= PORT3DS_BUTTON_R;
     bool halting = step >= 0 && testInput.steps[step].command == PORT3DS_SCRIPT_HALT && vehicle;
@@ -2552,6 +2840,8 @@ void TestInputTally()
     PortDiagEvent("test input: aim turn", detail);
     snprintf(detail, sizeof(detail), "off=%d samples=%d worst=%.1f", testRoadOff, testRoadSamples, testRoadWorst);
     PortDiagEvent("test input: road tally", detail);
+    snprintf(detail, sizeof(detail), "missiles=%d hits=%d kills=%d", testJetShots, testJetHits, testJetKills);
+    PortDiagEvent("test input: jet tally", detail);
 }
 
 // Apply and log a GPU cost tuning step during script playback.
@@ -4257,6 +4547,16 @@ void TestInputCommandUpdate()
         case PORT3DS_SCRIPT_HUD:
             TestInputHud(step.args[0] != 0);
             break;
+        case PORT3DS_SCRIPT_MISSION_VAR:
+            TestInputMissionVariable(step);
+            break;
+        case PORT3DS_SCRIPT_AIM_JET:
+            testJetRange = step.args[0];
+            testJetTarget = NULL;
+            testJetPressFrames = 0;
+            snprintf(detail, sizeof(detail), "range %d", testJetRange);
+            PortDiagEvent("test input: aimjet", detail);
+            break;
         default:
             break;
         }
@@ -4277,6 +4577,10 @@ void TestInputCommandUpdate()
         TestInputRoadWatch();
     }
     TestInputCarFiresHold();
+    if (testMissionVarCount)
+        TestInputMissionVariableWatch();
+    if (testInputActive)
+        TestInputJetWatch();
     if (testLockWatch && ped)
         TestInputLockLog(ped);
     if (!testInputHold) {

@@ -83,6 +83,19 @@ const long CAMERA_MS_MAX = 600000;
 const long CAMERA_REACH_MAX = 500;
 // Shortest time of one orbit turn in milliseconds.
 const long CAMERA_PERIOD_MIN = 500;
+// Bounds of the mission script variables that a script can name, and of their values.
+const long MISSION_GLOBAL_MAX = 65532;
+const long MISSION_LOCAL_MAX = 1023;
+const long MISSION_VALUE_MAX = 1000000;
+// Longest distance in metres at which a scripted plane may fire.
+const long AIM_JET_RANGE_MAX = 500;
+// Bank per degree of bearing, then stick share per degree and per degree each second.
+const float FLIGHT_BANK_GAIN = 4.0f;
+const float FLIGHT_BANK_EXTRA = 20.0f;
+const float FLIGHT_ROLL_GAIN = 0.02f;
+const float FLIGHT_ROLL_DAMPING = 0.006f;
+const float FLIGHT_PITCH_GAIN = 0.05f;
+const float FLIGHT_PITCH_DAMPING = 0.02f;
 
 // Draw pass names ordered identically to PortDrawPass.
 const char *const passNames[PORT_PASSES] = {"far", "alpha", "grass", "fx", "fog", "fogtex", "blend"};
@@ -152,6 +165,8 @@ const CommandName commandNames[] = {
     {"soundfile", PORT3DS_SCRIPT_SOUND_FILE},
     {"cutscene", PORT3DS_SCRIPT_CUTSCENE},
     {"hud", PORT3DS_SCRIPT_HUD},
+    {"mvar", PORT3DS_SCRIPT_MISSION_VAR}, {"await", PORT3DS_SCRIPT_AWAIT},
+    {"aimjet", PORT3DS_SCRIPT_AIM_JET},
 };
 
 struct ButtonName
@@ -445,6 +460,20 @@ bool ParsePlace(char *field, long *value)
     value[4] = PORT3DS_SCRIPT_NO_HEIGHT;
     return ParseNumber(field, -MAP_MAX, MAP_MAX, &value[0]) && ParseNumber(y, -MAP_MAX, MAP_MAX, &value[1]) &&
            (!z || ParseNumber(z, -HEIGHT_MAX, HEIGHT_MAX, &value[4]));
+}
+
+// Parse gN or lN into value 0 (one for a local) and value 1 (byte offset or number).
+bool ParseMissionVariable(const char *field, long *value)
+{
+    bool local = field[0] == 'l' || field[0] == 'L';
+    if (!local && field[0] != 'g' && field[0] != 'G')
+        return false;
+    value[0] = local;
+    if (field[1] < '0' || field[1] > '9' ||
+        !ParseNumber(field + 1, 0, local ? MISSION_LOCAL_MAX : MISSION_GLOBAL_MAX, &value[1]))
+        return false;
+    // Globals are four bytes each.
+    return local || value[1] % 4 == 0;
 }
 
 bool ParseCommand(int command, char **fields, int count, Port3dsScriptStep *step)
@@ -955,6 +984,18 @@ bool ParseCommand(int command, char **fields, int count, Port3dsScriptStep *step
         if (count != 1 || !ParseNumber(fields[0], 0, 1, &value[0]))
             return false;
         break;
+    case PORT3DS_SCRIPT_MISSION_VAR:
+    case PORT3DS_SCRIPT_AWAIT:
+        if (count < (command == PORT3DS_SCRIPT_AWAIT ? 2 : 1) || count > 2 ||
+            !ParseMissionVariable(fields[0], value) ||
+            (count == 2 && !ParseNumber(fields[1], -MISSION_VALUE_MAX, MISSION_VALUE_MAX, &value[2])))
+            return false;
+        value[3] = count == 2;
+        break;
+    case PORT3DS_SCRIPT_AIM_JET:
+        if (count != 1 || !ParseNumber(fields[0], 0, AIM_JET_RANGE_MAX, &value[0]))
+            return false;
+        break;
     }
     step->command = command;
     for (int i = 0; i < 5; i++)
@@ -1383,6 +1424,40 @@ int Port3dsInputScriptStep(const Port3dsInputScript &script, int current, unsign
     if (current + 1 < script.count && (script.steps[current + 1].time <= elapsed || (current >= 0 && arrived)))
         return current + 1;
     return current;
+}
+
+Port3dsInputState Port3dsInputScriptHeld(const Port3dsInputScript &script, int step)
+{
+    if (step > 0 && script.steps[step].command == PORT3DS_SCRIPT_AWAIT)
+        step--;
+    return script.steps[step].input;
+}
+
+// Turn a stick share of -1..1 into a deflection outside the Circle Pad deadzone.
+static int FlightStick(float share)
+{
+    share = share > 1.0f ? 1.0f : share < -1.0f ? -1.0f : share;
+    if (fabsf(share) < AIM_STICK_IDLE)
+        return 0;
+    int deflection = DRIVE_STEER_MIN + (int)(fabsf(share) * (STICK_MAX - DRIVE_STEER_MIN));
+    return share < 0.0f ? -deflection : deflection;
+}
+
+void Port3dsFlightSteer(const Port3dsFlightAim &aim, Port3dsInputState *input)
+{
+    // A nose above the target banks further, so that the turn stops climbing.
+    float steeper = aim.elevation < -FLIGHT_BANK_EXTRA ? FLIGHT_BANK_EXTRA : aim.elevation < 0.0f ? -aim.elevation : 0.0f;
+    float limit = PORT3DS_FLIGHT_BANK_MAX + steeper;
+    float bank = aim.bearing * FLIGHT_BANK_GAIN;
+    bank = bank > limit ? limit : bank < -limit ? -limit : bank;
+    float roll = (bank - aim.bank) * FLIGHT_ROLL_GAIN - aim.rollRate * FLIGHT_ROLL_DAMPING;
+    // In a bank the pull turns the nose sideways as well as up.
+    float across = sinf(aim.bank / DEGREES), upright = cosf(aim.bank / DEGREES);
+    float pull = (aim.elevation * upright + aim.bearing * across) * FLIGHT_PITCH_GAIN -
+                 aim.pitchRate * FLIGHT_PITCH_DAMPING;
+    input->circleX = FlightStick(roll);
+    // Pulling the Circle Pad down raises the nose.
+    input->circleY = -FlightStick(pull);
 }
 
 void Port3dsCameraTrackOffset(const Port3dsScriptStep &step, float heading, float *x, float *y, float *z)
