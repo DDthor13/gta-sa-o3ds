@@ -659,6 +659,21 @@ class SnapFamilyTests(MeasureTests):
         self.assertEqual(run.windows[0].values.get("rest.grass"), None)
         self.assertNotIn("rest.grass", run.snaps[("grove.90", 0)].values)
 
+    def test_a_frame_stage_snap_line_joins_its_snap_under_its_tag(self):
+        # The line as counters_3ds.cpp writes it: stages, counts of several parts and waits by stage
+        line = ("counters render frame snap: label=grove.0 n=148 begin=120 vramtex=6400 rtshadow=350 setup=60 skinq=20 "
+                "tail=150 bottom=80 vram=16/32/2100 promoted=4 evicted=2 redraws=57 wait=900/151 wait.begin=3/148 "
+                "wait.vramtex=897/3")
+        text = header_of() + EXCERPT.split("\n", 2)[2] + stamped([line])
+        run = measure_compare.parse_run(self.write("measure.log", text))
+        values = run.snaps[("grove.0", 0)].values
+        self.assertEqual(values["counters_render_frame.vramtex"], 6400)
+        self.assertEqual(values["counters_render_frame.bottom"], 80)
+        self.assertEqual(values["counters_render_frame.vram[3]"], 2100)
+        self.assertEqual(values["counters_render_frame.wait[2]"], 151)
+        self.assertEqual(values["counters_render_frame.wait.vramtex"], 897)
+        self.assertNotIn("counters_render_frame.vramtex", run.snaps[("grove.90", 0)].values)
+
     def test_the_context_line_is_not_an_unknown_family(self):
         run = measure_compare.parse_run(self.write("measure.log", EXCERPT))
         self.assertFalse(any(name.startswith("test_input") for name in run.snap_columns))

@@ -64,6 +64,21 @@ enum PortRenderStage {
     PORT_RENDER_MESSAGES,
     // CHud::DrawAfterFade and its messages
     PORT_RENDER_AFTER_FADE,
+    // Frame stages reported on their own diagnostic log line.
+    // Device frame begin: buffer release, queue wait, state reset, clear
+    PORT_RENDER_FRAME_BEGIN,
+    // Promotion of hot game textures to VRAM at frame begin
+    PORT_RENDER_VRAM_TEXTURES,
+    // Real-time shadow targets, once their first clear opened the frame
+    PORT_RENDER_RT_SHADOWS,
+    // Mirror pass, main camera clear and begin, default render state
+    PORT_RENDER_SETUP,
+    // Dispatch of skinning jobs to the second core
+    PORT_RENDER_SKIN_QUEUE,
+    // Command list tails between passes and the stereo replay
+    PORT_RENDER_PART_TAIL,
+    // Bottom screen interface outside its Im2D submissions
+    PORT_RENDER_BOTTOM,
     PORT_RENDER_STAGES
 };
 
@@ -75,6 +90,10 @@ int PortRenderStageEnter(int stage);
 void PortRenderStageLeave(int previous);
 // Returns the active render stage, resolving Im2D back to its caller.
 int PortRenderStageCurrent();
+// Names the stage that unscoped render time goes to from here on
+// - a frame that opens later begins in it
+// - call outside every stage scope; PORT_RENDER_OTHER ends it
+void PortRenderStageBase(int stage);
 
 class PortRenderStageScope {
 public:
@@ -96,12 +115,14 @@ private:
 // A stage up to the matching end; name is function-local
 #define PORT_RENDER_BEGIN(name, stage) int portRender_##name = PortRenderStageEnter(stage)
 #define PORT_RENDER_END(name) PortRenderStageLeave(portRender_##name)
+#define PORT_RENDER_BASE(stage) PortRenderStageBase(stage)
 
 #else
 
 #define PORT_RENDER(stage, statement) statement
 #define PORT_RENDER_BEGIN(name, stage)
 #define PORT_RENDER_END(name)
+#define PORT_RENDER_BASE(stage)
 
 #endif
 

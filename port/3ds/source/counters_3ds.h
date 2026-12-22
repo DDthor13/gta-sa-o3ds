@@ -85,6 +85,14 @@ void PortCountersPartTail(unsigned points);
 // Records stereoscopic replay CPU ticks, 3D/2D command slice counts, and slice overflows.
 void PortCountersStereo(bool active, unsigned long long ticks, unsigned slices3d, unsigned slices2d,
                         unsigned overflows = 0);
+// Records a GX queue wait that began at start, inside the active render stage.
+void PortCountersRenderWait(unsigned long long start);
+// Records one VRAM promotion pass: candidates inspected, textures promoted and evicted.
+void PortCountersVramPromote(unsigned inspected, unsigned promoted, unsigned evicted);
+// Records one walk of the whole raster list and the rasters it visited.
+void PortCountersRasterWalk(unsigned rasters);
+// Records one bottom screen pass begun inside the current frame.
+void PortCountersBottomDrawn();
 void PortCountersDraw(int primitive, unsigned indices, unsigned vertices, bool im2d);
 // Samples one pipeline node in sixteen; returns true while Timing() is active.
 bool PortCountersNodeBegin();
@@ -140,6 +148,10 @@ static inline void PortCountersFramePresent(unsigned long long, unsigned long lo
 static inline void PortCountersParts(unsigned, unsigned long long) {}
 static inline void PortCountersPartTail(unsigned) {}
 static inline void PortCountersStereo(bool, unsigned long long, unsigned, unsigned, unsigned = 0) {}
+static inline void PortCountersRenderWait(unsigned long long) {}
+static inline void PortCountersVramPromote(unsigned, unsigned, unsigned) {}
+static inline void PortCountersRasterWalk(unsigned) {}
+static inline void PortCountersBottomDrawn() {}
 static inline void PortCountersDraw(int, unsigned, unsigned, bool) {}
 static inline bool PortCountersNodeBegin()
 {

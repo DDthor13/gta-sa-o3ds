@@ -239,6 +239,18 @@ struct Totals {
     // Immediate-mode 2D time and draw counts grouped by interrupted render stage.
     unsigned long long im2dIn[PORT_RENDER_STAGES];
     unsigned im2dInCalls[PORT_RENDER_STAGES];
+    // GX queue wait time and calls per render stage, inside the stage time.
+    unsigned long long renderWait[PORT_RENDER_STAGES];
+    unsigned renderWaits[PORT_RENDER_STAGES];
+    // VRAM promotion candidates inspected, textures promoted and evicted.
+    unsigned vramInspected;
+    unsigned vramPromoted;
+    unsigned vramEvicted;
+    // Whole raster list walks and the rasters they visited.
+    unsigned rasterWalks;
+    unsigned long long rasterNodes;
+    // Bottom screen passes begun, one for each redraw.
+    unsigned bottomDraws;
 #ifdef GTASA_3DS_ENTITY_PARTS
     // Entity list counts, vertices, and model triangles split from the alpha list.
     unsigned listEntities[PORT_ENTITY_CLASSES];
@@ -311,6 +323,8 @@ struct Sample {
     int renderBeforeIm2D;
     // Entity list running: lists or alpha
     int renderList;
+    // Stage that unscoped render time goes to; a frame opens in it.
+    int renderBase;
     Totals totals;
 };
 
@@ -705,8 +719,16 @@ void Add(Totals &into, const Totals &from)
         into.renderCalls[i] += from.renderCalls[i];
         into.im2dIn[i] += from.im2dIn[i];
         into.im2dInCalls[i] += from.im2dInCalls[i];
+        into.renderWait[i] += from.renderWait[i];
+        into.renderWaits[i] += from.renderWaits[i];
     }
     into.renderSwitches += from.renderSwitches;
+    into.vramInspected += from.vramInspected;
+    into.vramPromoted += from.vramPromoted;
+    into.vramEvicted += from.vramEvicted;
+    into.rasterWalks += from.rasterWalks;
+    into.rasterNodes += from.rasterNodes;
+    into.bottomDraws += from.bottomDraws;
 }
 
 // Returns the hash slot index for an entity using linear probing.
@@ -1006,7 +1028,7 @@ const char *const RENDER_STAGE_NAMES[PORT_RENDER_STAGES] = {
     "other",   "sky",   "lists",   "detail", "far",     "veh",    "char",    "skin",    "alpha",  "water",
     "shadows", "grass", "coronas", "fx",     "effects", "post",   "hud",     "radar",   "text",   "end",
     "im2d",    "cross", "info",    "wanted", "vehName", "timers", "script",  "help",    "big",    "msgs",
-    "afterFade"};
+    "afterFade", "begin", "vramtex", "rtshadow", "setup", "skinq", "tail", "bottom"};
 
 // Reports per-frame entity visibility counts, draw classes, and optional snap labels.
 // - classes formatted as draws/primitives/model triangles (primitives include strip degenerates)
@@ -1901,7 +1923,7 @@ void WriteRenderLog(const Totals &t, const char *label = NULL)
     used = label ? snprintf(detail, sizeof(detail), "label=%s ", label) : 0;
     used += snprintf(detail + used, sizeof(detail) - used, "n=%u draws=%lu tris=%lu", t.frames,
                      PerFrame(t, t.renderCalls[PORT_RENDER_IM2D]), PerFrame(t, t.im2dTriangles));
-    for (int i = PORT_RENDER_END + 1; i < PORT_RENDER_STAGES && used > 0 && (size_t)used < sizeof(detail); i++)
+    for (int i = PORT_RENDER_END + 1; i <= PORT_RENDER_AFTER_FADE && used > 0 && (size_t)used < sizeof(detail); i++)
         used += snprintf(detail + used, sizeof(detail) - used, " %s=%lu", RENDER_STAGE_NAMES[i],
                          PerFrameUs(t, t.renderStage[i]));
     for (int i = 0; i < PORT_RENDER_STAGES && used > 0 && (size_t)used < sizeof(detail); i++)
@@ -1909,6 +1931,34 @@ void WriteRenderLog(const Totals &t, const char *label = NULL)
             used += snprintf(detail + used, sizeof(detail) - used, " @%s=%lu/%lu", RENDER_STAGE_NAMES[i],
                              PerFrameUs(t, t.im2dIn[i]), PerFrame(t, t.im2dInCalls[i]));
     PortDiagReport(label ? "counters render 2d snap" : "counters render 2d", detail);
+    // Emit frame stage timings in microseconds per frame.
+    // - Timings are exclusive and included in the total sum above.
+    // - vram: candidates and raster list walks per frame, rasters per walk.
+    // - promoted, evicted and redraws count the whole window.
+    // - wait: GX queue waits as us per frame and calls in the window.
+    // - A wait.stage entry is the part of that stage spent waiting.
+    unsigned long long wait = 0;
+    unsigned waits = 0;
+    for (int i = 0; i < PORT_RENDER_STAGES; i++) {
+        wait += t.renderWait[i];
+        waits += t.renderWaits[i];
+    }
+    used = label ? snprintf(detail, sizeof(detail), "label=%s ", label) : 0;
+    used += snprintf(detail + used, sizeof(detail) - used, "n=%u", t.frames);
+    for (int i = PORT_RENDER_AFTER_FADE + 1; i < PORT_RENDER_STAGES && used > 0 && (size_t)used < sizeof(detail); i++)
+        used += snprintf(detail + used, sizeof(detail) - used, " %s=%lu", RENDER_STAGE_NAMES[i],
+                         PerFrameUs(t, t.renderStage[i]));
+    if (used > 0 && (size_t)used < sizeof(detail))
+        used += snprintf(detail + used, sizeof(detail) - used,
+                         " vram=%lu/%lu/%lu promoted=%u evicted=%u redraws=%u wait=%lu/%u",
+                         PerFrame(t, t.vramInspected), PerFrame(t, t.rasterWalks),
+                         (unsigned long)(t.rasterWalks ? t.rasterNodes / t.rasterWalks : 0), t.vramPromoted,
+                         t.vramEvicted, t.bottomDraws, PerFrameUs(t, wait), waits);
+    for (int i = 0; i < PORT_RENDER_STAGES && used > 0 && (size_t)used < sizeof(detail); i++)
+        if (t.renderWaits[i])
+            used += snprintf(detail + used, sizeof(detail) - used, " wait.%s=%lu/%u", RENDER_STAGE_NAMES[i],
+                             PerFrameUs(t, t.renderWait[i]), t.renderWaits[i]);
+    PortDiagReport(label ? "counters render frame snap" : "counters render frame", detail);
 }
 #endif
 
@@ -2133,8 +2183,8 @@ void PortCountersFrameBegin(unsigned long long start, unsigned long long synced,
     sample.open = true;
     sample.begun = begun;
     // Begin timing render stages from the start of presentation.
-    sample.renderCurrent = PORT_RENDER_OTHER;
-    sample.renderBeforeIm2D = PORT_RENDER_OTHER;
+    sample.renderCurrent = sample.renderBase;
+    sample.renderBeforeIm2D = sample.renderBase;
     sample.renderSince = begun;
     sample.totals.sync += synced - start;
     sample.totals.gpuWait += begun - synced;
@@ -2183,6 +2233,33 @@ void PortCountersStereo(bool active, unsigned long long ticks, unsigned slices3d
     sample.totals.stereoSlices3d += slices3d;
     sample.totals.stereoSlices2d += slices2d;
     sample.totals.stereoOverflows += overflows;
+}
+
+// Waits outside the render part of a frame belong to no stage.
+void PortCountersRenderWait(unsigned long long start)
+{
+    if (!sample.open)
+        return;
+    sample.totals.renderWait[sample.renderCurrent] += Tick() - start;
+    sample.totals.renderWaits[sample.renderCurrent]++;
+}
+
+void PortCountersVramPromote(unsigned inspected, unsigned promoted, unsigned evicted)
+{
+    sample.totals.vramInspected += inspected;
+    sample.totals.vramPromoted += promoted;
+    sample.totals.vramEvicted += evicted;
+}
+
+void PortCountersRasterWalk(unsigned rasters)
+{
+    sample.totals.rasterWalks++;
+    sample.totals.rasterNodes += rasters;
+}
+
+void PortCountersBottomDrawn()
+{
+    sample.totals.bottomDraws++;
 }
 
 void PortCountersDraw(int primitive, unsigned indices, unsigned vertices, bool im2d)
@@ -3007,6 +3084,15 @@ int PortRenderStageCurrent()
     if (!sample.open)
         return -1;
     return sample.renderCurrent == PORT_RENDER_IM2D ? sample.renderBeforeIm2D : sample.renderCurrent;
+}
+
+// Remember the base stage, switching to it at once inside an open frame.
+void PortRenderStageBase(int stage)
+{
+    sample.renderBase = stage;
+    if (sample.open)
+        SwitchStage(sample.renderCurrent, sample.renderSince, sample.totals.renderStage, sample.totals.renderSwitches,
+                    stage);
 }
 #endif
 

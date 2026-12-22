@@ -326,13 +326,16 @@ size_t PendingLazyVramTargetBytes()
     if (cameraCopyEnabled) {
         size_t needCopy = ModeCameraCopyBytes(activeTop2DMode);
         size_t haveCopy = 0u;
+        unsigned walked = 0u;
         for (RasterData *data = rasterDataHead; data; data = data->allNext) {
+            walked++;
             if (data->allocated && data->vram && !data->offscreenTarget &&
                 (data->cameraCopy ||
                  (data->ownerRaster && RwRasterGetType(data->ownerRaster) == rwRASTERTYPECAMERATEXTURE))) {
                 haveCopy += data->gpuBytes;
             }
         }
+        PortCountersRasterWalk(walked);
         if (haveCopy < needCopy)
             pending += needCopy - haveCopy;
     }
@@ -890,6 +893,7 @@ void DrainGxQueueNow()
 {
     if (!gspHasGpuRight() || PortSuspendExiting())
         return;
+    unsigned long long waitStart = PortCountersNow();
     gxCmdQueue_s *queue = &__C3D_Context.gxQueue;
     while (queue->lastEntry < queue->numEntries) {
         gxCmdQueueWait(queue, -1);
@@ -899,6 +903,7 @@ void DrainGxQueueNow()
     gxCmdQueueWait(queue, -1);
     gxCmdQueueStop(queue);
     gxCmdQueueClear(queue);
+    PortCountersRenderWait(waitStart);
 }
 
 // Drain queued GX commands within one shared timeout so suspend never stalls.
@@ -1068,11 +1073,13 @@ void PromoteVramGameTextures()
     uint32_t pendingFreeCount = 0u;
     uint32_t evictedThisFrame = 0u;
     uint32_t promotedThisFrame = 0u;
+    uint32_t inspectedThisFrame = 0u;
     size_t inspectCount = vramPendingRing.count;
     for (size_t i = 0u; i < inspectCount && promotedThisFrame < PORT_VRAM_TEX_PROMOTE_PER_FRAME; i++) {
         RasterData *data = (RasterData *)vramPendingRing.Pop();
         if (!data)
             break;
+        inspectedThisFrame++;
         data->vramQueued = false;
         if (!data->allocated || data->vram || data->cameraCopy || data->offscreenTarget ||
             data->substituted || data->pixels || data->vramNoPromote)
@@ -1127,6 +1134,7 @@ void PromoteVramGameTextures()
         promotedThisFrame++;
     }
     FlushPendingPromoteFrees(pendingFrees, &pendingFreeCount);
+    PortCountersVramPromote(inspectedThisFrame, promotedThisFrame, evictedThisFrame);
 }
 
 void FormatVramTexReport(char *detail, size_t size)
