@@ -119,7 +119,7 @@ bool CAETrackLoader::LoadStreamPackTable()
         return false;
     }
 
-    m_pStreamPackTable = (tStreamPackFile *)CMemoryMgr::Malloc(dwSize, 0);
+    m_pStreamPackTable = (tStreamPackFile *)CMemoryMgr::Malloc(dwSize, MEMORY_MAY_FAIL);
     if (!m_pStreamPackTable)
     {
         CloseHandle(file);
@@ -156,7 +156,7 @@ bool CAETrackLoader::LoadTrackLookupTable()
         return false;
     }
 
-    m_pTrackLookupTable = (tTrackLookup *)CMemoryMgr::Malloc(dwSize, 0);
+    m_pTrackLookupTable = (tTrackLookup *)CMemoryMgr::Malloc(dwSize, MEMORY_MAY_FAIL);
     if (!m_pTrackLookupTable)
     {
         CloseHandle(file);

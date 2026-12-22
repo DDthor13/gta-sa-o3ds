@@ -1,5 +1,6 @@
 #include "memory_3ds.h"
 #include "gpu_release_3ds.h"
+#include "heap_rescue_3ds.h"
 
 #include <3ds.h>
 #include <malloc.h>
@@ -74,6 +75,11 @@ void *nestedFreeProbe;
 int nestedFreeHits;
 size_t hostMemalignLastSize;
 bool hostReallocForceFail;
+bool hostMallocForceFail;
+int rescueCalls;
+size_t rescueSize;
+uint32_t rescueNeed;
+void *rescueAnswer;
 uint32_t hostReallocObservedMagic;
 size_t fakeMallinfoArena = 1024 * 1024;
 size_t fakeMallinfoFordblks = 12345;
@@ -290,6 +296,8 @@ void TestAllocator()
 // Simulate newlib free routing through _free_r and validate live base pointers
 extern "C" void *hostMalloc(size_t size)
 {
+    if (hostMallocForceFail)
+        return NULL;
     hostMallocLastSize = size;
     void *memory = malloc(size);
     TrackLiveBase(memory);
@@ -388,6 +396,14 @@ void PortDiagEvent(const char *event, const char *detail)
 }
 
 void PortDiagFailure(const char *, const char *, int) {}
+
+void *PortHeapShort(size_t size, uint32_t need)
+{
+    rescueCalls++;
+    rescueSize = size;
+    rescueNeed = need;
+    return rescueAnswer;
+}
 
 void PortDiagReport(const char *event, const char *detail)
 {
@@ -1120,8 +1136,49 @@ void TestHeaderlessAllocator()
     PortMemorySetHostUsableSize(NULL);
 }
 
+// A failure reaches the rescue once with its size and need; a success never does.
+void TestRescueHook()
+{
+    size_t lastBytes = 0;
+    uint32_t failedBefore = PortMemoryFailedCount(&lastBytes);
+    rescueCalls = 0;
+    rescueAnswer = NULL;
+
+    void *memory = PortMemoryMalloc(64, PORT_MEMORY_REQUIRED);
+    CHECK(memory != NULL && rescueCalls == 0);
+    __wrap_free(memory);
+
+    hostMallocForceFail = true;
+    CHECK(PortMemoryMalloc(100, PORT_MEMORY_RETRIED) == NULL);
+    CHECK(rescueCalls == 1 && rescueSize == 100 && rescueNeed == PORT_MEMORY_RETRIED);
+    CHECK(PortMemoryFailedCount(&lastBytes) == failedBefore + 1 && lastBytes == 100);
+    unsigned char block[8];
+    rescueAnswer = block;
+    CHECK(PortMemoryMalloc(8, PORT_MEMORY_NEW) == block && rescueCalls == 2);
+    // The plain allocator only counts, so its callers keep their own fallback.
+    CHECK(__wrap_malloc(24) == NULL && rescueCalls == 2);
+    CHECK(PortMemoryFailedCount(&lastBytes) == failedBefore + 3 && lastBytes == 24);
+    PortMemoryReserveRefill();
+    CHECK(!PortMemoryReserveRelease());
+    hostMallocForceFail = false;
+
+    PortMemoryReserveRefill();
+    size_t live = liveBaseCount;
+    CHECK(live == 1);
+    PortMemoryReserveRefill();
+    CHECK(liveBaseCount == live);
+    CHECK(PortMemoryReserveRelease() && liveBaseCount == 0);
+    CHECK(!PortMemoryReserveRelease());
+
+    CHECK(!PortMemoryDecoderRefuses(64u * 1024u * 1024u));
+    PortMemoryDecoderEnter();
+    CHECK(!PortMemoryDecoderRefuses(1024) && PortMemoryDecoderRefuses(GTASA_3DS_DECODER_BUDGET));
+    PortMemoryDecoderLeave();
+}
+
 int main()
 {
+    TestRescueHook();
     TestReservationBudgets();
     TestTexturePool();
     TestLinearRoom();

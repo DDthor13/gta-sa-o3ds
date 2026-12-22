@@ -306,7 +306,7 @@ bool CUserTracksStuff::readSaUtraxDat()
     // past the path's block). The tracks are taken up to the first that a scan can't have written (no path, a path
     // outside sa-ufiles.dat, or a type the scan doesn't give); with none, there are no tracks, as with no file, until
     // the next scan. PC's whole tracks of a scan are all taken, as before
-    tUserTrackInfo *pTrackInfo = size > 0 ? (tUserTrackInfo *)CMemoryMgr::Malloc(size, 0) : NULL;
+    tUserTrackInfo *pTrackInfo = size > 0 ? (tUserTrackInfo *)CMemoryMgr::Malloc(size, MEMORY_MAY_FAIL) : NULL;
     UInt32 numTracks = 0;
 
     if (pTrackInfo && CFileMgr::Read(file, (char *)pTrackInfo, size) == size)

@@ -10,6 +10,9 @@
 #include <string.h>
 #include "VehicleModelInfo.h"
 #include "../Renderer/HierarchyIds.h"
+#ifdef PLATFORM_3DS
+#include "heap_rescue_3ds.h"
+#endif
 
 // The numbers left bare in this file (#4452): FindOtherTimeModel's 24-byte name and the 4 bytes of "_dy" and "_nt"
 // with their terminator
@@ -136,6 +139,9 @@ RwObject *CAtomicModelInfo::CreateInstance(RwMatrix *pMatrix)
 
     AddRef();
 
+#ifdef PLATFORM_3DS
+    PortHeapRequiredScope cloneScope;
+#endif
     RpAtomic *pAtomic = RpAtomicClone((RpAtomic *)m_pRwObject);
     RwFrame *pFrame = RwFrameCreate();
     *RwFrameGetMatrix(pFrame) = *pMatrix;
@@ -153,6 +159,9 @@ RwObject *CAtomicModelInfo::CreateInstance()
 
     AddRef();
 
+#ifdef PLATFORM_3DS
+    PortHeapRequiredScope cloneScope;
+#endif
     RpAtomic *pAtomic = RpAtomicClone((RpAtomic *)m_pRwObject);
     RwFrame *pFrame = RwFrameCreate();
     RpAtomicSetFrame(pAtomic, pFrame);
@@ -290,6 +299,9 @@ RwObject *CDamageAtomicModelInfo::CreateInstance(RwMatrix *pMatrix)
         if (m_pDamageAtomic == NULL)
             return NULL;
 
+#ifdef PLATFORM_3DS
+        PortHeapRequiredScope cloneScope;
+#endif
         RpAtomic *pAtomic = RpAtomicClone(m_pDamageAtomic);
         RwFrame *pFrame = RwFrameCreate();
         *RwFrameGetMatrix(pFrame) = *pMatrix;
@@ -307,6 +319,9 @@ RwObject *CDamageAtomicModelInfo::CreateInstance()
         if (m_pDamageAtomic == NULL)
             return NULL;
 
+#ifdef PLATFORM_3DS
+        PortHeapRequiredScope cloneScope;
+#endif
         RpAtomic *pAtomic = RpAtomicClone(m_pDamageAtomic);
         RwFrame *pFrame = RwFrameCreate();
         RpAtomicSetFrame(pAtomic, pFrame);

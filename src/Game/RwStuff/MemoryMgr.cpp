@@ -131,10 +131,17 @@ void *CMemoryMgr::InternalRealloc(void *pMem, size_t size)
 
     return pNewMem;
 }
+#ifdef PLATFORM_3DS
+void *CMemoryMgr::Malloc(size_t size, uint32 need)
+{
+    return PortMemoryMalloc(size, need);
+}
+#else
 void *CMemoryMgr::Malloc(size_t size, uint32)
 {
     return malloc(size);
 }
+#endif
 
 void CMemoryMgr::Free(void *pMem)
 {

@@ -163,6 +163,7 @@ const CommandName commandNames[] = {
     {"postfx", PORT3DS_SCRIPT_POST_FX}, {"camcopy", PORT3DS_SCRIPT_CAMERA_COPY},
     {"vpath", PORT3DS_SCRIPT_VERTEX_PATH}, {"traffic", PORT3DS_SCRIPT_TRAFFIC},
     {"density", PORT3DS_SCRIPT_DENSITY}, {"fsprobe", PORT3DS_SCRIPT_FS_PROBE},
+    {"heapfill", PORT3DS_SCRIPT_HEAP_FILL},
     {"vfx", PORT3DS_SCRIPT_VFX}, {"top2d", PORT3DS_SCRIPT_TOP_2D}, {"texrefuse", PORT3DS_SCRIPT_TEX_REFUSE},
     {"texrefuse_warp", PORT3DS_SCRIPT_TEX_REFUSE_WARP}, {"stereo", PORT3DS_SCRIPT_STEREO},
     {"bottom", PORT3DS_SCRIPT_BOTTOM_SCREEN}, {"tophud", PORT3DS_SCRIPT_TOP_HUD},
@@ -755,6 +756,12 @@ bool ParseCommand(int command, char **fields, int count, Port3dsScriptStep *step
     case PORT3DS_SCRIPT_FS_PROBE:
         value[0] = 24;
         if (count > 1 || (count == 1 && !ParseNumber(fields[0], 1, 128, &value[0])))
+            return false;
+        break;
+    case PORT3DS_SCRIPT_HEAP_FILL:
+        value[1] = 0;
+        if (count < 1 || count > 2 || !ParseNumber(fields[0], 0, 65536, &value[0]) ||
+            (count == 2 && !ParseNumber(fields[1], 0, 1, &value[1])))
             return false;
         break;
     case PORT3DS_SCRIPT_DRAW_PASS:

@@ -266,7 +266,7 @@ Bool8 CAEBankLoader::StartBankRequestRead(int Index, UInt32 NumSectors, int32 Ne
     else
 #endif
     {
-        pBuffer = CMemoryMgr::Malloc(AllocBytes, 0);
+        pBuffer = CMemoryMgr::Malloc(AllocBytes, MEMORY_MAY_FAIL);
     }
     if (!pBuffer)
     {
@@ -967,7 +967,7 @@ Bool8 CAEBankLoader::LoadBankSlotFile()
     CalculateBankSlotAddresses();
 
     field_18 = m_pBankSlotData[m_nBankSlotCount - 1].SRAMAddress + m_pBankSlotData[m_nBankSlotCount - 1].NumBytes;
-    field_1c = (char *)CMemoryMgr::Malloc(field_18, 0);
+    field_1c = (char *)CMemoryMgr::Malloc(field_18, MEMORY_MAY_FAIL);
     if (field_1c == NULL)
     {
         delete[] m_pBankSlotData;
@@ -1087,7 +1087,7 @@ Bool8 CAEBankLoader::Initialise()
 #ifdef PLATFORM_3DS
     if (!m_pReadScratch)
     {
-        m_pReadScratch = CMemoryMgr::Malloc(BANK_READ_SCRATCH_BYTES, 0);
+        m_pReadScratch = CMemoryMgr::Malloc(BANK_READ_SCRATCH_BYTES, MEMORY_MAY_FAIL);
         if (m_pReadScratch)
         {
             m_nReadScratchSize = BANK_READ_SCRATCH_BYTES;

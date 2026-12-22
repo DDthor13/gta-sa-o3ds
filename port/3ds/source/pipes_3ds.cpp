@@ -317,13 +317,13 @@ static void *CopyExtraVertColourCB(void *dstObject, const void *srcObject, RwInt
         return dstObject;
     size_t bytes = (size_t)srcGeom->numVertices * sizeof(RwRGBA);
     if (src->base.m_pNightColTable) {
-        dst->base.m_pNightColTable = (RwRGBA *)CMemoryMgr::Malloc(bytes, 0);
+        dst->base.m_pNightColTable = (RwRGBA *)CMemoryMgr::Malloc(bytes, MEMORY_MAY_FAIL);
         if (!dst->base.m_pNightColTable)
             return dstObject;
         memcpy(dst->base.m_pNightColTable, src->base.m_pNightColTable, bytes);
     }
     if (src->base.m_pDayColTable) {
-        dst->base.m_pDayColTable = (RwRGBA *)CMemoryMgr::Malloc(bytes, 0);
+        dst->base.m_pDayColTable = (RwRGBA *)CMemoryMgr::Malloc(bytes, MEMORY_MAY_FAIL);
         if (!dst->base.m_pDayColTable) {
             CMemoryMgr::Free(dst->base.m_pNightColTable);
             dst->base.m_pNightColTable = NULL;
@@ -366,8 +366,8 @@ RwStream *CCustomBuildingDNPipeline::pluginExtraVertColourStreamReadCB(RwStream 
     if (!present)
         return pStream;
     size_t bytes = geometry->numVertices * sizeof(RwRGBA);
-    extension->base.m_pNightColTable = (RwRGBA *)CMemoryMgr::Malloc(bytes, 0);
-    extension->base.m_pDayColTable = (RwRGBA *)CMemoryMgr::Malloc(bytes, 0);
+    extension->base.m_pNightColTable = (RwRGBA *)CMemoryMgr::Malloc(bytes, MEMORY_MAY_FAIL);
+    extension->base.m_pDayColTable = (RwRGBA *)CMemoryMgr::Malloc(bytes, MEMORY_MAY_FAIL);
     extension->base.m_fCurrentDNValue = 1.0f;
     if (!extension->base.m_pNightColTable || !extension->base.m_pDayColTable) {
         // Skip the table; draw day colours

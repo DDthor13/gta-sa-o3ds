@@ -740,6 +740,20 @@ static void CheckFsProbe()
     CHECK(Port3dsParseInputScript("0 fsprobe 1 2\n", &script) == 1);
 }
 
+// Verify heapfill size bounds and the optional repeat switch
+static void CheckHeapFill()
+{
+    CHECK(Port3dsParseInputScript("0 heapfill 0\n10 HEAPFILL 65536 1\n20 heapfill 512 0\n", &script) == 0);
+    CHECK(script.count == 3 && script.steps[0].command == PORT3DS_SCRIPT_HEAP_FILL && script.steps[0].args[0] == 0 &&
+          script.steps[0].args[1] == 0 && script.steps[1].args[0] == 65536 && script.steps[1].args[1] == 1 &&
+          script.steps[2].args[0] == 512 && script.steps[2].args[1] == 0);
+    CHECK(Port3dsParseInputScript("0 heapfill\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 heapfill -1\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 heapfill 65537\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 heapfill 1 2\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 heapfill 1 1 1\n", &script) == 1);
+}
+
 // Verify pause menu open and close command parsing
 static void CheckPause()
 {
@@ -2335,6 +2349,7 @@ int main()
     CheckVertexPath();
     CheckQuit();
     CheckFsProbe();
+    CheckHeapFill();
     CheckPause();
     CheckLocalLights();
     CheckIm2DLines();

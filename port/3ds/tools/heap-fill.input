@@ -1,0 +1,11 @@
+# Test input script: the message shown when the heap has no memory left.
+# Use: emulator-run.py --until-control --hold 90 --capture-on 'fatal error failed'
+#      --hold-until 'fatal error failed' --input-script FILE
+# heapfill leaves 64 KiB before every frame, and the warp needs more for its
+# models, so files are evicted first and then the game ends with the message.
+# The game exits by itself five seconds after the message appears.
+0 name heap
+1      -
+3000   heapfill 64 1
+5000   warp 2488 -1666
+40000  quit
