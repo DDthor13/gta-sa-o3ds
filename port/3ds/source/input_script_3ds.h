@@ -196,6 +196,17 @@ enum Port3dsScriptCommand
     PORT3DS_SCRIPT_BODY,
     // rebuild: rebuild the player model from its clothes and body statistics, on foot only.
     PORT3DS_SCRIPT_REBUILD,
+    // vehicle MODEL X,Y[,Z] H [SPEED]: create a vehicle with the player driving it:
+    // - MODEL is a vehicle model name or number, but no train
+    // - X,Y stands it on the ground, X,Y,Z starts it in the air at that height
+    // - SPEED is its forward speed in metres per second, 0 by default
+    PORT3DS_SCRIPT_VEHICLE,
+    // train KIND X,Y[,Z] H [SPEED]: place a train on the track nearest the point, the player driving it:
+    // - KIND is passenger or freight, and H picks the track direction nearest that heading
+    // - Z picks between tracks that cross above each other
+    // - SPEED is its speed in metres per second, 0 by default
+    // - other trains are removed, and random trains stay off while it exists
+    PORT3DS_SCRIPT_TRAIN,
 };
 
 // Cars that the carfires command can hold.
@@ -244,6 +255,7 @@ struct Port3dsScriptStep
     // locktest: lock release setting, or -1 to clear
     // clothes: part, then the texture name packed four characters to an argument, model name as label
     // body: FAT, MUSCLE
+    // vehicle and train: X, Y, H, SPEED, Z or PORT3DS_SCRIPT_NO_HEIGHT, model or kind as label
     int args[5];
     char label[PORT3DS_SCRIPT_LABEL];
 };
@@ -363,5 +375,8 @@ const int PORT3DS_BODY_STAT_MAX = 1000;
 const char *Port3dsScriptClothesPart(int part);
 // Copy a clothes step's texture name, at most PORT3DS_CLOTHES_TEXTURE characters and a NUL.
 void Port3dsScriptClothesTexture(const Port3dsScriptStep &step, char *name);
+
+// Height argument of a vehicle or train step whose point names no height.
+const int PORT3DS_SCRIPT_NO_HEIGHT = -10000;
 
 #endif

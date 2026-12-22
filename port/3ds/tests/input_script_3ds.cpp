@@ -1598,6 +1598,71 @@ static void CheckOutfit()
     CHECK(Port3dsParseInputScript("0 rebuild 1\n", &script) == 1);
 }
 
+// Verify vehicle and train creation commands with ground and airborne points.
+static void CheckVehicleStart()
+{
+    CHECK(Port3dsParseInputScript("0 vehicle dodo 1700,-900,180 90 45\n"
+                                  "10 VEHICLE 481 2490,-1668 0\n"
+                                  "20 vehicle hydra -4000,4000,-1000 -360 100\n"
+                                  "30 vehicle bmx 4000,-4000,1000 360 0\n",
+                                  &script) == 0);
+    CHECK(script.count == 4);
+    CHECK(script.steps[0].command == PORT3DS_SCRIPT_VEHICLE && strcmp(script.steps[0].label, "dodo") == 0);
+    CHECK(script.steps[0].args[0] == 1700 && script.steps[0].args[1] == -900 && script.steps[0].args[2] == 90 &&
+          script.steps[0].args[3] == 45 && script.steps[0].args[4] == 180);
+    CHECK(script.steps[1].command == PORT3DS_SCRIPT_VEHICLE && strcmp(script.steps[1].label, "481") == 0);
+    CHECK(script.steps[1].args[0] == 2490 && script.steps[1].args[1] == -1668 && script.steps[1].args[2] == 0 &&
+          script.steps[1].args[3] == 0 && script.steps[1].args[4] == PORT3DS_SCRIPT_NO_HEIGHT);
+    CHECK(script.steps[2].args[0] == -4000 && script.steps[2].args[1] == 4000 && script.steps[2].args[2] == -360 &&
+          script.steps[2].args[3] == 100 && script.steps[2].args[4] == -1000);
+    CHECK(script.steps[3].args[0] == 4000 && script.steps[3].args[1] == -4000 && script.steps[3].args[2] == 360 &&
+          script.steps[3].args[3] == 0 && script.steps[3].args[4] == 1000);
+    // Command steps hold no steering target
+    CHECK(!script.steps[0].steer && script.steps[0].input.buttons == 0);
+    CHECK(Port3dsParseInputScript("0 vehicle\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 vehicle dodo\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 vehicle dodo 1700,-900\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 vehicle dodo 1700 -900 90\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 vehicle dodo 1700, 90\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 vehicle dodo ,-900 90\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 vehicle dodo 1700,-900, 90\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 vehicle dodo 1700,-900,180,2 90\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 vehicle dodo 4001,-900 90\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 vehicle dodo 1700,-4001 90\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 vehicle dodo 1700,-900,1001 90\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 vehicle dodo 1700,-900,-1001 90\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 vehicle dodo 1700,-900 361\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 vehicle dodo 1700,-900 west\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 vehicle dodo 1700,-900 90 101\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 vehicle dodo 1700,-900 90 -1\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 vehicle dodo 1700,-900 90 45 1\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 vehicle do/do 1700,-900 90\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 vehicle 0123456789abcdef 1700,-900 90\n", &script) == 1);
+
+    CHECK(Port3dsParseInputScript("0 train passenger -1944,100 0 5\n"
+                                  "10 TRAIN Freight 2864,1300,11 180\n"
+                                  "20 train passenger -1944,100 0 40\n",
+                                  &script) == 0);
+    CHECK(script.count == 3);
+    CHECK(script.steps[0].command == PORT3DS_SCRIPT_TRAIN && strcmp(script.steps[0].label, "passenger") == 0);
+    CHECK(script.steps[0].args[0] == -1944 && script.steps[0].args[1] == 100 && script.steps[0].args[2] == 0 &&
+          script.steps[0].args[3] == 5 && script.steps[0].args[4] == PORT3DS_SCRIPT_NO_HEIGHT);
+    CHECK(script.steps[1].command == PORT3DS_SCRIPT_TRAIN && strcmp(script.steps[1].label, "freight") == 0);
+    CHECK(script.steps[1].args[0] == 2864 && script.steps[1].args[1] == 1300 && script.steps[1].args[2] == 180 &&
+          script.steps[1].args[3] == 0 && script.steps[1].args[4] == 11);
+    CHECK(script.steps[2].args[3] == 40);
+    CHECK(Port3dsParseInputScript("0 train\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 train passenger\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 train passenger -1944,100\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 train passenger -1944 100 0\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 train tram -1944,100 0\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 train 538 -1944,100 0\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 train passenger -1944,100 0 41\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 train passenger -1944,100 0 -1\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 train passenger -1944,100 0 5 1\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 train passenger -1944,100 361\n", &script) == 1);
+}
+
 int main()
 {
     CheckCommands();
@@ -1657,6 +1722,7 @@ int main()
     CheckEmpty();
     CheckTiming();
     CheckOutfit();
+    CheckVehicleStart();
     if (failures)
         fprintf(stderr, "%d failure(s)\n", failures);
     return failures ? 1 : 0;

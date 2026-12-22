@@ -128,6 +128,7 @@ const CommandName commandNames[] = {
     {"gyrorate", PORT3DS_SCRIPT_GYRO_RATE}, {"locktest", PORT3DS_SCRIPT_LOCK_TEST},
     {"maproads", PORT3DS_SCRIPT_MAP_ROADS}, {"mapupscale", PORT3DS_SCRIPT_MAP_UPSCALE},
     {"clothes", PORT3DS_SCRIPT_CLOTHES}, {"body", PORT3DS_SCRIPT_BODY}, {"rebuild", PORT3DS_SCRIPT_REBUILD},
+    {"vehicle", PORT3DS_SCRIPT_VEHICLE}, {"train", PORT3DS_SCRIPT_TRAIN},
 };
 
 struct ButtonName
@@ -338,6 +339,27 @@ bool ParseTextureName(const char *field, long *value)
         value[i / 4] |= (long)c << (8 * (i % 4));
     }
     return true;
+}
+
+// Largest starting speeds of a scripted vehicle and a scripted train, in metres per second.
+const long VEHICLE_SPEED_MAX = 100;
+const long TRAIN_SPEED_MAX = 40;
+const char *const trainKindNames[] = {"passenger", "freight"};
+
+// Parse "X,Y" or "X,Y,Z" in metres into values 0, 1 and 4.
+// A missing Z gives the value that stands for no height.
+bool ParsePlace(char *field, long *value)
+{
+    char *y = strchr(field, ',');
+    if (!y)
+        return false;
+    *y++ = '\0';
+    char *z = strchr(y, ',');
+    if (z)
+        *z++ = '\0';
+    value[4] = PORT3DS_SCRIPT_NO_HEIGHT;
+    return ParseNumber(field, -MAP_MAX, MAP_MAX, &value[0]) && ParseNumber(y, -MAP_MAX, MAP_MAX, &value[1]) &&
+           (!z || ParseNumber(z, -HEIGHT_MAX, HEIGHT_MAX, &value[4]));
 }
 
 bool ParseCommand(int command, char **fields, int count, Port3dsScriptStep *step)
@@ -761,6 +783,26 @@ bool ParseCommand(int command, char **fields, int count, Port3dsScriptStep *step
         break;
     case PORT3DS_SCRIPT_REBUILD:
         if (count != 0)
+            return false;
+        break;
+    case PORT3DS_SCRIPT_VEHICLE:
+    case PORT3DS_SCRIPT_TRAIN:
+        if (count < 3 || count > 4 || !ParsePlace(fields[1], value) ||
+            !ParseNumber(fields[2], -HEADING_MAX, HEADING_MAX, &value[2]) ||
+            (count == 4 &&
+             !ParseNumber(fields[3], 0, command == PORT3DS_SCRIPT_TRAIN ? TRAIN_SPEED_MAX : VEHICLE_SPEED_MAX,
+                          &value[3])))
+            return false;
+        if (command == PORT3DS_SCRIPT_VEHICLE) {
+            if (!ParseLabel(fields[0], step->label))
+                return false;
+            break;
+        }
+        // A train kind is kept in lower case, whatever the script's spelling.
+        for (unsigned i = 0; i < sizeof(trainKindNames) / sizeof(trainKindNames[0]); i++)
+            if (strcasecmp(fields[0], trainKindNames[i]) == 0)
+                strcpy(step->label, trainKindNames[i]);
+        if (!step->label[0])
             return false;
         break;
     }

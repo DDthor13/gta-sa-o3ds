@@ -1,0 +1,43 @@
+# Test input script: vehicles created with the player driving them.
+# Use: emulator-run.py --until-control --hold 300 --hold-until 'clean exit'
+#      --capture-on 'test input: snap: \S+ ' --input-script FILE
+# A BMX and a Savanna lowrider start on the ground in Grove Street, the
+# Savanna already rolling. A Dodo starts in flight east of the Vinewood sign
+# and flies west on the throttle alone for seventeen seconds. A Hydra starts
+# in flight over the Las Venturas Strip at sunset.
+# Log: each "test input: vehicle" line gives the model and the place it got;
+# the step lines of the flight give its height and its speed in m/s.
+0      name vehicle
+5      endmission
+10     time 12:00
+20     weather 1
+30     traffic 0
+35     top2d 0
+40     vehicle bmx 2490,-1668 90
+100    -
+600    A                  # pedal west
+2600   snap bmx
+2650   A
+4000   -                  # roll out
+8000   vehicle savanna 2490,-1668 90 10
+8100   A
+10100  snap lowrider
+10150  A
+11000  R                  # handbrake to a stand
+16000  vehicle dodo 1900,-950,220 90 45
+16100  A                  # throttle only, no stick
+18100  snap plane.start
+18150  A
+20100  A
+22100  A
+24100  A
+26100  A
+28100  A
+28200  snap plane.12s
+28250  A
+33000  time 20:00
+33100  vehicle hydra 2090,900,250 0 70
+33200  A
+35200  snap jet
+35250  A
+40000  quit

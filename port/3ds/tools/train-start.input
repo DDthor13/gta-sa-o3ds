@@ -1,0 +1,26 @@
+# Test input script: a passenger train driven out of Cranberry Station.
+# Use: emulator-run.py --until-control --hold 300 --hold-until 'clean exit'
+#      --capture-on 'test input: snap: \S+ ' --input-script FILE
+# Places a passenger train on the main line at the San Fierro platform,
+# facing north at 5 m/s, and holds the throttle until it has left the
+# station on the curve towards the rail bridge.
+# Log: the "test input: train" line gives the track, the node, the direction
+# and the place it got; the step lines give its place and its speed in m/s.
+0      name train
+5      endmission
+10     time 12:00
+20     weather 1
+30     traffic 0
+35     top2d 0
+40     train passenger -1944,124 0 5
+100    A                  # throttle
+2600   snap train.start
+2650   A
+6000   A
+10000  snap train.mid
+10050  A
+14000  A
+18000  A
+20000  snap train.out
+20050  A
+25000  quit

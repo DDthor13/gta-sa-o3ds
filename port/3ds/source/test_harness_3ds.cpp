@@ -92,10 +92,15 @@
 #include "Vehicles/Heli.h"
 #include "Vehicles/Planes.h"
 #include "Vehicles/Vehicle.h"
+#include "Vehicles/train.h"
 #include "Weapons/ProjectileInfo.h"
 #include "Weapons/Weapon.h"
 #include "Weapons/WeaponInfo.h"
 #include "skeleton/skeleton.h"
+
+// Track nodes and their counts for each track, defined with the trains.
+extern CTrainNode *pTrackNodes[TTYPE_NUMBEROFTHEM];
+extern Int32 NumTrackNodes[TTYPE_NUMBEROFTHEM];
 
 namespace {
 
@@ -2714,6 +2719,245 @@ void TestInputRebuild(CPlayerPed *ped)
     PortDiagEvent("test input: rebuild", detail);
 }
 
+// Scripted vehicle or train the player drives, and its step while loading.
+const Port3dsScriptStep *testVehicleStep;
+CVehicle *testVehicle;
+// Rotor and propeller speeds the game gives aircraft that a script starts in flight.
+const float VEHICLE_ROTOR_SPEED = 0.22f;
+const float VEHICLE_PROPELLER_SPEED = 0.18f;
+// Train configurations of an engine and three carriages, and their vehicle count.
+enum
+{
+    TRAIN_PASSENGER_CONFIG = 5,
+    TRAIN_FREIGHT_CONFIG = 3,
+    TRAIN_CARS = 4,
+};
+// Farthest track from the given point that still places a train, in metres.
+const float TRAIN_TRACK_RANGE = 50.0f;
+
+// Remove the scripted vehicle or train made before, after putting the player out.
+void TestInputVehicleRemove(CPlayerPed *ped)
+{
+    TestInputEjectPed(ped);
+    CVehicle *vehicle = testVehicle;
+    if (!vehicle)
+        return;
+    vehicle->CleanUpOldReference((CEntity **)&testVehicle);
+    testVehicle = NULL;
+    if (vehicle->GetBaseVehicleType() == VEHICLE_TYPE_TRAIN) {
+        CTrain::RemoveOneMissionTrain((CTrain *)vehicle);
+        CTrain::DisableRandomTrains(false);
+    } else {
+        CWorld::Remove(vehicle);
+        delete vehicle;
+    }
+}
+
+// Load the scene at a scripted vehicle's or train's point before it is created.
+void TestInputVehicleStart(CPlayerPed *ped, const Port3dsScriptStep &step)
+{
+    const char *failed =
+        step.command == PORT3DS_SCRIPT_TRAIN ? "test input: train failed" : "test input: vehicle failed";
+    if (testBurn || CPools::GetVehiclePool().IsValidPtr(testBurnPlane)) {
+        PortDiagEvent(failed, "burn aircraft active");
+        return;
+    }
+    if (testDamage || CPools::GetVehiclePool().IsValidPtr(testDamageCar)) {
+        PortDiagEvent(failed, "damage car active");
+        return;
+    }
+    if (CGame::currArea != AREA_MAIN_MAP) {
+        PortDiagEvent(failed, "in an interior");
+        return;
+    }
+    if (testWantedLevel <= 0)
+        CWanted::SetMaximumWantedLevel(WANTED_CLEAN);
+    TestInputVehicleRemove(ped);
+    const bool high = step.args[4] != PORT3DS_SCRIPT_NO_HEIGHT;
+    float x = (float)step.args[0], y = (float)step.args[1];
+    PortRenderNotifyWarp();
+    CTimer::Stop();
+    CStreaming::LoadSceneCollision(CVector(x, y, 0.0f));
+    // The player waits on the ground below while the scene loads.
+    bool ground = false;
+    float z = CWorld::FindGroundZFor3DCoord(x, y, 1000.0f, &ground, NULL);
+    if (!ground)
+        z = high ? (float)step.args[4] : 20.0f;
+    ped->Teleport(CVector(x, y, z + ped->GetDistanceFromCentreOfMassToBaseOfModel()), false);
+    TestInputLook(ped, (float)step.args[2]);
+    CStreaming::LoadScene(CVector(x, y, high ? (float)step.args[4] : z));
+    CTimer::Update();
+    testVehicleStep = &step;
+    testInteriorSettling = false;
+    testInputHold = true;
+    testInputHoldStart = TestInputNow();
+    testInputQuietSince = 0;
+}
+
+// Seat the player as driver the way a mission warps him into a vehicle.
+void TestInputVehicleSeat(CPlayerPed *ped, CVehicle *vehicle)
+{
+    ped->GetPedIntelligence()->FlushImmediately(false);
+    CTaskSimpleCarSetPedInAsDriver task(vehicle, NULL);
+    task.SetIsWarpingPedIntoCar();
+    task.ProcessPed(ped);
+    TheCamera.RestoreWithJumpCut();
+    TheCamera.SetCameraDirectlyBehindForFollowPed_CamOnAString();
+    testVehicle = vehicle;
+    REGREF(vehicle, (CEntity **)&testVehicle);
+}
+
+// Find the track piece nearest a point, and the point on that piece.
+float TestInputTrainTrack(const CVector &place, bool high, Int32 *track, Int32 *node, CVector *nearest)
+{
+    float best = 1.0e9f;
+    for (Int32 type = 0; type < TTYPE_NUMBEROFTHEM; type++) {
+        for (Int32 i = 0; i < NumTrackNodes[type]; i++) {
+            const CVector from = pTrackNodes[type][i].GetCoors();
+            CVector along = pTrackNodes[type][(i + 1) % NumTrackNodes[type]].GetCoors() - from;
+            CVector offset = place - from;
+            const float rise = along.z;
+            // A point without a height is compared on the map only.
+            if (!high)
+                along.z = offset.z = 0.0f;
+            float length = along.MagnitudeSqr();
+            float part = length > 0.0f ? DotProduct(offset, along) / length : 0.0f;
+            part = part < 0.0f ? 0.0f : part > 1.0f ? 1.0f : part;
+            float away = (along * part - offset).Magnitude();
+            if (away < best) {
+                best = away;
+                *track = type;
+                *node = i;
+                *nearest = from + along * part;
+                nearest->z = from.z + rise * part;
+            }
+        }
+    }
+    return best;
+}
+
+// Place a mission train on the nearest track, facing nearest the given heading.
+void TestInputTrainCreate(CPlayerPed *ped, const Port3dsScriptStep &step)
+{
+    char detail[160];
+    const bool freight = strcmp(step.label, "freight") == 0;
+    const int engineModel = freight ? MODEL_FREIGHT : MODEL_STREAK;
+    const int carriageModel = freight ? MODEL_FREIFLAT : MODEL_STREAKC;
+    CStreaming::RequestModel(engineModel, STRFLAG_DONTDELETE);
+    CStreaming::RequestModel(carriageModel, STRFLAG_DONTDELETE);
+    CStreaming::LoadAllRequestedModels(false);
+    const bool loaded = CStreaming::HasModelLoaded(engineModel) && CStreaming::HasModelLoaded(carriageModel);
+
+    const bool high = step.args[4] != PORT3DS_SCRIPT_NO_HEIGHT;
+    const CVector place((float)step.args[0], (float)step.args[1], high ? (float)step.args[4] : 0.0f);
+    CVector start = place;
+    Int32 track = TTYPE_MAIN, node = 0;
+    const float away = TestInputTrainTrack(place, high, &track, &node, &start);
+    CVector along =
+        pTrackNodes[track][(node + 1) % NumTrackNodes[track]].GetCoors() - pTrackNodes[track][node].GetCoors();
+    // Trains run in node order or against it, whichever is nearer the heading.
+    const float heading = DEGTORAD((float)step.args[2]);
+    const bool direction = along.y * cosf(heading) - along.x * sinf(heading) > 0.0f;
+
+    CTrain *engine = NULL;
+    if (loaded && away <= TRAIN_TRACK_RANGE) {
+        // The game's train missions also clear other trains off the track first.
+        CTrain::RemoveAllTrains();
+        if (CPools::GetVehiclePool().GetNoOfFreeSpaces() >= TRAIN_CARS)
+            CTrain::CreateMissionTrain(start, direction, freight ? TRAIN_FREIGHT_CONFIG : TRAIN_PASSENGER_CONFIG,
+                                       &engine, NULL, node, track, true);
+    }
+    CStreaming::SetModelIsDeletable(engineModel);
+    CStreaming::SetModelTxdIsDeletable(engineModel);
+    CStreaming::SetModelIsDeletable(carriageModel);
+    CStreaming::SetModelTxdIsDeletable(carriageModel);
+    if (!engine) {
+        snprintf(detail, sizeof(detail), "%s loaded=%d track=%d node=%d away=%.0f free=%d", step.label, loaded ? 1 : 0,
+                 (int)track, (int)node, away, (int)CPools::GetVehiclePool().GetNoOfFreeSpaces());
+        PortDiagEvent("test input: train failed", detail);
+        return;
+    }
+    CTrain::DisableRandomTrains(true);
+    // The player takes the place of the driver the game seats.
+    if (engine->pDriver)
+        CTheScripts::RemoveThisPed(engine->pDriver);
+    CTrain::SetTrainSpeed(engine, (float)step.args[3]);
+    TestInputVehicleSeat(ped, engine);
+    const CVector &at = engine->GetPosition();
+    snprintf(detail, sizeof(detail), "%s track=%d node=%d dir=%d away=%.0f at %.0f,%.0f,%.1f head=%.0f speed=%d",
+             step.label, (int)track, (int)node, direction ? 1 : 0, away, at.x, at.y, at.z,
+             engine->GetHeading() * 180.0f / PI, step.args[3]);
+    PortDiagEvent("test input: train", detail);
+}
+
+// Create the scripted vehicle as a mission script does and seat the player as driver.
+void TestInputVehicleCreate(CPlayerPed *ped)
+{
+    const Port3dsScriptStep &step = *testVehicleStep;
+    testVehicleStep = NULL;
+    char detail[160];
+    if (!ped) {
+        PortDiagEvent(step.command == PORT3DS_SCRIPT_TRAIN ? "test input: train failed" : "test input: vehicle failed",
+                      "no player");
+        return;
+    }
+    if (step.command == PORT3DS_SCRIPT_TRAIN) {
+        TestInputTrainCreate(ped, step);
+        return;
+    }
+    // A label of digits is a model number, anything else a model name.
+    char *end;
+    int32 model = (int32)strtol(step.label, &end, 10);
+    if (*end && !CModelInfo::GetModelInfo(step.label, &model))
+        model = -1;
+    if (model < 0 || CModelInfo::IsVehicleModelType(model) < 0 || CModelInfo::IsTrainModel(model)) {
+        snprintf(detail, sizeof(detail), "%s is no vehicle this command creates", step.label);
+        PortDiagEvent("test input: vehicle failed", detail);
+        return;
+    }
+    CStreaming::RequestModel(model, STRFLAG_DONTDELETE);
+    CStreaming::LoadAllRequestedModels(false);
+    if (!CStreaming::HasModelLoaded(model) || CPools::GetVehiclePool().GetNoOfFreeSpaces() <= 0) {
+        CStreaming::SetModelIsDeletable(model);
+        CStreaming::SetModelTxdIsDeletable(model);
+        PortDiagEvent("test input: vehicle failed", "model not loaded or pool full");
+        return;
+    }
+    const bool high = step.args[4] != PORT3DS_SCRIPT_NO_HEIGHT;
+    CVehicle *vehicle = CCarCtrl::CreateCarForScript(
+        model, CVector((float)step.args[0], (float)step.args[1], high ? (float)step.args[4] : SCRIPT_FIND_GROUND_Z),
+        false);
+    CStreaming::SetModelIsDeletable(model);
+    CStreaming::SetModelTxdIsDeletable(model);
+    vehicle->SetHeading(DEGTORAD((float)(step.args[2] < 0 ? step.args[2] + 360 : step.args[2])));
+    // The game set its wheels down facing north, so they are set down again.
+    if (!high && vehicle->GetBaseVehicleType() == VEHICLE_TYPE_CAR)
+        ((CAutomobile *)vehicle)->PlaceOnRoadProperly();
+    else if (!high && vehicle->GetBaseVehicleType() == VEHICLE_TYPE_BIKE)
+        ((CBike *)vehicle)->PlaceOnRoadProperly();
+    vehicle->UpdateRwMatrix();
+    vehicle->SetMoveSpeed(vehicle->GetMatrix().GetForward() * (step.args[3] / 50.0f));
+    vehicle->SetTurnSpeed(0.0f, 0.0f, 0.0f);
+    if (high && vehicle->GetVehicleType() == VEHICLE_TYPE_PLANE) {
+        CPlane *plane = (CPlane *)vehicle;
+        // A mission starts a plane in flight like this, wheels up where they retract.
+        plane->IsAlreadyFlying();
+        plane->m_fEngineSpeed = VEHICLE_PROPELLER_SPEED;
+        if (plane->pFlyingHandling->fGearUpResMult < 1.0f)
+            plane->SetGearUp();
+        // A Hydra's nozzles point back for forward flight.
+        if (model == MODEL_HYDRA)
+            plane->m_nSuspensionHydraulics = 0;
+    } else if (high && vehicle->GetVehicleType() == VEHICLE_TYPE_HELI) {
+        ((CAutomobile *)vehicle)->m_aWheelAngularVelocity[1] = VEHICLE_ROTOR_SPEED;
+    }
+    TestInputVehicleSeat(ped, vehicle);
+    const CVector &at = vehicle->GetPosition();
+    snprintf(detail, sizeof(detail), "%s model=%d at %.0f,%.0f,%.1f head=%d speed=%d air=%d", step.label, (int)model,
+             at.x, at.y, at.z, step.args[2], step.args[3], high ? 1 : 0);
+    PortDiagEvent("test input: vehicle", detail);
+}
+
 // Run pending script commands and release holds once streaming finishes.
 void TestInputCommandUpdate()
 {
@@ -2816,6 +3060,12 @@ void TestInputCommandUpdate()
             break;
         case PORT3DS_SCRIPT_REBUILD:
             failedTag = "test input: rebuild failed";
+            break;
+        case PORT3DS_SCRIPT_VEHICLE:
+            failedTag = "test input: vehicle failed";
+            break;
+        case PORT3DS_SCRIPT_TRAIN:
+            failedTag = "test input: train failed";
             break;
         default:
             break;
@@ -3258,6 +3508,10 @@ void TestInputCommandUpdate()
         case PORT3DS_SCRIPT_REBUILD:
             TestInputRebuild(ped);
             break;
+        case PORT3DS_SCRIPT_VEHICLE:
+        case PORT3DS_SCRIPT_TRAIN:
+            TestInputVehicleStart(ped, step);
+            break;
         default:
             break;
         }
@@ -3390,6 +3644,10 @@ void TestInputCommandUpdate()
     }
     if (testBikeStep) {
         TestInputBikeCreate(ped);
+        return;
+    }
+    if (testVehicleStep) {
+        TestInputVehicleCreate(ped);
         return;
     }
     const char *holdTag = testInteriorSettling ? "test input: enex" : "test input: warp";
