@@ -188,6 +188,7 @@ bool testFireCorridorActive;
 bool testFireCjBurn;
 // Minimum player health held by the scripted health command, 0 when released.
 int testHealthHold;
+CAutomobile *testCarFires[PORT3DS_CAR_FIRES_MAX];
 // Gallery saving forced on until the scripted photo is written.
 bool testPhotoForced;
 // Bytecode of the script that launches a mission: launch, mission index, terminate.
@@ -1919,6 +1920,61 @@ void TestInputFireTestCjBurn(CPlayerPed *ped)
     PortDiagEvent("test input: firetest", detail);
 }
 
+void TestInputCarFiresClear()
+{
+    for (int i = 0; i < PORT3DS_CAR_FIRES_MAX; i++) {
+        if (CPools::GetVehiclePool().IsValidPtr(testCarFires[i])) {
+            CWorld::Remove(testCarFires[i]);
+            delete testCarFires[i];
+        }
+        testCarFires[i] = NULL;
+    }
+}
+
+// Park cars in rows of four ahead of the camera and set their engines on fire.
+void TestInputCarFires(CPlayerPed *ped, int count)
+{
+    TestInputCarFiresClear();
+    char detail[64];
+    int made = 0;
+    if (count) {
+        CStreaming::RequestModel(MODEL_ADMIRAL, STRFLAG_DONTDELETE);
+        CStreaming::LoadAllRequestedModels(false);
+        CVector forward = TheCamera.GetForward();
+        forward.z = 0.0f;
+        forward.Normalise();
+        const CVector right(forward.y, -forward.x, 0.0f);
+        const CVector base = ped->GetPosition();
+        for (int i = 0; i < count && CStreaming::HasModelLoaded(MODEL_ADMIRAL); i++) {
+            CVector position = base + forward * (7.0f + 7.0f * (i / 4)) + right * (4.0f * (i % 4) - 6.0f);
+            bool ground = false;
+            float z = CWorld::FindGroundZFor3DCoord(position.x, position.y, base.z + 3.0f, &ground, NULL);
+            if (!ground || fabsf(z - base.z) > 6.0f)
+                continue;
+            CAutomobile *car = new CAutomobile(MODEL_ADMIRAL, MISSION_VEHICLE, true);
+            car->SetPosition(CVector(position.x, position.y, z + car->GetDistanceFromCentreOfMassToBaseOfModel()));
+            car->SetHeading(atan2f(-forward.x, forward.y));
+            CWorld::Add(car);
+            testCarFires[made++] = car;
+        }
+    }
+    snprintf(detail, sizeof(detail), "%d of %d", made, count);
+    PortDiagEvent(made == count ? "test input: carfires" : "test input: carfires failed", detail);
+}
+
+// Hold each car below the burning health and restart its explosion countdown.
+void TestInputCarFiresHold()
+{
+    for (int i = 0; i < PORT3DS_CAR_FIRES_MAX; i++) {
+        if (!CPools::GetVehiclePool().IsValidPtr(testCarFires[i])) {
+            testCarFires[i] = NULL;
+            continue;
+        }
+        testCarFires[i]->m_nHealth = VEHICLE_HEALTH_ON_FIRE - 1.0f;
+        testCarFires[i]->m_BlowUpTimer = 0.0f;
+    }
+}
+
 // Launch a main.scm mission by running the game's own launch command in a new script.
 void TestInputMission(int index)
 {
@@ -2081,6 +2137,9 @@ void TestInputCommandUpdate()
             break;
         case PORT3DS_SCRIPT_MOLOTOV:
             failedTag = "test input: molotov failed";
+            break;
+        case PORT3DS_SCRIPT_CAR_FIRES:
+            failedTag = "test input: carfires failed";
             break;
         case PORT3DS_SCRIPT_PLACE:
             failedTag = "test input: place failed";
@@ -2387,6 +2446,14 @@ void TestInputCommandUpdate()
             snprintf(detail, sizeof(detail), "health %d", testHealthHold);
             PortDiagEvent("test input", detail);
             break;
+        case PORT3DS_SCRIPT_CAR_FIRES:
+            TestInputCarFires(ped, step.args[0]);
+            break;
+        case PORT3DS_SCRIPT_FLAME_SHARE:
+            PortFxFillSetFlameShare(step.args[0]);
+            snprintf(detail, sizeof(detail), "flameshare %d", step.args[0]);
+            PortDiagEvent("test input", detail);
+            break;
         case PORT3DS_SCRIPT_MOLOTOV:
             TestInputMolotov(ped, step);
             break;
@@ -2412,6 +2479,8 @@ void TestInputCommandUpdate()
                 TestInputFireTestClear(ped);
             TestInputPhotoRestore();
             testHealthHold = 0;
+            TestInputCarFiresClear();
+            PortFxFillSetFlameShare(-1);
             TestInputEnexReset();
             testIm2DLines = false;
             TestInputPostFxReset();
@@ -2442,6 +2511,7 @@ void TestInputCommandUpdate()
         TestInputBurnMove();
     if (testDamageCar)
         TestInputDamageMove();
+    TestInputCarFiresHold();
     if (!testInputHold) {
         testSweepSnapHold = false;
         return;

@@ -154,6 +154,17 @@ enum Port3dsScriptCommand
     PORT3DS_SCRIPT_MOLOTOV,
     // place X Y H Z: move the player within the current area without scene loading.
     PORT3DS_SCRIPT_PLACE,
+    // flameshare PERCENT: fixed part of the particle fill budget kept for flames:
+    // - 0 draws as before flames had a share, -1 restores the built-in rule
+    PORT3DS_SCRIPT_FLAME_SHARE,
+    // carfires COUNT: hold COUNT parked cars burning ahead of the camera, 0 removes them.
+    PORT3DS_SCRIPT_CAR_FIRES,
+};
+
+// Cars that the carfires command can hold.
+enum
+{
+    PORT3DS_CAR_FIRES_MAX = 12,
 };
 
 // Subcommands accepted by the firetest script command.
@@ -187,6 +198,8 @@ struct Port3dsScriptStep
     // health: N
     // molotov: X, Y, Z
     // place: X, Y, H, Z
+    // flameshare: PERCENT
+    // carfires: COUNT
     int args[5];
     char label[PORT3DS_SCRIPT_LABEL];
 };
