@@ -82,8 +82,18 @@ inline bool PortGarageBeyondReach(const PortGarageReach &reach, float baseX, flo
 }
 
 #ifdef GTASA_3DS_GARAGE_CHECK
-// Check builds run the full test every time and count the early answers it contradicts.
-void PortGarageCheckCount(bool beyond, bool outside);
+// Metres of clearance below which a comparison counts as near.
+const float PORT_GARAGE_CHECK_NEAR = 3.0f;
+
+// Returns how far a sphere stays clear of one pair of sides, negative when it reaches between them.
+inline float PortGarageCheckGap(float along, float length, float reach)
+{
+    return (along < length - along ? -along : along - length) - reach;
+}
+
+// Check builds run the full test every time and count the early answers it contradicts:
+// - clearance is the metres from the nearest sphere to the garage seen from above
+void PortGarageCheckCount(bool beyond, bool outside, float clearance);
 void PortGarageCheckState(const char *name, int index, int from, int to);
 // Logs the counts since the start of the run.
 void PortGarageCheckWrite(const char *label);

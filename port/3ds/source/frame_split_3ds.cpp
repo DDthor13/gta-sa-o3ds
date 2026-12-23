@@ -336,8 +336,10 @@ void PortPedRootCheckWrite(const char *label)
     char detail[240];
     int used = label ? snprintf(detail, sizeof(detail), "label=%s ", label) : 0;
     snprintf(detail + used, sizeof(detail) - used,
-             "peds=%u inVehicle=%u left=%u matrices=%u different=%u objects=%u stale=%u staleReads=%u skipped=%u",
-             c.peds, c.inVehicle, c.left, c.matrices, c.different, c.objects, c.stale, c.staleReads, c.skipped);
+             "peds=%u inVehicle=%u left=%u matrices=%u different=%u objects=%u stale=%u staleReads=%u staleParents=%u "
+             "skipped=%u",
+             c.peds, c.inVehicle, c.left, c.matrices, c.different, c.objects, c.stale, c.staleReads, c.staleParents,
+             c.skipped);
     PortDiagReport(label ? "counters ped roots check snap" : "counters ped roots check", detail);
 }
 
