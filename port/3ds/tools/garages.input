@@ -1,0 +1,92 @@
+# Garage run: a save garage that stores two vehicles and gives them back, a mod
+# garage, a respray shop, and a forklift working its fork in a garage door.
+# Use: emulator-run.py --until-control --hold 340 --hold-until 'clean exit'
+#      --capture-on 'test input: snap: \S+ ' --input-script FILE
+# Expected duration: about four minutes from control to the exit.
+# Needs a new game. A save garage stores no mission vehicle, and the vehicle
+# command makes mission ones, so the script stores the bicycle of the first
+# alley and the lowrider of mission 19, which the mission's end sets free.
+# Snaps: bike.in and low.in show each vehicle in the Grove Street garage,
+# bike.shut and low.shut the closed door, both.back the two given back.
+# A build with GTASA_3DS_GARAGE_CHECK=ON logs each garage state change and, at
+# each snap, how many reach answers were compared and how many differ.
+0      name garages
+10     time 12:00
+20     weather 1
+30     top2d 0
+50     health 100
+# Ride the bicycle into the Grove Street garage and leave it there
+500    Y
+800    -
+4000   snap bike
+4100   endmission
+4200   traffic 0
+5000   sweep 2507 -1676 40
+20000  drive 2507 -1692 4
+26000  halt
+27500  drive 2507 -1702 2
+34000  halt
+36000  snap bike.in
+37000  Y
+37300  -
+39500  - @2505,-1674
+47000  -
+51000  snap bike.shut
+# Forklift: raise the fork at the door, lower it in the doorway, back out.
+# A full garage stays shut, so this comes while it stores only the bicycle
+52000  vehicle forklift 2504,-1684 180
+54500  - 0 0 0 -120
+63500  snap fork.up
+64000  drive 2504 -1699 2
+70000  halt
+72000  - 0 0 0 120
+80500  snap fork.down
+81000  X 0 0 0 -120
+85000  -
+# Respray
+86000  vehicle admiral 2084,-1831 90
+88600  drive 2057 -1831 5
+98000  halt
+100000 snap spray.in
+108000 snap spray.done
+109000 X
+112000 -
+113000 snap spray.end
+114000 Y
+114300 -
+# Mission 19 gives the lowrider and opens the mod garage: back into it
+117000 warp 2653 -2009 0 13
+119500 mission 19
+129000 place 2653 -2009 0 13
+133000 A
+133300 -
+137000 snap mod.ahead
+138000 X
+139200 -
+142000 snap mod.door
+142100 X
+143600 -
+146000 X
+147300 -
+155000 snap mod.shop
+161000 Y
+161300 -
+167000 snap mod.back
+# Park the lowrider beside the bicycle
+168000 endmission
+169000 sweep 2504 -1650 40
+185000 sweep 2504 -1674 10
+189000 drive 2504 -1692 4
+195000 halt
+196000 drive 2504 -1702 2
+203000 halt
+205000 snap low.in
+206000 Y
+206300 -
+208500 - @2505,-1674
+216000 -
+220000 snap low.shut
+221000 - @2505,-1693
+227000 -
+232000 snap both.back
+233000 quit
