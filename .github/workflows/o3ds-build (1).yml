@@ -1,0 +1,143 @@
+name: Old 3DS touch build
+on:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: haritos90/gta-sa-3ds
+          ref: v0.1.0
+
+      - name: Add touch buttons
+        run: |
+          python3 - <<'PY'
+          p = "port/3ds/source/osw_3ds.cpp"
+          s = open(p).read()
+
+          def once(old, new):
+              global s
+              assert s.count(old) == 1, "code to patch not found: " + old
+              s = s.replace(old, new)
+
+          once("void ScanNativeInput()\n{", """// Old 3DS touch controls (bottom screen is 320x240)
+          enum TouchRole { TOUCH_NONE, TOUCH_ZL, TOUCH_ZR, TOUCH_BEHIND, TOUCH_STICK };
+          TouchRole touchRole = TOUCH_NONE;
+          int touchStartX, touchStartY;
+
+          int TouchAxis(int pixels)
+          {
+              // 50 pixels of drag is a full stick push
+              int value = pixels * 156 / 50;
+              return value > 156 ? 156 : value < -156 ? -156 : value;
+          }
+
+          void ScanTouchControls()
+          {
+              if (!(hidKeysHeld() & KEY_TOUCH)) {
+                  touchRole = TOUCH_NONE;
+                  return;
+              }
+              touchPosition touch;
+              hidTouchRead(&touch);
+              if (touchRole == TOUCH_NONE) {
+                  touchStartX = touch.px;
+                  touchStartY = touch.py;
+                  touchRole = touch.py >= 180 ? TOUCH_BEHIND
+                            : touch.px < 64   ? TOUCH_ZL
+                            : touch.px >= 256 ? TOUCH_ZR
+                                              : TOUCH_STICK;
+              }
+              if (touchRole == TOUCH_ZL || touchRole == TOUCH_BEHIND)
+                  nativeInput.buttons |= PORT3DS_BUTTON_ZL;
+              if (touchRole == TOUCH_ZR || touchRole == TOUCH_BEHIND)
+                  nativeInput.buttons |= PORT3DS_BUTTON_ZR;
+              if (touchRole == TOUCH_STICK) {
+                  nativeInput.cStickX = TouchAxis(touch.px - touchStartX);
+                  nativeInput.cStickY = TouchAxis(touchStartY - touch.py);
+              }
+          }
+
+          void ScanNativeInput()
+          {""")
+          once("""    nativeInput.cStickY = cStick.dy;
+          """, """    nativeInput.cStickY = cStick.dy;
+              ScanTouchControls();
+          """)
+          open(p, "w").write(s)
+          PY
+
+      - name: Turn off the in-game updater
+        run: |
+          # The updater is the only code that needs Mbed TLS, and it would overwrite this custom build
+          cat > port/3ds/source/updater_net_3ds.c <<'C'
+          #include <stdio.h>
+          #include "updater_net_3ds.h"
+
+          static int Disabled(char *out, size_t size)
+          {
+              if (out && size)
+                  snprintf(out, size, "Updates are off in this build");
+              return 0;
+          }
+
+          int PortUpdateNetWifiReady(void) { return 0; }
+
+          int PortUpdateNetHttpsRequest(const char *host, uint16_t port, const char *path,
+                                        const char *userAgent, const char *accept,
+                                        const char *extraCaPath,
+                                        PortUpdateHeaderFn onHeader, PortUpdateBodyFn onBody,
+                                        PortUpdateCancelFn shouldCancel, void *user,
+                                        char *errorOut, size_t errorSize)
+          {
+              return Disabled(errorOut, errorSize);
+          }
+
+          int PortUpdateNetInstallCia(const char *ciaPath, PortUpdateProgressFn onProgress,
+                                      PortUpdateCancelFn shouldCancel, void *user,
+                                      char *errorOut, size_t errorSize)
+          {
+              return Disabled(errorOut, errorSize);
+          }
+
+          int PortUpdateNetRelaunchCia(uint64_t titleId) { return 0; }
+          C
+          grep -q "PRIVATE mbedtls mbedx509 mbedcrypto citro3d" port/3ds/CMakeLists.txt
+          sed -i 's/PRIVATE mbedtls mbedx509 mbedcrypto citro3d/PRIVATE citro3d/' port/3ds/CMakeLists.txt
+
+      - name: Get 3DS build tools
+        run: |
+          # The tools are already inside this image, so nothing is fetched from devkitPro's package server
+          sudo mkdir -p /opt/devkitpro
+          sudo chown "$(id -u):$(id -g)" /opt/devkitpro
+          docker run --rm -v /opt/devkitpro:/out devkitpro/devkitarm:latest bash -c '
+            set -e
+            cp -a /opt/devkitpro/devkitARM /opt/devkitpro/libctru /opt/devkitpro/tools /out/
+            chown -R '"$(id -u):$(id -g)"' /out
+          '
+          sudo apt-get update -q
+          sudo apt-get install -y ninja-build
+          test -x /opt/devkitpro/tools/bin/picasso
+          test -x /opt/devkitpro/tools/bin/3dsxtool
+          test -f /opt/devkitpro/libctru/lib/libcitro3d.a
+          echo "DEVKITPRO=/opt/devkitpro" >> "$GITHUB_ENV"
+          echo "DEVKITARM=/opt/devkitpro/devkitARM" >> "$GITHUB_ENV"
+          echo "/opt/devkitpro/tools/bin" >> "$GITHUB_PATH"
+
+      - name: Build
+        run: |
+          cmake -S port/3ds -B build -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$GITHUB_WORKSPACE/port/3ds/arm11-toolchain.cmake" \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DGTASA_3DS_LTO=ON \
+            -DGTASA_3DS_DIAGNOSTICS_SCREEN=OFF \
+            -DGTASA_3DS_COUNTERS=OFF
+          cmake --build build --target gtasa-3ds-link -j "$(nproc)"
+          cp build/gtasa-3ds-link.3dsx gtasa-o3ds-touch.3dsx
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gtasa-o3ds-touch
+          path: gtasa-o3ds-touch.3dsx
