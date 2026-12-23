@@ -136,9 +136,10 @@ typedef struct PortPedRootCheck {
     unsigned different;
     // Objects on frames whose sync the shortcut does not call
     unsigned objects;
-    // Frames left old, and reads of such a frame
+    // Frames left old, reads of such a frame, and frames rebuilt on top of one, which stay marked
     unsigned stale;
     unsigned staleReads;
+    unsigned staleParents;
     // Hierarchies too large to compare
     unsigned skipped;
 } PortPedRootCheck;
@@ -155,8 +156,13 @@ void PortPedRootCheckLayout(const char *detail);
 void PortPedRootCheckDifferent(int model, const char *frame, const float *got, const float *full);
 #endif
 
+// Used where a child's LTM is rebuilt from its parent's
 #define PORT_PED_ROOT_CHECK_REBUILT(frame)                                                                             \
-    rwObjectSetPrivateFlags(frame, rwObjectGetPrivateFlags(frame) & ~PORT_PED_ROOT_CHECK_STALE)
+    do {                                                                                                               \
+        const RwInt32 stale = rwObjectGetPrivateFlags(RwFrameGetParent(frame)) & PORT_PED_ROOT_CHECK_STALE;            \
+        portPedRootCheck.staleParents += stale != 0;                                                                   \
+        rwObjectSetPrivateFlags(frame, (rwObjectGetPrivateFlags(frame) & ~PORT_PED_ROOT_CHECK_STALE) | stale);         \
+    } while (0)
 #else
 #define PORT_PED_ROOT_CHECK_REBUILT(frame)
 #endif

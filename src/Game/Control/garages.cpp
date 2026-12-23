@@ -1630,7 +1630,7 @@ bool CGarage::IsEntityEntirelyOutside(CEntity *pEntity, float Margin)
         pEntity->GetPosition().y > MinY - Margin && pEntity->GetPosition().y < MaxY + Margin)
 #ifdef GTASA_3DS_GARAGE_CHECK
     {
-        PortGarageCheckCount(false, false);
+        PortGarageCheckCount(false, false, 0.0f);
         return false;
     }
 #else
@@ -1650,6 +1650,18 @@ bool CGarage::IsEntityEntirelyOutside(CEntity *pEntity, float Margin)
 #ifndef GTASA_3DS_GARAGE_CHECK
     if (bBeyond)
         return true;
+#else
+    float Clearance = PORT_GARAGE_REACH_MAX_PLACE;
+    for (ColSphere = 0; pColData && ColSphere < pColData->GetNoOfSpheres(); ColSphere++)
+    {
+        Center = pEntity->GetMatrix() * pColData->GetSphere(ColSphere).m_vecCentre;
+        const float Reach = Margin + pColData->GetSphere(ColSphere).m_fRadius;
+        const float Along1 = (Center.x - BaseX) * Delta1X + (Center.y - BaseY) * Delta1Y;
+        const float Along2 = (Center.x - BaseX) * Delta2X + (Center.y - BaseY) * Delta2Y;
+
+        Clearance = MIN(Clearance, MAX(PortGarageCheckGap(Along1, Delta1Length, Reach),
+                                       PortGarageCheckGap(Along2, Delta2Length, Reach)));
+    }
 #endif
 #endif
     if (pColData)
@@ -1661,7 +1673,7 @@ bool CGarage::IsEntityEntirelyOutside(CEntity *pEntity, float Margin)
             if (IsPointInsideGarage(Center, Margin + pColData->GetSphere(ColSphere).m_fRadius))
 #ifdef GTASA_3DS_GARAGE_CHECK
             {
-                PortGarageCheckCount(bBeyond, false);
+                PortGarageCheckCount(bBeyond, false, Clearance);
                 return false;
             }
 #else
@@ -1670,7 +1682,7 @@ bool CGarage::IsEntityEntirelyOutside(CEntity *pEntity, float Margin)
         }
     }
 #ifdef GTASA_3DS_GARAGE_CHECK
-    PortGarageCheckCount(bBeyond, true);
+    PortGarageCheckCount(bBeyond, true, Clearance);
 #endif
     return true;
 }

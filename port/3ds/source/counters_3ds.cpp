@@ -3019,10 +3019,17 @@ __attribute__((noinline)) int PortVisPartEnter(int stage, bool always)
 #endif
 
 #ifdef GTASA_3DS_GARAGE_CHECK
-static unsigned garageAsked, garageBeyond, garageInside, garageDiffer;
+static unsigned garageAsked, garageBeyond, garageInside, garageDiffer, garageNear, garageNearBeyond;
+// Smallest clearance that was answered early
+static float garageClosest = 1.0e6f;
 
-void PortGarageCheckCount(bool beyond, bool outside)
+void PortGarageCheckCount(bool beyond, bool outside, float clearance)
 {
+    const bool close = clearance < PORT_GARAGE_CHECK_NEAR;
+    garageNear += close;
+    garageNearBeyond += close && beyond;
+    if (beyond && clearance < garageClosest)
+        garageClosest = clearance;
     garageAsked++;
     garageBeyond += beyond;
     garageInside += !outside;
@@ -3039,9 +3046,11 @@ void PortGarageCheckState(const char *name, int index, int from, int to)
 
 void PortGarageCheckWrite(const char *label)
 {
-    char detail[128];
-    snprintf(detail, sizeof(detail), "label=%s compared=%u early=%u full=%u inside=%u different=%u", label, garageAsked,
-             garageBeyond, garageAsked - garageBeyond, garageInside, garageDiffer);
+    char detail[192];
+    snprintf(detail, sizeof(detail),
+             "label=%s compared=%u early=%u full=%u inside=%u different=%u near=%u nearEarly=%u closest=%.2f", label,
+             garageAsked, garageBeyond, garageAsked - garageBeyond, garageInside, garageDiffer, garageNear,
+             garageNearBeyond, garageClosest);
     PortDiagReport("garage check snap", detail);
 }
 #endif
