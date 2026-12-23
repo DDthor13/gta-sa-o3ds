@@ -9,6 +9,12 @@
 // object's. Android's file includes neither
 #include "../Core/Camera.h"
 #include "../Vehicles/handlingMgr.h"
+#ifdef PLATFORM_3DS
+#include "audio_stats_3ds.h"
+#else
+#define PORT_AUDIO_WAIT_BEGIN(name)
+#define PORT_AUDIO_WAIT_END(name, place)
+#endif
 
 // from the DWARF (AECutsceneTrackManager.cpp:24): the cutscene track's one channel
 enum eCutsceneStreams
@@ -191,6 +197,7 @@ void CAECutsceneTrackManager::PreloadCutsceneTrack(Int16 TrackID, Bool8 bWaitFor
     // PC doesn't call SetPostLoadingTimer, StopTrack, Service or OS_ThreadSleep here, where Android does
     if (bWaitForPreload)
     {
+        PORT_AUDIO_WAIT_BEGIN(wait);
         while (m_nCutsceneStatus != CUTSCENE_READY_TO_PLAY)
         {
             Service(AEAudioHardware.GetTrackPlayTime());
@@ -205,6 +212,7 @@ void CAECutsceneTrackManager::PreloadCutsceneTrack(Int16 TrackID, Bool8 bWaitFor
                 break;
             Sleep(1);
         }
+        PORT_AUDIO_WAIT_END(wait, PORT_AUDIO_WAIT_CUTSCENE_OPEN);
     }
 }
 

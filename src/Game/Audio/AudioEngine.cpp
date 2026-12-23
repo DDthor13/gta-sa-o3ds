@@ -41,6 +41,7 @@
 #include "../win/osw.h"
 #ifdef PLATFORM_3DS
 #include "../skeleton/skeleton.h"
+#include "audio_stats_3ds.h"
 #include "suspend_3ds.h"
 #include "update_stage_3ds.h"
 #ifdef __3DS__
@@ -55,13 +56,15 @@ static bool AudioWaitShouldAbort()
     if (RsGlobal.quit || PortSuspendExiting())
         return true;
 #ifdef __3DS__
+    PORT_AUDIO_WAIT_BEGIN(pump);
     if (!PortSuspendPumpApt())
     {
         PortSuspendOnExit();
         RsGlobal.quit = TRUE;
         return true;
     }
-    PortSuspendOnResumeFrame();
+    if (PortSuspendOnResumeFrame())
+        PortAudioWaitSuspended(pump);
 #endif
     return RsGlobal.quit || PortSuspendExiting();
 }
@@ -69,6 +72,8 @@ static bool AudioWaitShouldAbort()
 #define PORT_UPDATE_PART(stage, statement) statement
 #define PORT_UPDATE_PART_BEGIN(name, stage)
 #define PORT_UPDATE_PART_END(name)
+#define PORT_AUDIO_WAIT_BEGIN(name)
+#define PORT_AUDIO_WAIT_END(name, place)
 #endif
 
 // The numbers left bare in this file (#4452): the effects fader's 0.005f step a frame, and the menu volumes' 64
@@ -200,6 +205,7 @@ void CAudioEngine::Reset()
     {
         AERadioTrackManager.StopRadio(NULL, true);
 
+        PORT_AUDIO_WAIT_BEGIN(wait);
         while (IsRadioOn())
         {
 #ifdef PLATFORM_3DS
@@ -210,6 +216,7 @@ void CAudioEngine::Reset()
             AEAudioHardware.Service();
             Sleep(1);
         }
+        PORT_AUDIO_WAIT_END(wait, PORT_AUDIO_WAIT_RESET_RADIO);
     }
     else if (IsAmbienceTrackActive())
     {
@@ -220,6 +227,7 @@ void CAudioEngine::Reset()
     {
         AECutsceneTrackManager.StopCutsceneTrack();
 
+        PORT_AUDIO_WAIT_BEGIN(wait);
         while (AECutsceneTrackManager.IsCutsceneTrackActive())
         {
 #ifdef PLATFORM_3DS
@@ -230,6 +238,7 @@ void CAudioEngine::Reset()
             AEAudioHardware.Service();
             Sleep(1);
         }
+        PORT_AUDIO_WAIT_END(wait, PORT_AUDIO_WAIT_RESET_TRACK);
     }
 
     m_CollisionAudioEntity.Reset();
@@ -526,6 +535,7 @@ void CAudioEngine::PreloadCutsceneTrack(Int16 TrackID, Bool8 bWaitForPreload)
         AERadioTrackManager.StopRadio(CAEVehicleAudioEntity::StaticGetPlayerVehicleAudioSettingsForRadio(), true);
         ReportFrontendAudioEvent(AUDIO_EVENT_FRONTEND_RADIO_RETUNE_STOP, 0.0f, 1.0f);
 
+        PORT_AUDIO_WAIT_BEGIN(wait);
         while (IsRadioOn())
         {
 #ifdef PLATFORM_3DS
@@ -536,6 +546,7 @@ void CAudioEngine::PreloadCutsceneTrack(Int16 TrackID, Bool8 bWaitForPreload)
             AEAudioHardware.Service();
             Sleep(1);
         }
+        PORT_AUDIO_WAIT_END(wait, PORT_AUDIO_WAIT_CUTSCENE_RADIO);
     }
     else if (IsAmbienceTrackActive())
     {
@@ -546,6 +557,7 @@ void CAudioEngine::PreloadCutsceneTrack(Int16 TrackID, Bool8 bWaitForPreload)
         if (AECutsceneTrackManager.IsCutsceneTrackActive())
             AECutsceneTrackManager.StopCutsceneTrack();
 
+        PORT_AUDIO_WAIT_BEGIN(wait);
         while (AECutsceneTrackManager.IsCutsceneTrackActive())
         {
 #ifdef PLATFORM_3DS
@@ -556,6 +568,7 @@ void CAudioEngine::PreloadCutsceneTrack(Int16 TrackID, Bool8 bWaitForPreload)
             AEAudioHardware.Service();
             Sleep(1);
         }
+        PORT_AUDIO_WAIT_END(wait, PORT_AUDIO_WAIT_CUTSCENE_TRACK);
     }
 
 #ifdef PLATFORM_3DS
@@ -576,6 +589,7 @@ void CAudioEngine::StopCutsceneTrack(Bool8 bWaitForFinish)
 
     if (bWaitForFinish)
     {
+        PORT_AUDIO_WAIT_BEGIN(wait);
         while (AECutsceneTrackManager.IsCutsceneTrackActive())
         {
 #ifdef PLATFORM_3DS
@@ -586,6 +600,7 @@ void CAudioEngine::StopCutsceneTrack(Bool8 bWaitForFinish)
             AEAudioHardware.Service();
             Sleep(1);
         }
+        PORT_AUDIO_WAIT_END(wait, PORT_AUDIO_WAIT_CUTSCENE_STOP);
 
 #ifdef PLATFORM_3DS
         if (RsGlobal.quit || PortSuspendExiting())
@@ -634,6 +649,7 @@ void CAudioEngine::PreloadBeatTrack(Int16 BeatTrack)
         AERadioTrackManager.StopRadio(CAEVehicleAudioEntity::StaticGetPlayerVehicleAudioSettingsForRadio(), true);
         ReportFrontendAudioEvent(AUDIO_EVENT_FRONTEND_RADIO_RETUNE_STOP, 0.0f, 1.0f);
 
+        PORT_AUDIO_WAIT_BEGIN(wait);
         while (IsRadioOn())
         {
 #ifdef PLATFORM_3DS
@@ -644,6 +660,7 @@ void CAudioEngine::PreloadBeatTrack(Int16 BeatTrack)
             AEAudioHardware.Service();
             Sleep(1);
         }
+        PORT_AUDIO_WAIT_END(wait, PORT_AUDIO_WAIT_BEAT_RADIO);
     }
     else if (IsAmbienceTrackActive())
     {
@@ -654,6 +671,7 @@ void CAudioEngine::PreloadBeatTrack(Int16 BeatTrack)
         if (AECutsceneTrackManager.IsCutsceneTrackActive())
             AECutsceneTrackManager.StopCutsceneTrack();
 
+        PORT_AUDIO_WAIT_BEGIN(wait);
         while (AECutsceneTrackManager.IsCutsceneTrackActive())
         {
 #ifdef PLATFORM_3DS
@@ -664,6 +682,7 @@ void CAudioEngine::PreloadBeatTrack(Int16 BeatTrack)
             AEAudioHardware.Service();
             Sleep(1);
         }
+        PORT_AUDIO_WAIT_END(wait, PORT_AUDIO_WAIT_BEAT_TRACK);
     }
 
 #ifdef PLATFORM_3DS
@@ -719,6 +738,7 @@ void CAudioEngine::StopAmbienceTrack(Bool8 bWaitForFinish)
 
     if (bWaitForFinish)
     {
+        PORT_AUDIO_WAIT_BEGIN(wait);
         while (IsAmbienceTrackActive())
         {
 #ifdef PLATFORM_3DS
@@ -729,6 +749,7 @@ void CAudioEngine::StopAmbienceTrack(Bool8 bWaitForFinish)
             AEAudioHardware.Service();
             Sleep(1);
         }
+        PORT_AUDIO_WAIT_END(wait, PORT_AUDIO_WAIT_AMBIENCE_STOP);
     }
 }
 

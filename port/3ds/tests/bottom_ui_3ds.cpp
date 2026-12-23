@@ -1396,6 +1396,9 @@ void CheckMenuDescriptionsAndWrap()
         CHECK(strcmp(desc.screenTitle, "JOYPAD SETTINGS") == 0);
         CHECK(desc.optionTitle[0] != '\0' && desc.body[0] != '\0');
     }
+    // Turret vehicles follow the gyroscope in both of their views.
+    PortBottomDescribeMenuOption(PORT_MENU_ITEM_CTRL_GYRO_AIM, false, false, &desc);
+    CHECK(strstr(desc.body, "turret vehicles in the chase camera and turret view") != NULL);
     const PortBottomMenuItemId stickItems[] = {
         PORT_MENU_ITEM_CTRL_STICK_PRESET,
         PORT_MENU_ITEM_CTRL_STICK_AXIS,

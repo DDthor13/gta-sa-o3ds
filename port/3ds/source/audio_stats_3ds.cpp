@@ -40,6 +40,21 @@ AudioMixerStats mixerStats;
 AudioStreamStats streamStats;
 AudioStreamReadState streamReadState;
 
+#ifdef GTASA_3DS_RUN_REPORTS
+const uint32_t WAIT_MIN_US = 100;
+
+// Names ordered identically to PortAudioWaitPlace.
+const char *const waitNames[PORT_AUDIO_WAIT_PLACES] = {
+    "reset.radio", "reset.track", "cutscene.radio", "cutscene.track", "cutscene.open", "cutscene.stop",
+    "beat.radio", "beat.track", "ambience.stop", "user.skip", "request.lock", "user.tracks",
+};
+
+// Written and read by the game thread alone, so no atomics are needed.
+PortAudioWaitSnapshot waits[PORT_AUDIO_WAIT_PLACES];
+unsigned long long suspendedTicks;
+bool waitsChanged;
+#endif
+
 uint32_t ClampUs(unsigned long long us)
 {
     return us > 0xffffffffu ? 0xffffffffu : (uint32_t)us;
@@ -173,6 +188,65 @@ extern "C" void PortAudioStatsFormat(char *buffer, size_t bufferSize)
              s.streamRefills, s.streamShortRefills, s.streamRefillMaxUs, s.streamStarved, s.streamOverruns);
 }
 
+#ifdef GTASA_3DS_RUN_REPORTS
+extern "C" unsigned long long PortAudioWaitBegin(void)
+{
+    return svcGetSystemTick() - suspendedTicks;
+}
+
+extern "C" void PortAudioWaitEnd(PortAudioWaitPlace place, unsigned long long start, uint32_t gameMs)
+{
+    uint32_t us = ClampUs(PortAudioStatsElapsedUs(start + suspendedTicks));
+    if (us < WAIT_MIN_US)
+        return;
+    PortAudioWaitSnapshot &wait = waits[place];
+    wait.count++;
+    wait.totalUs += us;
+    if (us > wait.longestUs) {
+        wait.longestUs = us;
+        wait.longestAtMs = gameMs;
+    }
+    waitsChanged = true;
+}
+
+extern "C" void PortAudioWaitSuspended(unsigned long long pumpStart)
+{
+    suspendedTicks = svcGetSystemTick() - pumpStart;
+}
+
+extern "C" void PortAudioWaitGet(PortAudioWaitPlace place, PortAudioWaitSnapshot *out)
+{
+    *out = waits[place];
+}
+
+extern "C" void PortAudioWaitsFormat(char *buffer, size_t bufferSize)
+{
+    snprintf(buffer, bufferSize, "none");
+    size_t used = 0;
+    for (int i = 0; i < PORT_AUDIO_WAIT_PLACES && used < bufferSize; i++) {
+        const PortAudioWaitSnapshot &wait = waits[i];
+        if (!wait.count)
+            continue;
+        unsigned long totalTenths = (unsigned long)(wait.totalUs / 100);
+        unsigned long longestTenths = wait.longestUs / 100;
+        used += (size_t)snprintf(buffer + used, bufferSize - used, "%s%s=%lu/%lu.%lu/%lu.%lu@%lu", used ? " " : "",
+                                 waitNames[i], (unsigned long)wait.count, totalTenths / 10, totalTenths % 10,
+                                 longestTenths / 10, longestTenths % 10, (unsigned long)wait.longestAtMs);
+    }
+}
+
+extern "C" void PortAudioWaitsReport(const char *label)
+{
+    if (!label && !waitsChanged)
+        return;
+    waitsChanged = false;
+    char detail[560];
+    size_t used = label ? (size_t)snprintf(detail, sizeof(detail), "label=%s ", label) : 0;
+    PortAudioWaitsFormat(detail + used, sizeof(detail) - used);
+    PortDiagReport(label ? "audio waits snap" : "audio waits", detail);
+}
+#endif
+
 extern "C" void PortAudioStatsReport()
 {
 #ifdef GTASA_3DS_RUN_REPORTS
@@ -181,5 +255,6 @@ extern "C" void PortAudioStatsReport()
     char detail[256];
     PortAudioStatsFormat(detail, sizeof(detail));
     PortDiagReport("audio stats", detail);
+    PortAudioWaitsReport(NULL);
 #endif
 }
